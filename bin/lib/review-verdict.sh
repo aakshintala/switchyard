@@ -29,7 +29,7 @@ review_header_value() {
 # review_verdict REPO PR PATCH_ID: print the newest trusted review-pr verdict for
 # the patch-id. On FIX-INCOMPLETE, return readable P3 findings from that comment.
 review_verdict() {
-  local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 findings_file parsed
+  local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64
   local -a axis_list=()
   rows="$(review_comment_rows "$repo" "$pr")" || return 1
   tab="$(printf '\t')"
@@ -37,13 +37,19 @@ review_verdict() {
     | { grep -E "^.*${tab}review-pr: patch-id ${reviewed_pid}, head [0-9a-f]{40}(,.*)?${tab}" || true; } \
     | tail -n 1)"
   [ -n "$last" ] || { printf 'missing'; return 0; }
-  IFS=$'\t' read -r created id header body64 <<<"$last"
+  IFS=$'\t' read -r created id header latest_body64 <<<"$last"
+  body64="$(printf '%s\n' "$rows" | while IFS="$tab" read -r row_created row_id row_header row_body64; do
+    if [ "$row_header" = "$header" ]; then printf '%s\n' "$row_body64"; fi
+  done)"
   parsed="$(jq -nr --arg body64 "$body64" '
-    ($body64 | @base64d | split("\n")) as $lines |
+    ($body64 | split("\n") | map(@base64d) | join("\n") | split("\n")) as $lines |
     ($lines[1:] | reduce .[] as $raw (
       {section:"", axes:[], verdicts:[]};
       ($raw | gsub("[*`]"; "") | gsub("^\\s+|\\s+$"; "")) as $line |
-      if ($line | test("^## (standards|spec|overbuild|verify)([[:space:]]|$)")) then
+      if ($line | test("^review-pr: patch-id")) then
+        if .section == "verify" then .verdicts = [] else . end |
+        .section = ""
+      elif ($line | test("^## (standards|spec|overbuild|verify)([[:space:]]|$)")) then
         ($line | capture("^## (?<section>standards|spec|overbuild|verify)").section) as $section |
         .section = $section |
         if ($section == "standards" or $section == "spec") then .axes += [$section] else . end
@@ -76,7 +82,7 @@ review_verdict() {
       printf 'unverified'
     else
       findings_file="$(mktemp "${TMPDIR:-/tmp}/ship-pr-${pr}-findings.XXXXXX")" || { printf 'incomplete'; return 0; }
-      if parse_p3_verify_findings "$body64" "$findings_file"; then
+      if parse_p3_verify_findings "$latest_body64" "$findings_file"; then
         printf 'incomplete-p3\n'
         cat "$findings_file"
       else

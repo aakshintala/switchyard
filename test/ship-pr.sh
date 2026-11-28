@@ -805,6 +805,45 @@ jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '(
    {created_at:"2026-11-04T11:00:00Z",id:133,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + ", since " + $head + "\n\n## standards (test)\n\nVERDICT standards: CHANGES")}])' >"$ST/review-comments"
 ship; expect 5 "legacy FIX-OK followed by newer CHANGES refuses merge"; expect_refused REVIEW; no_merge "legacy FIX-OK followed by newer CHANGES"
 
+# Per-axis review-pr comments sharing the newest header are one verdict group.
+. "$SCRIPT_DIR/../bin/lib/verify-section.sh"
+. "$SCRIPT_DIR/../bin/lib/review-verdict.sh"
+assert_review_verdict() {
+  local expected="$1" description="$2" actual
+  actual="$(review_verdict O/N 7 "$REVIEW_PID")" || fail "$description: review_verdict failed"
+  [ "$actual" = "$expected" ] || fail "$description: expected $expected, got $actual"
+}
+# Case (a): the three latest-head axis comments yield the two required approvals.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:201,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:202,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T12:00:00Z",id:203,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## overbuild (test)\n\nVERDICT overbuild: CHANGES\nP2 overbuild note: simplify the helper")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "per-axis APPROVE comments with overbuild last"
+
+# Case (b): standards CHANGES remains visible when its comment is not newest.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:211,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## standards (test)\n\nVERDICT standards: CHANGES")},
+  {created_at:"2026-11-04T11:00:00Z",id:212,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T12:00:00Z",id:213,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## overbuild (test)\n\nVERDICT overbuild: CHANGES\nP2 overbuild note: simplify the helper")}
+]' >"$ST/review-comments"
+assert_review_verdict changes "per-axis standards CHANGES comment"
+
+# Case (c): older-head verdicts are excluded from the newest header group.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" --arg old_head "0000000000000000000000000000000000000000" '[
+  {created_at:"2026-11-04T09:00:00Z",id:221,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $old_head + "\n\n## standards (test)\n\nVERDICT standards: CHANGES")},
+  {created_at:"2026-11-04T10:00:00Z",id:222,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:223,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T12:00:00Z",id:224,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## overbuild (test)\n\nVERDICT overbuild: CHANGES\nP2 overbuild note: simplify the helper")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "older-head CHANGES does not join newest-head approvals"
+
 # ===== the last review-pr verdict for --reviewed must approve before merge
 setup
 REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
