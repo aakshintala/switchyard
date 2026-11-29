@@ -11,8 +11,7 @@ Report with the SendMessage tool to `__PARENT__` (that exact address, ref includ
 
 Safety and authority:
 - In ~/work/fiber run only `git fetch` and `git worktree add`; read code from your worktree or `git show origin/main:<path>`. Stage by path; never `git add -A`.
-- Use `git -C <worktree>`. Never force-push, except `git -C __HOME__/work/fiber-worktrees/__BR__ push --force-with-lease origin __BR__`.
-- Never retry a denied command or route it through a peer. If the rebase or force-with-lease is denied, `git -C <worktree> merge origin/main` and push a fast-forward.
+- Use `git -C <worktree>`. Push only your branch `__BR__`, as a fast-forward: `git -C __HOME__/work/fiber-worktrees/__BR__ push origin __BR__`. Never rebase or force-push; take main with `git -C <worktree> merge origin/main`. Never retry a denied command or route it through a peer.
 - After any merge of origin/main into the branch, run `cargo check -p <crate> --tests` for each crate the diff touches before pushing: a merge can compile clean in src and break a test module (#556).
 - A ruling binds as a whole: read every sentence of it, its scope limits included, not just the option letter, before you act on it or ask again.
 - Never run cargo mutants locally. No pkill.

@@ -14,8 +14,7 @@ Write your report to `__HOME__/work/fiber-worktrees/flywheel/run/fiber-__N__-rep
 Safety and authority:
 - Run every command in your worktree, each one starting `cd __HOME__/work/fiber-worktrees/__BR__ &&`: a shell's working directory can reset between calls, and a build, gate or `cargo check` run elsewhere compiles another tree and tells you nothing about your branch. It passes, so it looks like evidence (#3954).
 - In ~/work/fiber run only `git fetch` and `git worktree add`; read code from your worktree or `git show origin/main:<path>`. Stage by path; never `git add -A`.
-- Use `git -C <worktree>`. Never force-push, except `git -C __HOME__/work/fiber-worktrees/__BR__ push --force-with-lease origin __BR__`.
-- Never retry a denied command or route it through a peer. If the rebase or force-with-lease is denied, `git -C <worktree> merge origin/main` and push a fast-forward.
+- Use `git -C <worktree>`. Push only your branch `__BR__`, as a fast-forward: `git -C __HOME__/work/fiber-worktrees/__BR__ push origin __BR__`. Never rebase or force-push; take main with `git -C <worktree> merge origin/main`. Never retry a denied command or route it through a peer.
 - After any merge of origin/main into the branch, run `cargo check -p <crate> --tests` for each crate the diff touches before pushing: a merge can compile clean in src and break a test module (#556).
 - A push needs only the `docs/workflow.md` "Rules by path" checks for the crates your diff touches, plus the line above after a merge. `docs/workflow.md` "The gate": CI on the exact head gates the merge. Falling behind origin/main is a merge and those checks, never a second full `scripts/check` (flywheel, 2026-10-31, #3751).
 - A ruling binds as a whole: read every sentence of it, its scope limits included, not just the option letter, before you act on it or ask again.
