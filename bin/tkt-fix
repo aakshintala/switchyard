@@ -637,6 +637,7 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
       "${ruling_urls[$ruling_index]}" \
       "$tmp/ruling-${ruling_ids[$ruling_index]}.refutes" \
       history "$ruling_history_source" current "$findings"; then
+      ruling_refutes_print_candidates "$ruling_refutes_failure" tkt-fix
       ruling_refuse "$ruling_refutes_failure" "$ruling_refutes_failure_id" \
         "$ruling_refutes_hint"
     fi
