@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
-# post-ruling: post a ruling file as an issue comment, copy it into the run
-# directory, adjust a label and drop an inbox line, in one call.
+# post-ruling: post a ruling file as an issue comment under a RULING number
+# it allocates itself, copy it into the run directory, adjust a label and
+# drop an inbox line, in one call.
 # Usage: post-ruling <issue> <file> --repo OWNER/NAME --run <dir>
 #        [--remove-label <label>] [--inbox <dir> --sender <name>]
-#        1. gh issue comment <issue> --repo R --body-file <file>.
-#        2. Copy <file> to <run>/<name>-<issue>-ruling-<k>.md, where <name>
-#        is the NAME part of R and k is one more than the largest existing
-#        k for that name and issue in <run>, starting at 1.
-#        3. With --remove-label, gh issue edit <issue> --remove-label <l>.
-#        4. With --inbox, pipe `ruling for #<issue> posted: <url>; copy:
-#        <path>` on stdin to inbox-send in this script's own directory.
+#        The caller never picks the number. A file whose first non-blank
+#        line starts with `RULING-<issue>-` exits 2 before any gh call;
+#        references to other rulings later in the body are fine.
+#        1. Allocate: read every comment (gh api --paginate
+#        repos/R/issues/<issue>/comments) and take the highest n over
+#        every word-bounded `RULING-<issue>-<n>` token; the new id is
+#        RULING-<issue>-<n+1>, or RULING-<issue>-1 when there is none. A
+#        failed read exits 1 with nothing posted.
+#        2. gh issue comment <issue> --repo R --body-file <body>, where the
+#        body is the id line, a blank line, then the redacted file.
+#        3. Confirm: re-read the comments. If another comment with a lower
+#        id than ours (from #issuecomment-<id> in the URL) holds our token,
+#        take the highest n over all other comments plus 1, PATCH our
+#        comment's body to that id and re-check, at most 3 renumbers. A
+#        failed re-read or edit, or the cap, still writes the copy, prints
+#        the RULING line with the id now on the comment, skips the label
+#        and the inbox and exits 1 saying the number was not confirmed.
+#        4. Copy the id line, a blank line and <file> (unredacted) to
+#        <run>/<name>-<issue>-ruling-<k>.md, where <name> is the NAME part
+#        of R and k is one more than the largest existing k for that name
+#        and issue in <run>, starting at 1.
+#        5. With --remove-label, gh issue edit <issue> --remove-label <l>.
+#        6. With --inbox, pipe `ruling RULING-<issue>-<n> for #<issue>
+#        posted: <url>; copy: <path>` on stdin to inbox-send in this
+#        script's own directory. The line never starts with `RULING-`,
+#        which inbox-drain reads as closing an ask.
 #        --run and --inbox are checked before step 1 (they must exist and
 #        be writable); a missing one exits 1 with nothing posted, so a
 #        precondition never leaves a comment without a copy. --run is not
-#        created. Prints `RULING url=<comment url> copy=<path>`; on a
-#        failed step 3 or 4 the earlier steps stay done and that line is
-#        still printed. Exits 0 done, 1 a step failed, 2 usage.
+#        created. Prints `RULING id=RULING-<issue>-<n> url=<comment url>
+#        copy=<path>`; on a failed step 5 or 6 the earlier steps stay done
+#        and that line is still printed. Exits 0 done, 1 a step failed,
+#        2 usage.
 set -euo pipefail
 
 usage_text() {
@@ -59,6 +80,16 @@ fi
 [ -f "$file" ] && [ -r "$file" ] \
   || { echo "post-ruling: cannot read file $file" >&2; exit 2; }
 
+# Allocation is the only source of the number: a file that names its own
+# ruling id in its first non-blank line is refused before any gh call.
+first_token="$(awk 'NF { print $1; exit }' "$file")"
+case "$first_token" in
+  "RULING-$issue-"*)
+    echo "post-ruling: the file names its own ruling number ($first_token); post-ruling allocates it, drop that line" >&2
+    exit 2
+    ;;
+esac
+
 # Preconditions before step 1: a missing dir or a bad repo exits 1 with
 # nothing posted.
 name="${repo##*/}"
@@ -77,13 +108,44 @@ if [ -n "$inbox" ]; then
   fi
 fi
 
-# Step 1: post the redacted body; the URL is gh's last stdout line.
+# rulings: one `<comment id> <n>` line per RULING-<issue>-<n> token in any
+# comment body on the issue. The issue is matched exactly and the token is
+# word-bounded, so RULING-<issue>0-9 never counts.
+rulings() {
+  gh api --paginate "repos/$repo/issues/$issue/comments" \
+    | jq -r --arg re "\\bRULING-$issue-([0-9]+)\\b" \
+      '.[] | .id as $id | (.body // "") | scan($re) | "\($id) \(.[0] | tonumber)"'
+}
+
 comment_body="$(mktemp "${TMPDIR:-/tmp}/post-ruling-body.XXXXXX")" || {
   echo "post-ruling: cannot create a temporary comment body" >&2
   exit 1
 }
 trap 'rm -f "$comment_body"' EXIT
-"$script_dir/lib/redact-paths" <"$file" >"$comment_body" || {
+
+# build_body: the id line, a blank line, then the redacted file.
+build_body() {
+  {
+    printf 'RULING-%s-%s\n\n' "$issue" "$n"
+    "$script_dir/lib/redact-paths" <"$file"
+  } >"$comment_body"
+}
+
+# Step 1: allocate one more than the highest number on the issue.
+found="$(rulings)" || {
+  echo "post-ruling: cannot read the comments on $repo issue $issue; nothing posted" >&2
+  exit 1
+}
+n=0
+while read -r _ m; do
+  [ -n "$m" ] || continue
+  [ "$m" -le "$n" ] || n="$m"
+done <<<"$found"
+n=$((n + 1))
+
+# Step 2: post the id line and the redacted body; the URL is gh's last
+# stdout line.
+build_body || {
   echo "post-ruling: cannot redact the comment body" >&2
   exit 1
 }
@@ -97,44 +159,87 @@ url="$(printf '%s\n' "$comment_out" | tail -n 1)"
   exit 1
 }
 
-# Step 2: copy the file under a fresh k, one more than the largest
+# Step 3: confirm the number against comments that landed first. A comment
+# with a lower id holding our token wins; ours moves to the next free
+# number. Any failure leaves `unconfirmed` set for after the copy.
+unconfirmed=""
+cid="${url##*#issuecomment-}"
+case "$cid" in
+  ''|*[!0-9]*) unconfirmed="no comment id in $url" ;;
+esac
+renumbers=0
+while [ -z "$unconfirmed" ]; do
+  found="$(rulings)" || { unconfirmed="cannot re-read the comments"; break; }
+  clash=0; other_max=0
+  while read -r other m; do
+    [ -n "$m" ] || continue
+    [ "$other" != "$cid" ] || continue
+    [ "$m" -le "$other_max" ] || other_max="$m"
+    if [ "$m" -eq "$n" ] && [ "$other" -lt "$cid" ]; then clash=1; fi
+  done <<<"$found"
+  [ "$clash" = 1 ] || break
+  if [ "$renumbers" -ge 3 ]; then
+    unconfirmed="RULING-$issue-$n still collides after 3 renumbers"
+    break
+  fi
+  next=$((other_max + 1))
+  saved_n="$n"; n="$next"
+  if ! build_body \
+    || ! jq -n --rawfile body "$comment_body" '{body: $body}' \
+      | gh api -X PATCH "repos/$repo/issues/comments/$cid" --input - >/dev/null; then
+    n="$saved_n"
+    unconfirmed="cannot edit comment $cid to RULING-$issue-$next"
+    break
+  fi
+  renumbers=$((renumbers + 1))
+  echo "post-ruling: RULING-$issue-$saved_n was taken first; renumbered to RULING-$issue-$n" >&2
+done
+id="RULING-$issue-$n"
+
+# Step 4: copy the file under a fresh k, one more than the largest
 # existing k for this repo name and issue. Non-numeric suffixes and other
 # issues' copies never move k.
 k=1
 for f in "$run/$name-$issue-ruling-"*.md; do
   [ -e "$f" ] || continue
   base="${f##*/}"
-  n="${base##*-ruling-}"
-  n="${n%.md}"
-  case "$n" in ''|*[!0-9]*) continue ;; esac
-  n="$((10#$n))"
-  [ "$n" -lt "$k" ] || k=$((n + 1))
+  m="${base##*-ruling-}"
+  m="${m%.md}"
+  case "$m" in ''|*[!0-9]*) continue ;; esac
+  m="$((10#$m))"
+  [ "$m" -lt "$k" ] || k=$((m + 1))
 done
 dest="$run/$name-$issue-ruling-$k.md"
-cp -- "$file" "$dest" || {
+{ printf '%s\n\n' "$id"; cat -- "$file"; } >"$dest" || {
   echo "post-ruling: cannot copy $file to $dest" >&2
   exit 1
 }
 
-# Step 3: drop the label. A failure exits 1 with the earlier steps done
+if [ -n "$unconfirmed" ]; then
+  printf 'RULING id=%s url=%s copy=%s\n' "$id" "$url" "$dest"
+  echo "post-ruling: $id was not confirmed: $unconfirmed" >&2
+  exit 1
+fi
+
+# Step 5: drop the label. A failure exits 1 with the earlier steps done
 # and their results still printed.
 if [ -n "$label" ]; then
   gh issue edit "$issue" --repo "$repo" --remove-label "$label" || {
-    printf 'RULING url=%s copy=%s\n' "$url" "$dest"
+    printf 'RULING id=%s url=%s copy=%s\n' "$id" "$url" "$dest"
     echo "post-ruling: gh issue edit failed for $repo issue $issue" >&2
     exit 1
   }
 fi
 
-# Step 4: one inbox line through inbox-send beside this script, never
-# through ~/.agents. A failure exits 1 the same way as step 3.
+# Step 6: one inbox line through inbox-send beside this script, never
+# through ~/.agents. A failure exits 1 the same way as step 5.
 if [ -n "$inbox" ]; then
-  printf 'ruling for #%s posted: %s; copy: %s\n' "$issue" "$url" "$dest" \
+  printf 'ruling %s for #%s posted: %s; copy: %s\n' "$id" "$issue" "$url" "$dest" \
     | bash "$script_dir/inbox-send" "$inbox" "$sender" >/dev/null || {
-    printf 'RULING url=%s copy=%s\n' "$url" "$dest"
+    printf 'RULING id=%s url=%s copy=%s\n' "$id" "$url" "$dest"
     echo "post-ruling: inbox-send failed for $inbox" >&2
     exit 1
   }
 fi
 
-printf 'RULING url=%s copy=%s\n' "$url" "$dest"
+printf 'RULING id=%s url=%s copy=%s\n' "$id" "$url" "$dest"
