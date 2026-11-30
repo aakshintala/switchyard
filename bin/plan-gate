@@ -19,10 +19,7 @@
 #        existing exit codes.
 #        With --script CMD, the command must run the repo's gate script CMD as
 #        its workflow doc writes it. Leading NAME=VALUE assignments are allowed
-#        only for CARGO_BUILD_JOBS, CARGO_INCREMENTAL, CARGO_TARGET_DIR,
-#        FIBER_OLDER_BIN,
-#        NEXTEST_TEST_THREADS, RUSTC_WRAPPER, SCCACHE_*, KACHE_* and TMPDIR.
-#        Each such VALUE must be an
+#        only for the names in allowed_vars below. Each such VALUE must be an
 #        unquoted plain word of [A-Za-z0-9_./:@%+,=-]: a quoted value or one
 #        with a shell metacharacter (such as `1||` or `1;`) is rejected, since
 #        it can hide an operator from the word check. Then the command must
@@ -134,6 +131,7 @@ if [ -n "$script" ]; then
     esac
     return 1
   }
+  allowed_vars='CARGO_BUILD_JOBS CARGO_INCREMENTAL CARGO_TARGET_DIR FIBER_OLDER_BIN NEXTEST_TEST_THREADS RUSTC_WRAPPER SCCACHE_* KACHE_* TMPDIR'
   rest="$cmd"
   while :; do
     first="${rest%%[[:space:]]*}"
@@ -141,10 +139,11 @@ if [ -n "$script" ]; then
       [A-Za-z_]*=*) ;;
       *) break ;;
     esac
-    case "${first%%=*}" in
-      CARGO_BUILD_JOBS|CARGO_INCREMENTAL|CARGO_TARGET_DIR|FIBER_OLDER_BIN|NEXTEST_TEST_THREADS|RUSTC_WRAPPER|SCCACHE_*|KACHE_*|TMPDIR) ;;
+    name=${first%%=*}
+    case " $allowed_vars " in
+      *" $name "*|*" ${name%%_*}_* "*) ;;
       *)
-        echo "plan-gate: the $section_heading line sets ${first%%=*}, which is not in the allowed variable list (CARGO_BUILD_JOBS, CARGO_INCREMENTAL, CARGO_TARGET_DIR, FIBER_OLDER_BIN, NEXTEST_TEST_THREADS, RUSTC_WRAPPER, SCCACHE_*, KACHE_*, TMPDIR): $cmd" >&2
+        echo "plan-gate: the $section_heading line sets $name, which is not in the allowed variable list ($allowed_vars): $cmd" >&2
         exit 1 ;;
     esac
     case "${first#*=}" in
