@@ -30,15 +30,6 @@ def mark_not_lane_worktree():
     NOT_LANE_WORKTREE = True
 
 
-# bin/lib/template-tkt.md:6 defines the Start call; its repeated roles and conditional
-# paths are explicit there as --model and --files.
-TKT_START_VALUE_FLAGS = {
-    "--run", "--repo", "--issue", "--spec", "--branch", "--worktree",
-    "--workflow-doc", "--closing", "--env", "--extra", "--merge-gate",
-    "--merge-check", "--model", "--files",
-}
-# bin/lib/template-tkt.md:6 says to repeat each role and to use --files for exact paths.
-TKT_START_REPEATABLE_FLAGS = {"--model", "--files"}
 # bin/lib/template-tkt.md:5 routes each phase through its tkt-* command;
 # bin/boxlaunch.sh:136 names verify and identifies set/post as planning commands.
 TKT_PLAN_SUBCOMMANDS = {"verify", "set", "post"}
@@ -499,12 +490,10 @@ def has_symlink_component(path, root):
     return False
 
 
-def parse_tkt_options(args, value_flags=(), switch_flags=(), repeatable=(), many_flags=()):
+def parse_tkt_options(args, value_flags=(), switch_flags=()):
     """Parse only a tool's listed long options, regardless of their position."""
     value_flags = set(value_flags)
     switch_flags = set(switch_flags)
-    repeatable = set(repeatable)
-    many_flags = set(many_flags)
     options = {}
     positionals = []
     i = 0
@@ -522,18 +511,8 @@ def parse_tkt_options(args, value_flags=(), switch_flags=(), repeatable=(), many
                 options[name] = True
                 i += 1
                 continue
-            if name not in repeatable and name in options:
+            if name in options:
                 return None
-            if name in many_flags:
-                values = []
-                i += 1
-                while i < len(args) and not args[i].startswith("-"):
-                    values.append(args[i])
-                    i += 1
-                if not values:
-                    return None
-                options.setdefault(name, []).extend(values)
-                continue
             if i + 1 >= len(args) or not args[i + 1] or args[i + 1].startswith("-"):
                 return None
             options.setdefault(name, []).append(args[i + 1])
@@ -579,23 +558,21 @@ def lane_worktree_root(path):
     return None
 
 
+def only_value(args, flag):
+    hits = [i for i, token in enumerate(args) if token == flag]
+    if len(hits) != 1 or hits[0] + 1 >= len(args) or not args[hits[0] + 1]:
+        return None
+    return args[hits[0] + 1]
+
+
 def tkt_start_allowed(args):
+    # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs.
     if forbidden_tkt_arguments(args):
         return False
-    parsed = parse_tkt_options(
-        args, TKT_START_VALUE_FLAGS, repeatable=TKT_START_REPEATABLE_FLAGS,
-        many_flags={"--files"})
-    if parsed is None:
+    branch = only_value(args, "--branch")
+    worktree = only_value(args, "--worktree")
+    if branch is None or worktree is None:
         return False
-    options, positionals = parsed
-    if positionals:
-        return False
-    required = ("--run", "--repo", "--issue", "--spec", "--branch",
-                "--worktree", "--workflow-doc", "--closing")
-    if any(name not in options or not options[name][0] for name in required):
-        return False
-    repo, issue, branch, worktree = (options[name][0] for name in
-                                     ("--repo", "--issue", "--branch", "--worktree"))
     if not os.path.isabs(worktree) or branch in ("main", "master"):
         return False
     if lane_worktree_root(worktree) is None:
@@ -609,13 +586,7 @@ def tkt_start_allowed(args):
             record = json.load(source)
     except (OSError, UnicodeError, ValueError):
         return False
-    keys = {"repo", "issue", "branch", "worktree"}
-    if (not isinstance(record, dict) or set(record) != keys
-            or any(not isinstance(record.get(key), str) or not record[key]
-                   for key in keys)):
-        return False
-    if record != {"repo": repo, "issue": issue, "branch": branch,
-                  "worktree": worktree}:
+    if record != {"argv": list(args)}:
         return False
 
     if os.path.lexists(worktree):

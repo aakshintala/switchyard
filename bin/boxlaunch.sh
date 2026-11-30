@@ -273,7 +273,7 @@ for i in "${!old_ids[@]}"; do
   fi
   echo "boxlaunch: stopped old session ${old_ids[$i]} (${old_names[$i]})" >&2
 done
-# Register the exact Start command on the box before starting its lane. The
+# Register the exact Start argv on the box before starting its lane. The
 # worktree path is the record key; no lane-controlled environment value selects it.
 if ! launch_meta=$(python3 - "$tmp" "$n" <<'PY'
 import hashlib
@@ -302,45 +302,18 @@ elif args[:1] == ["tkt-start"]:
     args = args[1:]
 else:
     raise SystemExit("Start command must run tkt-start")
-value_flags = {
-    "--body-has", "--body-ends", "--spec-issue", "--model", "--part",
-    "--split", "--takeover", "--gate", "--mutant-job", "--run", "--repo",
-    "--issue", "--spec", "--branch", "--worktree", "--closing", "--env",
-    "--extra", "--merge-gate", "--merge-check", "--workflow-doc",
-}
-fields = {}
-i = 0
-while i < len(args):
-    flag = args[i]
-    if flag == "--no-preflight":
-        i += 1
-    elif flag == "--files":
-        i += 1
-        count = 0
-        while i < len(args) and not args[i].startswith("-"):
-            count += 1
-            i += 1
-        if not count:
-            raise SystemExit("Start command has an empty --files")
-    elif flag in value_flags:
-        if i + 1 >= len(args) or not args[i + 1]:
-            raise SystemExit(f"Start command is missing a value for {flag}")
-        if flag in ("--repo", "--issue", "--branch", "--worktree"):
-            if flag in fields:
-                raise SystemExit(f"Start command repeats {flag}")
-            fields[flag] = args[i + 1]
-        i += 2
-    else:
-        raise SystemExit(f"Start command has an unknown option: {flag}")
-required = ("--repo", "--issue", "--branch", "--worktree")
-if any(not fields.get(flag) for flag in required):
-    raise SystemExit("Start command lacks repo, issue, branch or worktree")
-repo, issue, branch, worktree = (fields[flag] for flag in required)
+def only_value(flag):
+    hits = [i for i, token in enumerate(args) if token == flag]
+    if len(hits) != 1 or hits[0] + 1 >= len(args) or not args[hits[0] + 1]:
+        raise SystemExit(f"Start command needs exactly one {flag} with a value")
+    return args[hits[0] + 1]
+issue, branch, worktree = (only_value(flag) for flag in ("--issue", "--branch", "--worktree"))
 if issue != expected_issue or not re.fullmatch(r"[0-9]+", issue):
     raise SystemExit("Start command issue does not match the launch ticket")
 if not worktree.startswith("/") or branch in ("main", "master"):
     raise SystemExit("Start command has an unsafe worktree or branch")
-record = {"repo": repo, "issue": issue, "branch": branch, "worktree": worktree}
+# lane-allow permits tkt-start only with exactly this argv.
+record = {"argv": args}
 print(hashlib.sha256(worktree.encode("utf-8")).hexdigest())
 print(json.dumps(record, separators=(",", ":")))
 PY

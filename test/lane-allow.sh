@@ -157,28 +157,21 @@ write_lane_state() {
   } >"$path"
 }
 
-launch_record_path() {
+# Record the argv after tkt-start, keyed by its --worktree, as bin/boxlaunch.sh does.
+write_launch_record() {
   python3 - "$1" <<'PY'
 import hashlib
-import os
-import sys
-worktree = sys.argv[1]
-name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
-print(os.path.join(os.environ["HOME"], ".cache", "agents", "lane-launch", name))
-PY
-}
-
-write_launch_record() {
-  local worktree="$1" repo="${2:-owner/repo}" issue="${3:-2137}"
-  local branch="${4:-start-2137}" path
-  path="$(launch_record_path "$worktree")"
-  mkdir -p "$(dirname "$path")"
-  python3 - "$path" "$repo" "$issue" "$branch" "$worktree" <<'PY'
 import json
+import os
+import shlex
 import sys
-path, repo, issue, branch, worktree = sys.argv[1:]
-with open(path, "w", encoding="utf-8") as record:
-    json.dump({"repo": repo, "issue": issue, "branch": branch, "worktree": worktree}, record)
+argv = shlex.split(sys.argv[1])[1:]
+worktree = argv[argv.index("--worktree") + 1]
+name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
+directory = os.path.join(os.environ["HOME"], ".cache", "agents", "lane-launch")
+os.makedirs(directory, exist_ok=True)
+with open(os.path.join(directory, name), "w", encoding="utf-8") as record:
+    json.dump({"argv": argv}, record)
 PY
 }
 
@@ -428,23 +421,47 @@ PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-build $LANE_STATE"
 START_TARGET="$T/allowed/start-2137"
 START_CALL="$HOME/.agents/bin/tkt-start --run $T/run --repo owner/repo --issue 2137 --spec $T/spec.md --branch start-2137 --worktree $START_TARGET --workflow-doc $T/workflow.md --closing 'Resolves #2137' --env CARGO_BUILD_JOBS=3 --extra $T/extra.md --merge-gate ci --merge-check scripts/check --model lane=test --model fix=test --files src/a src/b"
 no_opinion "$START_CALL" "$T/outside"
-write_launch_record "$START_TARGET"
+write_launch_record "$START_CALL"
 allow "$START_CALL" "$T/outside"
-write_launch_record "$START_TARGET" wrong/repo 2137 start-2137
+# Only the exact recorded argv runs: one changed value, an added flag or a
+# dropped flag is refused.
+for changed in \
+  "${START_CALL/--merge-check scripts\/check/--merge-check 'rm -rf .'}" \
+  "${START_CALL/--env CARGO_BUILD_JOBS=3/--env CARGO_BUILD_JOBS=64}" \
+  "${START_CALL/--model fix=test/--model fix=other}" \
+  "${START_CALL/--spec $T\/spec.md/--spec $T/other-spec.md}" \
+  "$START_CALL --model review=test" \
+  "${START_CALL/ --merge-gate ci/}" \
+  "${START_CALL/--model lane=test --model fix=test/--model fix=test --model lane=test}"; do
+  [ "$changed" != "$START_CALL" ] || fail "start variant did not change: [$changed]"
+  no_opinion "$changed" "$T/outside"
+done
+RECORDED_START_CALL="${START_CALL/--repo owner\/repo/--repo wrong/repo}"
+write_launch_record "$RECORDED_START_CALL"
 no_opinion "$START_CALL" "$T/outside"
-write_launch_record "$START_TARGET"
-write_launch_record "$REPO" owner/repo 2137 feature-2125
+allow "$RECORDED_START_CALL" "$T/outside"
+# A forbidden flag is refused even when the launch record holds it.
+for flag in --by --ruling --no-verifier --no-verify --grant --grant-round --waiver --waive; do
+  write_launch_record "$START_CALL $flag x"
+  no_opinion "$START_CALL $flag x" "$T/outside"
+done
+write_launch_record "$START_CALL"
 EXISTING_START_CALL="${START_CALL/$START_TARGET/$REPO}"
 EXISTING_START_CALL="${EXISTING_START_CALL/start-2137/feature-2125}"
+write_launch_record "$EXISTING_START_CALL"
 allow "$EXISTING_START_CALL" "$T/outside"
+# An existing worktree on a branch other than the record's is refused.
+OTHER_BRANCH_START_CALL="${START_CALL/$START_TARGET/$REPO}"
+write_launch_record "$OTHER_BRANCH_START_CALL"
+no_opinion "$OTHER_BRANCH_START_CALL" "$T/outside"
 OUTSIDE_TARGET="$T/outside/start-2137"
 OUTSIDE_START_CALL="${START_CALL/$START_TARGET/$OUTSIDE_TARGET}"
-write_launch_record "$OUTSIDE_TARGET"
+write_launch_record "$OUTSIDE_START_CALL"
 no_opinion "$OUTSIDE_START_CALL" "$T/outside"
 ln -s "$T/outside" "$T/allowed/escape"
 SYMLINK_TARGET="$T/allowed/escape/start-2137"
 SYMLINK_START_CALL="${START_CALL/$START_TARGET/$SYMLINK_TARGET}"
-write_launch_record "$SYMLINK_TARGET"
+write_launch_record "$SYMLINK_START_CALL"
 no_opinion "$SYMLINK_START_CALL" "$T/outside"
 
 # inbox-send refuses directories outside the two orchestrator inbox roots,

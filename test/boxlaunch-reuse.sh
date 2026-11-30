@@ -34,13 +34,18 @@ case "${1:-}" in
     ;;
   --bg)
     [ -s "$BOX_LAUNCH_RECORD" ] || { echo 'missing lane-start record before lane start' >&2; exit 4; }
-    python3 - "$BOX_LAUNCH_RECORD" "$BOX_WORKTREE_PATH" <<'PY'
+    python3 - "$BOX_LAUNCH_RECORD" "$BOX_WORKTREE_PATH" "$FW_BOX_RUN" <<'PY'
 import json
 import sys
-with open(sys.argv[1], encoding="utf-8") as source:
+path, worktree, run = sys.argv[1:]
+with open(path, encoding="utf-8") as source:
     record = json.load(source)
-assert record == {"repo": "aakshintala/fiber", "issue": "2465",
-                 "branch": "feature/2465-test", "worktree": sys.argv[2]}
+# The record is the Start argv after `lane-do tkt-start`, with box paths.
+assert record == {"argv": [
+    "--run", run, "--repo", "aakshintala/fiber", "--issue", "2465",
+    "--spec", run + "/fiber-2465-spec.md", "--branch", "feature/2465-test",
+    "--worktree", worktree, "--workflow-doc", worktree + "/docs/workflow.md",
+    "--closing", "Resolves #2465"]}, record
 PY
     [ "${FW_TEST_LAUNCH_FAIL:-0}" = 1 ] && { echo 'simulated launch failure'; exit 1; }
     [ -f "$FW_BOX_RUN/roster" ] || { echo 'missing box roster before lane start' >&2; exit 3; }
