@@ -69,7 +69,7 @@ REPORT
         case "${DEPRECATIONS_STUB_MODE:-report}" in
           capital) sed -i.bak -e 's/^## anthropic$/## Anthropic/' -e 's/^- gemini: /- Gemini: /' "$report_path"; rm -f "$report_path.bak" ;;
           unknown) sed -i.bak 's/^## anthropic$/## acme/' "$report_path"; rm -f "$report_path.bak" ;;
-          baddate) sed -i.bak 's/| To be announced (source/| October 2026 (source/' "$report_path"; rm -f "$report_path.bak" ;;
+          baddate) sed -i.bak 's/| 2026-10-01 (source: https:[^)]*)/| 2026-10-1 (source: https:\/\/a.example\/2026-10-01)/' "$report_path"; rm -f "$report_path.bak" ;;
           duplicate) python3 - "$report_path" <<'PY'
 from pathlib import Path
 import sys

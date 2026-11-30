@@ -84,7 +84,7 @@ def validate_report(text, today, source):
         if not re.search(r"https?://\S+", line):
             fail("lifecycle row has no source URL")
         if values[1] == "deprecated":
-            retirement = re.search(r"\b\d{4}-\d{2}-\d{2}\b", line)
+            retirement = re.match(r"\d{4}-\d{2}-\d{2}\b", values[3])
             if retirement:
                 validate_date(retirement.group(0))
             elif not values[3].startswith("To be announced"):
