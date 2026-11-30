@@ -2026,6 +2026,13 @@ if ! grep -Fq "$RED_MAIN_URL" <<<"$ERR" || ! grep -Fq 'no issue is labelled red-
 fi
 no_merge "red main without a red-main issue"
 
+setup; echo true >"$ST/draft"; red_main_run failure; red_main_issues '[]'; ship
+expect 5 "draft on red main without a red-main issue"; expect_refused RED-MAIN
+grep -qF 'no issue is labelled red-main; nothing merged, PR 7 is still marked ready' <<<"$ERR" \
+  || fail "draft red-main refusal says the PR is still marked ready: [$ERR]"
+grep -q '^gh pr ready 7 --repo O/N$' "$ST/gh.log" || fail "draft marked ready before the red-main refusal"
+! grep -q '^gh pr merge' "$ST/gh.log" || fail "draft on red main without a red-main issue: no merge call"
+
 setup; red_main_run failure; red_main_issues '[{"number":41},{"number":42}]'; ship
 expect 5 "red main with two red-main issues"; expect_refused RED-MAIN
 if ! grep -Fq "$RED_MAIN_URL" <<<"$ERR" || ! grep -Fq '#41, #42' <<<"$ERR"; then
