@@ -20,9 +20,15 @@ export HOME="$T/home" TMPDIR="$T/tmp"
 trap 'rm -rf "$T"' EXIT
 export T URL
 
-# --- fake gh: logs argv, prints a fixed comment URL for issue comment.
-# Touch $T/comment-fail ($T/edit-fail) to fail that call. The posted body
-# lands in $T/posted.md for the identical-bytes check.
+# --- fake gh: logs argv. `issue comment` stores the posted body in
+# $T/posted.md, appends it to the comment store $T/comments.json (the JSON
+# shape gh api returns: id, body, html_url, created_at) under the next id
+# from 999 up and prints its URL. Comments in $T/inject.json join the store
+# on that post, so they show only on the re-read. `api --paginate` prints
+# the store one comment per page, as gh's concatenated pages do. `api -X
+# PATCH` replaces our comment's body and logs it to $T/patched.md.
+# Touch $T/comment-fail, $T/edit-fail, $T/api-fail (every read),
+# $T/reread-fail (reads after the post) or $T/patch-fail to fail that call.
 gh() (
   set -euo pipefail
   {
@@ -30,6 +36,8 @@ gh() (
     printf ' %s' "$@"
     printf '\n'
   } >>"$T/gh.log"
+  store="$T/comments.json"
+  [ -e "$store" ] || echo '[]' >"$store"
   if [ "${1:-}" = "issue" ] && [ "${2:-}" = "comment" ]; then
     [ ! -e "$T/comment-fail" ] || { echo "fake gh: comment failed" >&2; exit 1; }
     body=""
@@ -40,11 +48,40 @@ gh() (
     done
     [ -n "$body" ] || { echo "fake gh: no --body-file" >&2; exit 2; }
     cp "$body" "$T/posted.md"
-    printf '%s\n' "$URL"
+    id=$((999 + $(cat "$T/posts" 2>/dev/null || echo 0)))
+    echo $((id - 998)) >"$T/posts"
+    url="${URL%-999}-$id"
+    if [ -e "$T/inject.json" ]; then
+      jq -s '.[0] + .[1]' "$store" "$T/inject.json" >"$store.new" && mv "$store.new" "$store"
+      rm -f "$T/inject.json"
+    fi
+    jq --argjson id "$id" --rawfile body "$body" --arg url "$url" \
+      '. + [{id: $id, body: $body, html_url: $url, created_at: "2026-11-30T12:00:00Z"}]' \
+      "$store" >"$store.new" && mv "$store.new" "$store"
+    printf '%s\n' "$url"
     exit 0
   fi
   if [ "${1:-}" = "issue" ] && [ "${2:-}" = "edit" ]; then
     [ ! -e "$T/edit-fail" ] || { echo "fake gh: edit failed" >&2; exit 1; }
+    exit 0
+  fi
+  if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ]; then
+    [ ! -e "$T/api-fail" ] || { echo "fake gh: api failed" >&2; exit 1; }
+    if [ -e "$T/reread-fail" ] && [ -e "$T/posts" ]; then
+      echo "fake gh: re-read failed" >&2; exit 1
+    fi
+    jq -c '.[] | [.]' "$store"
+    exit 0
+  fi
+  if [ "${1:-}" = "api" ] && [ "${2:-}" = "-X" ] && [ "${3:-}" = "PATCH" ]; then
+    [ ! -e "$T/patch-fail" ] || { echo "fake gh: patch failed" >&2; exit 1; }
+    id="${4##*/}"
+    jq -j .body >"$T/patched.md"
+    printf -- '--- %s\n' "$id" >>"$T/patch.log"
+    cat "$T/patched.md" >>"$T/patch.log"
+    jq --argjson id "$id" --rawfile body "$T/patched.md" \
+      'map(if .id == $id then .body = $body else . end)' \
+      "$store" >"$store.new" && mv "$store.new" "$store"
     exit 0
   fi
   echo "fake gh: unexpected call: $*" >&2
@@ -56,7 +93,8 @@ export -f gh
 # a stub inbox-send that records its call and stdin.
 stage() {
   rm -rf "$T/fbin" "$T/gh.log" "$T/inbox.log" "$T/inbox-body.txt" "$T/posted.md"
-  rm -f "$T/comment-fail" "$T/edit-fail" "$T/inbox-fail"
+  rm -f "$T/comment-fail" "$T/edit-fail" "$T/inbox-fail" "$T/api-fail" "$T/reread-fail" "$T/patch-fail"
+  rm -f "$T/comments.json" "$T/inject.json" "$T/posts" "$T/patched.md" "$T/patch.log"
   rm -f "$T/stdout.txt" "$T/stderr.txt"
   mkdir -p "$T/fbin/lib"
   cp "$POST" "$T/fbin/post-ruling" || fail "cannot stage post-ruling"
@@ -81,6 +119,12 @@ run_post() {
   rc=$?
 }
 
+# with_id: the id line and a blank line, then the file, as posted and copied.
+with_id() {
+  printf '%s\n\n' "$1"
+  cat "$2"
+}
+
 # --- case (a): the four steps in order
 stage
 RUN="$T/run-a"; mkdir -p "$RUN"
@@ -90,14 +134,15 @@ run_post 504 "$T/ruling-a.md" --repo aakshintala/switchyard --run "$RUN" --remov
 [ "$rc" = "0" ] || fail "four steps exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 COPY="$RUN/switchyard-504-ruling-1.md"
 [ -f "$COPY" ] || fail "four steps writes $COPY"
-cmp -s "$T/ruling-a.md" "$COPY" || fail "the copy holds identical bytes"
-cmp -s "$T/ruling-a.md" "$T/posted.md" || fail "the comment body equals the file"
-[ "$(cat "$T/stdout.txt")" = "RULING url=$URL copy=$COPY" ] || fail "stdout names the url and the copy (got: $(cat "$T/stdout.txt"))"
+with_id RULING-504-1 "$T/ruling-a.md" | cmp -s - "$COPY" || fail "the copy holds the id line and the file"
+with_id RULING-504-1 "$T/ruling-a.md" | cmp -s - "$T/posted.md" || fail "the comment body is the id line and the file"
+[ "$(head -n 1 "$T/posted.md")" = "RULING-504-1" ] || fail "the posted body's first line is the id"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-1 url=$URL copy=$COPY" ] || fail "stdout names the url and the copy (got: $(cat "$T/stdout.txt"))"
 grep -Fq "gh issue comment 504 " "$T/gh.log" \
   && grep -Fq -- "--body-file $T/tmp/post-ruling-body." "$T/gh.log" \
   || fail "step 1 posts the temporary body file as a comment"
 grep -q -F "gh issue edit 504 --repo aakshintala/switchyard --remove-label needs-ruling" "$T/gh.log" || fail "step 3 removes the label"
-[ "$(cat "$T/inbox-body.txt")" = "ruling for #504 posted: $URL; copy: $COPY" ] || fail "step 4 sends the inbox line (got: $(cat "$T/inbox-body.txt"))"
+[ "$(cat "$T/inbox-body.txt")" = "ruling RULING-504-1 for #504 posted: $URL; copy: $COPY" ] || fail "step 4 sends the inbox line (got: $(cat "$T/inbox-body.txt"))"
 grep -q -F "inbox-send $INBOX surveyor" "$T/inbox.log" || fail "step 4 calls inbox-send with the dir and sender"
 lc="$(grep -n -F 'gh issue comment' "$T/gh.log" | cut -d: -f1)"
 le="$(grep -n -F 'gh issue edit' "$T/gh.log" | cut -d: -f1)"
@@ -126,7 +171,7 @@ grep -Fq 'Host: ~/project/file and <lane worktree>/src/file' "$T/posted.md" \
   || fail "posted ruling body redacts both host path kinds"
 ! grep -Fq "/$mac_top/" "$T/posted.md" || fail "posted ruling body has no home prefix"
 ! grep -Fq '/srv/lanes' "$T/posted.md" || fail "posted ruling body has no lane prefix"
-cmp -s "$T/ruling-redact.md" "$RUN/switchyard-514-ruling-1.md" \
+with_id RULING-514-1 "$T/ruling-redact.md" | cmp -s - "$RUN/switchyard-514-ruling-1.md" \
   || fail "the local ruling copy remains unchanged"
 
 # --- case (c): a failing comment stops before the copy
@@ -146,11 +191,11 @@ printf 'first\n' >"$T/ruling-d1.md"
 printf 'second\n' >"$T/ruling-d2.md"
 run_post 507 "$T/ruling-d1.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "first ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
-[ "$(cat "$T/stdout.txt")" = "RULING url=$URL copy=$RUN/switchyard-507-ruling-1.md" ] || fail "first ruling gets k=1 (got: $(cat "$T/stdout.txt"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-507-1 url=$URL copy=$RUN/switchyard-507-ruling-1.md" ] || fail "first ruling gets k=1 (got: $(cat "$T/stdout.txt"))"
 run_post 507 "$T/ruling-d2.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "second ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
-[ "$(cat "$T/stdout.txt")" = "RULING url=$URL copy=$RUN/switchyard-507-ruling-2.md" ] || fail "second ruling gets k=2 (got: $(cat "$T/stdout.txt"))"
-cmp -s "$T/ruling-d2.md" "$RUN/switchyard-507-ruling-2.md" || fail "second copy holds its own bytes"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-507-2 url=${URL%-999}-1000 copy=$RUN/switchyard-507-ruling-2.md" ] || fail "second ruling gets id 2 and k=2 (got: $(cat "$T/stdout.txt"))"
+with_id RULING-507-2 "$T/ruling-d2.md" | cmp -s - "$RUN/switchyard-507-ruling-2.md" || fail "second copy holds its own bytes"
 
 # --- case: k follows the largest existing k, ignoring decoys
 stage
@@ -163,7 +208,7 @@ printf 'new\n' >"$T/ruling-k.md"
 run_post 508 "$T/ruling-k.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "gap ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ -f "$RUN/switchyard-508-ruling-4.md" ] || fail "k is one more than the largest existing k"
-cmp -s "$T/ruling-k.md" "$RUN/switchyard-508-ruling-4.md" || fail "gap copy holds identical bytes"
+with_id RULING-508-1 "$T/ruling-k.md" | cmp -s - "$RUN/switchyard-508-ruling-4.md" || fail "gap copy holds identical bytes"
 
 # --- case: file and run paths with spaces
 stage
@@ -172,7 +217,7 @@ printf 'spaced\n' >"$T/my ruling.md"
 run_post 510 "$T/my ruling.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "spaced paths exit 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ -f "$RUN/switchyard-510-ruling-1.md" ] || fail "spaced paths write the copy"
-cmp -s "$T/my ruling.md" "$RUN/switchyard-510-ruling-1.md" || fail "spaced copy holds identical bytes"
+with_id RULING-510-1 "$T/my ruling.md" | cmp -s - "$RUN/switchyard-510-ruling-1.md" || fail "spaced copy holds identical bytes"
 
 # --- case (e): usage errors exit 2 and post nothing
 stage
@@ -215,14 +260,149 @@ printf 'ruling\n' >"$T/ruling-f.md"
 touch "$T/edit-fail"
 run_post 512 "$T/ruling-f.md" --repo aakshintala/switchyard --run "$RUN" --remove-label needs-ruling --inbox "$INBOX" --sender surveyor
 [ "$rc" = "1" ] || fail "failed label edit exits 1 (got $rc)"
-[ "$(cat "$T/stdout.txt")" = "RULING url=$URL copy=$RUN/switchyard-512-ruling-1.md" ] || fail "failed label edit keeps the results printed (got: $(cat "$T/stdout.txt"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-512-1 url=$URL copy=$RUN/switchyard-512-ruling-1.md" ] || fail "failed label edit keeps the results printed (got: $(cat "$T/stdout.txt"))"
 [ -f "$RUN/switchyard-512-ruling-1.md" ] || fail "failed label edit keeps the copy"
 [ ! -e "$T/inbox.log" ] || fail "failed label edit skips the inbox"
 rm -f "$T/edit-fail"
 touch "$T/inbox-fail"
 run_post 513 "$T/ruling-f.md" --repo aakshintala/switchyard --run "$RUN" --remove-label needs-ruling --inbox "$INBOX" --sender surveyor
 [ "$rc" = "1" ] || fail "failed inbox exits 1 (got $rc)"
-[ "$(cat "$T/stdout.txt")" = "RULING url=$URL copy=$RUN/switchyard-513-ruling-1.md" ] || fail "failed inbox keeps the results printed (got: $(cat "$T/stdout.txt"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-513-1 url=${URL%-999}-1000 copy=$RUN/switchyard-513-ruling-1.md" ] || fail "failed inbox keeps the results printed (got: $(cat "$T/stdout.txt"))"
 [ -f "$RUN/switchyard-513-ruling-1.md" ] || fail "failed inbox keeps the copy"
+
+# comments: write the comment store from `<id> <body>` lines on stdin, in
+# the JSON shape gh api returns.
+comments() {
+  jq -R -s --arg url "${URL%-999}" '
+    [split("\n")[] | select(length > 0) | capture("^(?<id>[0-9]+) (?<body>.*)$")
+     | {id: (.id | tonumber), body: .body, html_url: ($url + "-" + .id),
+        created_at: "2026-11-29T12:00:00Z"}]' >"$1"
+}
+
+# --- case: allocation reads every comment before posting
+stage
+RUN="$T/run-alloc"; mkdir -p "$RUN"
+printf 'ruling\n' >"$T/ruling-alloc.md"
+printf '100 an ordinary comment\n' | comments "$T/comments.json"
+run_post 504 "$T/ruling-alloc.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "no earlier ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-1 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
+  || fail "no earlier ruling allocates 1 (got: $(cat "$T/stdout.txt"))"
+grep -Fq "gh api --paginate repos/example/switchyard/issues/504/comments" "$T/gh.log" \
+  || fail "allocation reads the issue's comments"
+la="$(grep -n -F 'gh api --paginate' "$T/gh.log" | head -n 1 | cut -d: -f1)"
+lc="$(grep -n -F 'gh issue comment' "$T/gh.log" | cut -d: -f1)"
+[ "$la" -lt "$lc" ] || fail "allocation reads before it posts"
+[ ! -e "$T/patch.log" ] || fail "no collision makes no edit"
+
+# --- case: a gap allocates the highest plus 1
+stage
+RUN="$T/run-gap"; mkdir -p "$RUN"
+printf 'ruling\n' >"$T/ruling-gap.md"
+printf '%s\n' '100 RULING-504-1 first' '101 a note' \
+  '102 RULING-504-3 third; supersedes RULING-504-1' | comments "$T/comments.json"
+run_post 504 "$T/ruling-gap.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "gap exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+[ "$(head -n 1 "$T/posted.md")" = "RULING-504-4" ] || fail "gap posts RULING-504-4 (got: $(head -n 1 "$T/posted.md"))"
+grep -Fq "id=RULING-504-4 " "$T/stdout.txt" || fail "gap prints RULING-504-4 (got: $(cat "$T/stdout.txt"))"
+
+# --- case: another issue's token and unbounded tokens never count
+stage
+RUN="$T/run-other"; mkdir -p "$RUN"
+printf 'ruling\n' >"$T/ruling-other.md"
+printf '%s\n' '100 RULING-5040-9 for another issue' '101 RULING-504-2 here' \
+  '102 XRULING-504-8 and RULING-504-7a are not tokens' | comments "$T/comments.json"
+run_post 504 "$T/ruling-other.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "other issue exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+grep -Fq "id=RULING-504-3 " "$T/stdout.txt" || fail "RULING-5040-9 is ignored for 504 (got: $(cat "$T/stdout.txt"))"
+
+# --- case: a lower-id comment that took the same number first renumbers ours
+stage
+RUN="$T/run-clash"; mkdir -p "$RUN"
+INBOX="$T/inbox-clash"; mkdir -p "$INBOX"
+printf 'ruling\n' >"$T/ruling-clash.md"
+printf '100 RULING-504-1 first\n' | comments "$T/comments.json"
+printf '998 RULING-504-2 raced\n' | comments "$T/inject.json"
+run_post 504 "$T/ruling-clash.md" --repo example/switchyard --run "$RUN" --inbox "$INBOX" --sender surveyor
+[ "$rc" = "0" ] || fail "collision exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+[ "$(head -n 1 "$T/posted.md")" = "RULING-504-2" ] || fail "collision first posts RULING-504-2"
+grep -Fq "gh api -X PATCH repos/example/switchyard/issues/comments/999 " "$T/gh.log" \
+  || fail "collision edits our comment"
+with_id RULING-504-3 "$T/ruling-clash.md" | cmp -s - "$T/patched.md" \
+  || fail "collision edits the body to RULING-504-3 (got: $(cat "$T/patched.md"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-3 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
+  || fail "collision prints the final id (got: $(cat "$T/stdout.txt"))"
+with_id RULING-504-3 "$T/ruling-clash.md" | cmp -s - "$RUN/switchyard-504-ruling-1.md" \
+  || fail "collision copy holds the final id"
+[ "$(cat "$T/inbox-body.txt")" = "ruling RULING-504-3 for #504 posted: $URL; copy: $RUN/switchyard-504-ruling-1.md" ] \
+  || fail "collision inbox names the final id (got: $(cat "$T/inbox-body.txt"))"
+
+# --- case: a higher-id comment with the same number does not move ours
+stage
+RUN="$T/run-later"; mkdir -p "$RUN"
+printf 'ruling\n' >"$T/ruling-later.md"
+printf '1005 RULING-504-1 later\n' | comments "$T/inject.json"
+run_post 504 "$T/ruling-later.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "later twin exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+grep -Fq "id=RULING-504-1 " "$T/stdout.txt" || fail "a later twin keeps our number"
+[ ! -e "$T/patch.log" ] || fail "a later twin makes no edit"
+
+# --- case: a failed re-read or edit prints the current id and exits 1
+stage
+RUN="$T/run-unconf"; mkdir -p "$RUN"
+printf 'ruling\n' >"$T/ruling-unconf.md"
+touch "$T/reread-fail"
+run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN" --remove-label needs-ruling
+[ "$rc" = "1" ] || fail "failed re-read exits 1 (got $rc)"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-1 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
+  || fail "failed re-read prints the current id (got: $(cat "$T/stdout.txt"))"
+grep -Fq "not confirmed" "$T/stderr.txt" || fail "failed re-read says the number was not confirmed"
+! grep -Fq "issue edit" "$T/gh.log" || fail "failed re-read skips the label"
+stage
+RUN="$T/run-patchfail"; mkdir -p "$RUN"
+printf '998 RULING-504-1 raced\n' | comments "$T/inject.json"
+touch "$T/patch-fail"
+run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "1" ] || fail "failed edit exits 1 (got $rc)"
+grep -Fq "id=RULING-504-1 " "$T/stdout.txt" || fail "failed edit prints the id still on the comment (got: $(cat "$T/stdout.txt"))"
+grep -Fq "not confirmed" "$T/stderr.txt" || fail "failed edit says the number was not confirmed"
+
+# --- case: a failed first read exits 1 with nothing posted
+stage
+RUN="$T/run-readfail"; mkdir -p "$RUN"
+touch "$T/api-fail"
+run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "1" ] || fail "failed read exits 1 (got $rc)"
+! grep -Fq "issue comment" "$T/gh.log" || fail "failed read posts nothing"
+[ -z "$(ls "$RUN")" ] || fail "failed read writes no copy"
+[ ! -s "$T/stdout.txt" ] || fail "failed read prints no RULING line"
+
+# --- case: a file that names its own number exits 2 before any gh call
+stage
+RUN="$T/run-own"; mkdir -p "$RUN"
+printf '\nRULING-504-5\n\nruling\n' >"$T/ruling-own.md"
+run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "2" ] || fail "own number exits 2 (got $rc)"
+[ ! -e "$T/gh.log" ] || fail "own number makes no gh call"
+grep -Fq "names its own ruling number (RULING-504-5)" "$T/stderr.txt" || fail "own number names the token (got: $(cat "$T/stderr.txt"))"
+[ -z "$(ls "$RUN")" ] || fail "own number writes no copy"
+grep -Fq "drop the RULING-504-5 id from the first line and keep the rest" "$T/stderr.txt" \
+  || fail "own number says to keep the rest of the line (got: $(cat "$T/stderr.txt"))"
+for first in '# RULING-504-5 (surveyor): summary' '**RULING-504-5**' '> `RULING-504-5`'; do
+  printf '%s\n\nruling\n' "$first" >"$T/ruling-own.md"
+  run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
+  [ "$rc" = "2" ] || fail "own number wrapped in markup exits 2 ($first, got $rc)"
+  [ ! -e "$T/gh.log" ] || fail "own number wrapped in markup makes no gh call ($first)"
+done
+printf 'RULING-5040-9 summary\n\nruling\n' >"$T/ruling-own.md"
+stage
+run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "another issue's id on the first line is allowed (got $rc: $(cat "$T/stderr.txt"))"
+rm -f "$RUN"/*
+printf 'ruling text\nsupersedes RULING-504-3\n' >"$T/ruling-ref.md"
+run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN" --number 7
+[ "$rc" = "2" ] || fail "--number is a usage error (got $rc)"
+run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "a later reference is allowed (got $rc: $(cat "$T/stderr.txt"))"
 
 echo "post-ruling: all cases passed"
