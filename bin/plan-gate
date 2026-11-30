@@ -20,6 +20,7 @@
 #        With --script CMD, the command must run the repo's gate script CMD as
 #        its workflow doc writes it. Leading NAME=VALUE assignments are allowed
 #        only for CARGO_BUILD_JOBS, CARGO_INCREMENTAL, CARGO_TARGET_DIR,
+#        FIBER_OLDER_BIN,
 #        NEXTEST_TEST_THREADS, RUSTC_WRAPPER, SCCACHE_*, KACHE_* and TMPDIR.
 #        Each such VALUE must be an
 #        unquoted plain word of [A-Za-z0-9_./:@%+,=-]: a quoted value or one
@@ -141,9 +142,9 @@ if [ -n "$script" ]; then
       *) break ;;
     esac
     case "${first%%=*}" in
-      CARGO_BUILD_JOBS|CARGO_INCREMENTAL|CARGO_TARGET_DIR|NEXTEST_TEST_THREADS|RUSTC_WRAPPER|SCCACHE_*|KACHE_*|TMPDIR) ;;
+      CARGO_BUILD_JOBS|CARGO_INCREMENTAL|CARGO_TARGET_DIR|FIBER_OLDER_BIN|NEXTEST_TEST_THREADS|RUSTC_WRAPPER|SCCACHE_*|KACHE_*|TMPDIR) ;;
       *)
-        echo "plan-gate: the $section_heading line sets ${first%%=*}, which is not in the allowed variable list (CARGO_BUILD_JOBS, CARGO_INCREMENTAL, CARGO_TARGET_DIR, NEXTEST_TEST_THREADS, RUSTC_WRAPPER, SCCACHE_*, KACHE_*, TMPDIR): $cmd" >&2
+        echo "plan-gate: the $section_heading line sets ${first%%=*}, which is not in the allowed variable list (CARGO_BUILD_JOBS, CARGO_INCREMENTAL, CARGO_TARGET_DIR, FIBER_OLDER_BIN, NEXTEST_TEST_THREADS, RUSTC_WRAPPER, SCCACHE_*, KACHE_*, TMPDIR): $cmd" >&2
         exit 1 ;;
     esac
     case "${first#*=}" in
