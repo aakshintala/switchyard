@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -u
+
+if [ "$#" -eq 0 ]; then
+  echo 'usage: lane-do <command> [args...]' >&2
+  exit 2
+fi
+
+no_opinion() {
+  echo 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' >&2
+  exit 1
+}
+
+script_path="$0"
+case "$script_path" in */*) ;; *) script_path="$(command -v "$script_path")" || no_opinion ;; esac
+while [ -L "$script_path" ]; do
+  link_dir="$(cd "$(dirname "$script_path")" && pwd)" || no_opinion
+  link="$(readlink "$script_path")" || no_opinion
+  case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
+done
+script_dir="$(cd "$(dirname "$script_path")" && pwd)" || no_opinion
+command_string="$(python3 -c 'import shlex,sys; print(" ".join(shlex.quote(x) for x in sys.argv[1:]))' "$@")" || no_opinion
+"$script_dir/lane-allow" "$command_string" "$PWD" >/dev/null 2>&1 || no_opinion
+exec "$@"

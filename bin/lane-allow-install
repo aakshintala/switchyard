@@ -4,15 +4,17 @@ set -euo pipefail
 HOME_DIR="${HOME:?HOME must be set}"
 RULES="$HOME_DIR/.fiber/rules"
 SETTINGS="$HOME_DIR/.claude/settings.json"
-RULE='{"decision":"allow","tool":"shell","prefix":"lane-push"}'
 
 mkdir -p "$HOME_DIR/.fiber" "$HOME_DIR/.claude"
-if ! grep -F -x "$RULE" "$RULES" >/dev/null 2>&1; then
-  if [ -s "$RULES" ] && [ "$(tail -c 1 "$RULES" | wc -l | tr -d ' ')" = 0 ]; then
-    printf '\n' >>"$RULES"
+for prefix in lane-push lane-do; do
+  RULE="{\"decision\":\"allow\",\"tool\":\"shell\",\"prefix\":\"$prefix\"}"
+  if ! grep -F -x "$RULE" "$RULES" >/dev/null 2>&1; then
+    if [ -s "$RULES" ] && [ "$(tail -c 1 "$RULES" | wc -l | tr -d ' ')" = 0 ]; then
+      printf '\n' >>"$RULES"
+    fi
+    printf '%s\n' "$RULE" >>"$RULES"
   fi
-  printf '%s\n' "$RULE" >>"$RULES"
-fi
+done
 
 python3 - "$SETTINGS" "$0" <<'PY'
 import json

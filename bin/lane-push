@@ -35,12 +35,4 @@ branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" || {
 set -- git push
 [ "$upstream" = 1 ] && set -- "$@" -u
 set -- "$@" origin "HEAD:$branch"
-command_string="$(python3 -c 'import shlex,sys; print(" ".join(shlex.quote(x) for x in sys.argv[1:]))' "$@")" || {
-  echo 'lane-allow had no opinion' >&2
-  exit 1
-}
-"$script_dir/lane-allow" "$command_string" "$PWD" >/dev/null 2>&1 || {
-  echo 'lane-allow had no opinion' >&2
-  exit 1
-}
-exec "$@"
+exec "$script_dir/lane-do" "$@"
