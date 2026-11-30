@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for lane-allow, its hook, lane-push and the idempotent installer.
+# Tests for lane-allow, its hook, lane-push, lane-do and the idempotent installer.
 # All external Git/GitHub effects are stubbed; no network or sleeps.
 set -uo pipefail
 
@@ -9,6 +9,7 @@ ALLOW="$ROOT/bin/lane-allow"
 HOOK="$ROOT/claude-code/hooks/lane-allow-hook"
 INSTALL="$ROOT/bin/lane-allow-install"
 LANE_PUSH="$ROOT/bin/lane-push"
+LANE_DO="$ROOT/bin/lane-do"
 T="$(mktemp -d "${TMPDIR:-/tmp}/test-lane-allow.XXXXXX")"
 
 cleanup() {
@@ -51,12 +52,18 @@ if [ "$#" -eq 5 ] && [ "$1" = pr ] && [ "$2" = view ] && [ "$4" = --json ]; then
     "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}" "${GH_PR_NUMBER:-17}"
   exit 0
 fi
+if [ "$1" = pr ] && [ "$2" = comment ]; then exit 0; fi
 exit 1
 STUB
-chmod 755 "$T/fakebin/git" "$T/fakebin/gh"
+cat >"$T/fakebin/tkt-ship" <<'STUB'
+#!/usr/bin/env bash
+echo ran >>"$TKT_SHIP_CALLS"
+STUB
+chmod 755 "$T/fakebin/git" "$T/fakebin/gh" "$T/fakebin/tkt-ship"
 export REAL_GIT
 export GIT_CALLS="$T/git-calls"
 export GH_CALLS="$T/gh-calls"
+export TKT_SHIP_CALLS="$T/tkt-ship-calls"
 # A temporary HOME holds the installed ship-pr that lane-allow trusts.
 export HOME="$T/home"
 mkdir -p "$HOME/.agents/bin" "$T/decoy"
@@ -248,6 +255,35 @@ printf '{"cwd":"%s","tool_input":{"command":"git push origin main"}}' "$REPO" |
 printf '{' | "$HOOK" >"$T/hook-out" 2>"$T/hook-err" || fail 'hook returned nonzero for malformed JSON'
 [ ! -s "$T/hook-out" ] && [ ! -s "$T/hook-err" ] || fail 'hook emitted output for malformed JSON'
 
+# lane-do authorizes the complete argv, then runs it exactly once.
+rm -f "$GH_CALLS"
+(cd "$REPO" && "$LANE_DO" gh pr comment 17 --body x) || fail 'lane-do did not run allowed own-PR comment'
+[ "$(grep -F -x '<comment>' "$GH_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'lane-do did not execute the allowed comment exactly once'
+[ "$(grep -F -x '<x>' "$GH_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'lane-do changed the allowed comment arguments'
+
+lane_do_refuse() {
+  local rc
+  rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
+  if (cd "$REPO" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
+    fail "lane-do allowed unexpectedly: [$*]"
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 1 ] || fail "lane-do refusal did not exit 1: [$*]"
+  [ "$(cat "$T/push-err")" = 'lane-allow had no opinion' ] || fail "lane-do refusal message differed: [$*]"
+  [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a refused command: [$*]"
+}
+lane_do_refuse git push origin main
+lane_do_refuse gh pr merge 1
+lane_do_refuse tkt-ship x
+lane_do_refuse 'gh pr comment 17 --body x && git push origin main'
+if "$LANE_DO" >"$T/push-out" 2>"$T/push-err"; then
+  fail 'lane-do accepted no arguments'
+else
+  [ "$?" -eq 2 ] || fail 'lane-do usage error did not exit 2'
+fi
+[ "$(cat "$T/push-err")" = 'usage: lane-do <command> [args...]' ] || fail 'lane-do usage message differed'
+
 # lane-push checks first, then executes the exact allowed push once.
 rm -f "$GIT_CALLS"
 (cd "$REPO" && "$LANE_PUSH") || fail 'lane-push did not push allowed branch'
@@ -255,6 +291,12 @@ grep -F -x '<push>' "$GIT_CALLS" >/dev/null || fail 'lane-push did not exec git 
 grep -F -x '<origin>' "$GIT_CALLS" >/dev/null || fail 'lane-push omitted origin'
 grep -F -x '<HEAD:feature-2125>' "$GIT_CALLS" >/dev/null || fail 'lane-push used wrong refspec'
 [ "$(grep -F -x '<push>' "$GIT_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'lane-push executed more than one push'
+rm -f "$GIT_CALLS"
+mkdir -p "$T/symlink-dir"
+ln -s "$LANE_PUSH" "$T/symlink-dir/lane-push"
+(cd "$REPO" && "$T/symlink-dir/lane-push") || fail 'symlinked lane-push did not push allowed branch'
+grep -F -x '<HEAD:feature-2125>' "$GIT_CALLS" >/dev/null || fail 'symlinked lane-push used wrong refspec'
+[ "$(grep -F -x '<push>' "$GIT_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'symlinked lane-push executed more than one push'
 rm -f "$GIT_CALLS"
 (cd "$REPO" && "$LANE_PUSH" -u) || fail 'lane-push -u did not push allowed branch'
 grep -F -x '<-u>' "$GIT_CALLS" >/dev/null || fail 'lane-push -u omitted upstream flag'
@@ -280,7 +322,9 @@ printf '{"other":{"keep":true},"hooks":{"Notification":[{"matcher":"*","hooks":[
 HOME="$T/temporary-home" "$INSTALL" || fail 'first lane-allow-install failed'
 HOME="$T/temporary-home" "$INSTALL" || fail 'second lane-allow-install failed'
 rule='{"decision":"allow","tool":"shell","prefix":"lane-push"}'
-[ "$(grep -F -x "$rule" "$T/temporary-home/.fiber/rules" | wc -l | tr -d ' ')" = 1 ] || fail 'installer duplicated or omitted the Fiber rule'
+[ "$(grep -F -x "$rule" "$T/temporary-home/.fiber/rules" | wc -l | tr -d ' ')" = 1 ] || fail 'installer duplicated or omitted the lane-push Fiber rule'
+lane_do_rule='{"decision":"allow","tool":"shell","prefix":"lane-do"}'
+[ "$(grep -F -x "$lane_do_rule" "$T/temporary-home/.fiber/rules" | wc -l | tr -d ' ')" = 1 ] || fail 'installer duplicated or omitted the lane-do Fiber rule'
 grep -F -x 'existing-rule' "$T/temporary-home/.fiber/rules" >/dev/null || fail 'installer changed an existing Fiber rule'
 python3 - "$T/temporary-home/.claude/settings.json" "$HOOK" <<'PY' || fail 'installer did not preserve settings or install one hook'
 import json
