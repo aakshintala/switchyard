@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # gh-label-guard shim
-# Refuses a lane's attempt to add or remove the needs-owner or needs-triage
-# label through gh issue/pr edit/create, and refuses absolute home paths in
-# text posted by issue/pr create/comment/edit, pr review, and gh api
-# field/input options.
+# Refuses a lane's attempt to add or remove needs-owner or needs-triage
+# through gh issue/pr edit/create, except issue create/new with needs-triage
+# only among guarded labels and an explicit approved --repo. Also refuses
+# absolute home paths in text posted by issue/pr commands and gh api fields.
 # Installed as `gh` in a directory placed first on a lane's PATH; see
 # autonomous-flywheel. Runs the real gh for everything else.
 import csv
@@ -135,12 +135,21 @@ def guarded_labels(args):
         watched = ("label", "l")
     else:
         return False
+    guarded = set()
     for name, value in flags:
         if name in watched:
             for label in label_names(value):
-                if label.lower() in GUARDED_LABELS:
-                    return True
-    return False
+                lowered = label.lower()
+                if lowered in GUARDED_LABELS:
+                    guarded.add(lowered)
+    if not guarded:
+        return False
+    if group == "issue" and verb in ("create", "new") and guarded == {"needs-triage"}:
+        repos = [value for name, value in flags if name in ("repo", "R")]
+        if repos and all(repo in ("aakshintala/fiber", "aakshintala/switchyard")
+                         for repo in repos):
+            return False
+    return True
 
 
 def option_values(args, value_flags, value_shorthands):

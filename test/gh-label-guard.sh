@@ -213,7 +213,14 @@ refused issue edit 5 --add-label Needs-Owner
 refused issue edit 5 --remove-label NEEDS-TRIAGE
 refused issue edit 5 --add-label needs-owner --remove-label needs-triage
 refused issue create --label needs-owner
+refused issue create --label needs-owner --repo aakshintala/fiber
+refused issue create --label needs-triage
+refused issue create --label needs-triage --repo another/repo
 refused issue new --label needs-triage
+refused issue edit 5 --add-label needs-triage
+passed issue create --label needs-triage --repo aakshintala/fiber
+passed issue create --label bug,needs-triage --repo aakshintala/switchyard
+passed issue new --label needs-triage -R aakshintala/switchyard
 refused pr create -l needs-owner
 refused pr new -l needs-triage
 refused pr create -lneeds-owner
