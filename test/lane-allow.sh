@@ -539,7 +539,8 @@ lane_do_refuse tkt-ship x
 lane_do_refuse 'gh pr comment 17 --body x && git push origin main'
 
 lane_do_not_worktree_refuse() {
-  local cwd="$1" expected="lane-do: not in a lane worktree: $1" rc
+  local cwd="$1" expected rc
+  expected="lane-do: not in a lane worktree: $(cd "$1" && pwd)"
   shift
   rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
   if (cd "$cwd" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
@@ -584,7 +585,7 @@ git -C "$REPO" branch -M main || fail 'cannot rename branch for lane-push refusa
 if (cd "$REPO" && "$LANE_PUSH") >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-push pushed protected main branch'
 fi
-[ "$(cat "$T/push-err")" = "lane-do: not in a lane worktree: $REPO" ] || fail 'lane-push refusal message differed'
+[ "$(cat "$T/push-err")" = "lane-do: not in a lane worktree: $(cd "$REPO" && pwd)" ] || fail 'lane-push refusal message differed'
 [ ! -e "$GIT_CALLS" ] || fail 'lane-push execed git after no opinion'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-push refusal'
 if (cd "$REPO" && "$LANE_PUSH" bad) >"$T/push-out" 2>"$T/push-err"; then
