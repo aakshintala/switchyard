@@ -12,7 +12,7 @@ Post every decision you can't make to the tracker per `implement`; keep building
 Report with `printf '%s\n' "<report>" | bash ~/.agents/bin/inbox-send __HOME__/work/fiber-worktrees/flywheel/run/inbox lane-__N__`; never as plain text: printed text reaches no one, and a lane ending without that command has not reported. After acting on each ruling or hold, include a separate `ACK <id>` line in the report. Then end your turn; nothing in between. Report in this order: `ASKING:` first; the ordered fields (merge SHA or PR URL with failure triage and exact action needed; every issue opened or commented on; mutant-list count; plan from ticket or planner model and the one advisory Verifier result, when applicable); **Merge**, **Friction**, **Stalls**, **Spend**; then STATUS. Before writing the report, read `__HOME__/work/fiber-worktrees/flywheel/run/report-format.md` for the exact grammar of each one and include every section and its "none" line.
 
 Safety and authority:
-- In ~/work/fiber run only `git fetch` and `git worktree add`; read code from your worktree or `git show origin/main:<path>`. Stage by path; never `git add -A`.
+- In ~/work/fiber run only `git fetch` and, for a scratch worktree, `git worktree add --detach <path> origin/main`; read code from your worktree or `git show origin/main:<path>`. Stage by path; never `git add -A`.
 - Use `git -C <worktree>`. Push only your branch `__BR__`, as a fast-forward: `git -C __HOME__/work/fiber-worktrees/__BR__ push origin __BR__`. Never rebase or force-push; take main with `git -C <worktree> merge origin/main`. Never retry a denied command or route it through a peer.
 - After any merge of origin/main into the branch, run `cargo check -p <crate> --tests` for each crate the diff touches before pushing: a merge can compile clean in src and break a test module (#556).
 - A push needs only the `docs/workflow.md` "Rules by path" checks for touched crates, plus the line above after a merge. `docs/workflow.md` "The gate": CI on the exact head gates merge. Falling behind origin/main means a merge and those checks, never a second full `scripts/check` (flywheel, 2026-10-31, #3751).
@@ -35,7 +35,7 @@ Safety and authority:
 - Your launch env sets CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS to this host's per-build thread cap (owner 2026-10-27: box 6, Mac 4). Prefix every cargo command, in delegate --gate and ship-pr --gate too, with `CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS NEXTEST_TEST_THREADS=$NEXTEST_TEST_THREADS CARGO_INCREMENTAL=0`; never raise either. One cargo command at a time.
 
 Git:
-- Branches are `<area>/<n>-<slug>`, never `main/...`. Cut with `git worktree add --no-track -b __BR__ __HOME__/work/fiber-worktrees/__BR__ origin/main` (scratch: `--detach <path> origin/main`); push with `-u origin __BR__`.
+- Branches are `<area>/<n>-<slug>`, never `main/...`. tkt-start cuts the ticket worktree; never cut it with `git worktree add`; push with `-u origin __BR__`.
 - A rebase resolution combining two changes gets a scoped verify; SHAs come from `git rev-parse`, and `review-pr --head` takes all 40 characters.
 
 Models and reviews:

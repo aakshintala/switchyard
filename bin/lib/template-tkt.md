@@ -13,7 +13,7 @@ Write your report to `__HOME__/work/fiber-worktrees/flywheel/run/fiber-__N__-rep
 
 Safety and authority:
 - Run every command in your worktree, each one starting `cd __HOME__/work/fiber-worktrees/__BR__ &&`: a shell's working directory can reset between calls, and a build, gate or `cargo check` run elsewhere compiles another tree and tells you nothing about your branch. It passes, so it looks like evidence (#3954).
-- In ~/work/fiber run only `git fetch` and `git worktree add`; read code from your worktree or `git show origin/main:<path>`. Stage by path; never `git add -A`.
+- In ~/work/fiber run only `git fetch` and, for a scratch worktree, `git worktree add --detach <path> origin/main`; read code from your worktree or `git show origin/main:<path>`. Stage by path; never `git add -A`.
 - Use `git -C <worktree>`. Push only your branch `__BR__`, as a fast-forward: `git -C __HOME__/work/fiber-worktrees/__BR__ push origin __BR__`. Never rebase or force-push; take main with `git -C <worktree> merge origin/main`. Never retry a denied command or route it through a peer.
 - After any merge of origin/main into the branch, run `cargo check -p <crate> --tests` for each crate the diff touches before pushing: a merge can compile clean in src and break a test module (#556).
 - A push needs only the `docs/workflow.md` "Rules by path" checks for the crates your diff touches, plus the line above after a merge. `docs/workflow.md` "The gate": CI on the exact head gates the merge. Falling behind origin/main is a merge and those checks, never a second full `scripts/check` (flywheel, 2026-10-31, #3751).
@@ -36,7 +36,7 @@ Safety and authority:
 - Prefix every cargo command, in delegate --gate and ship-pr --gate too, with CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=0. One cargo command at a time.
 
 Git:
-- Branches are `<area>/<n>-<slug>`, never `main/...`. Cut with `git worktree add --no-track -b __BR__ __HOME__/work/fiber-worktrees/__BR__ origin/main` (scratch: `--detach <path> origin/main`); push with `-u origin __BR__`.
+- Branches are `<area>/<n>-<slug>`, never `main/...`. tkt-start cuts the ticket worktree; never cut it with `git worktree add`; push with `-u origin __BR__`.
 - A rebase resolution combining two changes gets a scoped verify.
 - SHAs come from `git rev-parse`; `review-pr --head` takes all 40 characters.
 
