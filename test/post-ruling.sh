@@ -284,11 +284,11 @@ stage
 RUN="$T/run-alloc"; mkdir -p "$RUN"
 printf 'ruling\n' >"$T/ruling-alloc.md"
 printf '100 an ordinary comment\n' | comments "$T/comments.json"
-run_post 504 "$T/ruling-alloc.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-alloc.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "no earlier ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-1 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
   || fail "no earlier ruling allocates 1 (got: $(cat "$T/stdout.txt"))"
-grep -Fq "gh api --paginate repos/aakshintala/switchyard/issues/504/comments" "$T/gh.log" \
+grep -Fq "gh api --paginate repos/example/switchyard/issues/504/comments" "$T/gh.log" \
   || fail "allocation reads the issue's comments"
 la="$(grep -n -F 'gh api --paginate' "$T/gh.log" | head -n 1 | cut -d: -f1)"
 lc="$(grep -n -F 'gh issue comment' "$T/gh.log" | cut -d: -f1)"
@@ -301,7 +301,7 @@ RUN="$T/run-gap"; mkdir -p "$RUN"
 printf 'ruling\n' >"$T/ruling-gap.md"
 printf '%s\n' '100 RULING-504-1 first' '101 a note' \
   '102 RULING-504-3 third; supersedes RULING-504-1' | comments "$T/comments.json"
-run_post 504 "$T/ruling-gap.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-gap.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "gap exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ "$(head -n 1 "$T/posted.md")" = "RULING-504-4" ] || fail "gap posts RULING-504-4 (got: $(head -n 1 "$T/posted.md"))"
 grep -Fq "id=RULING-504-4 " "$T/stdout.txt" || fail "gap prints RULING-504-4 (got: $(cat "$T/stdout.txt"))"
@@ -312,7 +312,7 @@ RUN="$T/run-other"; mkdir -p "$RUN"
 printf 'ruling\n' >"$T/ruling-other.md"
 printf '%s\n' '100 RULING-5040-9 for another issue' '101 RULING-504-2 here' \
   '102 XRULING-504-8 and RULING-504-7a are not tokens' | comments "$T/comments.json"
-run_post 504 "$T/ruling-other.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-other.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "other issue exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 grep -Fq "id=RULING-504-3 " "$T/stdout.txt" || fail "RULING-5040-9 is ignored for 504 (got: $(cat "$T/stdout.txt"))"
 
@@ -323,10 +323,10 @@ INBOX="$T/inbox-clash"; mkdir -p "$INBOX"
 printf 'ruling\n' >"$T/ruling-clash.md"
 printf '100 RULING-504-1 first\n' | comments "$T/comments.json"
 printf '998 RULING-504-2 raced\n' | comments "$T/inject.json"
-run_post 504 "$T/ruling-clash.md" --repo aakshintala/switchyard --run "$RUN" --inbox "$INBOX" --sender surveyor
+run_post 504 "$T/ruling-clash.md" --repo example/switchyard --run "$RUN" --inbox "$INBOX" --sender surveyor
 [ "$rc" = "0" ] || fail "collision exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ "$(head -n 1 "$T/posted.md")" = "RULING-504-2" ] || fail "collision first posts RULING-504-2"
-grep -Fq "gh api -X PATCH repos/aakshintala/switchyard/issues/comments/999 " "$T/gh.log" \
+grep -Fq "gh api -X PATCH repos/example/switchyard/issues/comments/999 " "$T/gh.log" \
   || fail "collision edits our comment"
 with_id RULING-504-3 "$T/ruling-clash.md" | cmp -s - "$T/patched.md" \
   || fail "collision edits the body to RULING-504-3 (got: $(cat "$T/patched.md"))"
@@ -342,7 +342,7 @@ stage
 RUN="$T/run-later"; mkdir -p "$RUN"
 printf 'ruling\n' >"$T/ruling-later.md"
 printf '1005 RULING-504-1 later\n' | comments "$T/inject.json"
-run_post 504 "$T/ruling-later.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-later.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "later twin exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 grep -Fq "id=RULING-504-1 " "$T/stdout.txt" || fail "a later twin keeps our number"
 [ ! -e "$T/patch.log" ] || fail "a later twin makes no edit"
@@ -352,7 +352,7 @@ stage
 RUN="$T/run-unconf"; mkdir -p "$RUN"
 printf 'ruling\n' >"$T/ruling-unconf.md"
 touch "$T/reread-fail"
-run_post 504 "$T/ruling-unconf.md" --repo aakshintala/switchyard --run "$RUN" --remove-label needs-ruling
+run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN" --remove-label needs-ruling
 [ "$rc" = "1" ] || fail "failed re-read exits 1 (got $rc)"
 [ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-1 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
   || fail "failed re-read prints the current id (got: $(cat "$T/stdout.txt"))"
@@ -362,7 +362,7 @@ stage
 RUN="$T/run-patchfail"; mkdir -p "$RUN"
 printf '998 RULING-504-1 raced\n' | comments "$T/inject.json"
 touch "$T/patch-fail"
-run_post 504 "$T/ruling-unconf.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "1" ] || fail "failed edit exits 1 (got $rc)"
 grep -Fq "id=RULING-504-1 " "$T/stdout.txt" || fail "failed edit prints the id still on the comment (got: $(cat "$T/stdout.txt"))"
 grep -Fq "not confirmed" "$T/stderr.txt" || fail "failed edit says the number was not confirmed"
@@ -371,7 +371,7 @@ grep -Fq "not confirmed" "$T/stderr.txt" || fail "failed edit says the number wa
 stage
 RUN="$T/run-readfail"; mkdir -p "$RUN"
 touch "$T/api-fail"
-run_post 504 "$T/ruling-unconf.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "1" ] || fail "failed read exits 1 (got $rc)"
 ! grep -Fq "issue comment" "$T/gh.log" || fail "failed read posts nothing"
 [ -z "$(ls "$RUN")" ] || fail "failed read writes no copy"
@@ -381,15 +381,15 @@ run_post 504 "$T/ruling-unconf.md" --repo aakshintala/switchyard --run "$RUN"
 stage
 RUN="$T/run-own"; mkdir -p "$RUN"
 printf '\nRULING-504-5\n\nruling\n' >"$T/ruling-own.md"
-run_post 504 "$T/ruling-own.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "2" ] || fail "own number exits 2 (got $rc)"
 [ ! -e "$T/gh.log" ] || fail "own number makes no gh call"
 grep -Fq "names its own ruling number (RULING-504-5)" "$T/stderr.txt" || fail "own number names the token (got: $(cat "$T/stderr.txt"))"
 [ -z "$(ls "$RUN")" ] || fail "own number writes no copy"
 printf 'ruling text\nsupersedes RULING-504-3\n' >"$T/ruling-ref.md"
-run_post 504 "$T/ruling-ref.md" --repo aakshintala/switchyard --run "$RUN" --number 7
+run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN" --number 7
 [ "$rc" = "2" ] || fail "--number is a usage error (got $rc)"
-run_post 504 "$T/ruling-ref.md" --repo aakshintala/switchyard --run "$RUN"
+run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "a later reference is allowed (got $rc: $(cat "$T/stderr.txt"))"
 
 echo "post-ruling: all cases passed"
