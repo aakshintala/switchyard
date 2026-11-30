@@ -59,6 +59,7 @@ $source_line
 | model | kind | field | vendor | models.dev |
 |---|---|---|---|---|
 | claude-old | deprecated | retirement date | 2026-10-01 (source: https://platform.claude.com/docs/en/about-claude/model-deprecations) | - |
+| claude-tba | deprecated | retirement date | To be announced (source: https://platform.claude.com/docs/en/about-claude/model-deprecations) | - |
 | claude-retired | retired | source | https://platform.claude.com/docs/en/about-claude/model-deprecations | - |
 | claude-new | new | source | https://platform.claude.com/docs/en/about-claude/model-deprecations | - |
 
