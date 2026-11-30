@@ -7,7 +7,11 @@ if [ "$#" -eq 0 ]; then
 fi
 
 no_opinion() {
-  echo 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' >&2
+  if [ "${1:-}" = worktree-add ]; then
+    echo 'lane-do: lane-allow had no opinion; run lane-do tkt-start to create a ticket worktree, or run the command without lane-do to send it to the reviewer' >&2
+  else
+    echo 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' >&2
+  fi
   exit 1
 }
 
@@ -20,5 +24,17 @@ while [ -L "$script_path" ]; do
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)" || no_opinion
 command_string="$(python3 -c 'import shlex,sys; print(" ".join(shlex.quote(x) for x in sys.argv[1:]))' "$@")" || no_opinion
-"$script_dir/lane-allow" "$command_string" "$PWD" >/dev/null 2>&1 || no_opinion
+allow_reason="$("$script_dir/lane-allow" "$command_string" "$PWD" 2>&1 >/dev/null)"
+if [ "$?" -ne 0 ]; then
+  if [ "$#" -ge 3 ] && [ "$1" = git ] && [ "$2" = worktree ] && [ "$3" = add ]; then
+    no_opinion worktree-add
+  fi
+  case "$allow_reason" in
+    *'lane-allow: not-lane-worktree'*)
+      echo "lane-do: not in a lane worktree: $PWD" >&2
+      exit 1
+      ;;
+  esac
+  no_opinion
+fi
 exec "$@"

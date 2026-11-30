@@ -72,7 +72,11 @@ export INBOX_CALLS="$T/inbox-calls" INBOX_STDIN="$T/inbox-stdin"
 export HOME="$T/home"
 mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
-printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/tkt-ship"
+printf '#!/usr/bin/env bash\necho ran >>"$TKT_SHIP_CALLS"\n' >"$HOME/.agents/bin/tkt-ship"
+for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix; do
+  printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/$tool"
+  cp "$HOME/.agents/bin/$tool" "$T/decoy/$tool"
+done
 cat >"$HOME/.agents/bin/inbox-send" <<'STUB'
 #!/usr/bin/env bash
 printf '<%s>\n' "$@" >>"$INBOX_CALLS"
@@ -83,6 +87,10 @@ cp "$HOME/.agents/bin/tkt-ship" "$T/decoy/tkt-ship"
 cp "$HOME/.agents/bin/inbox-send" "$T/decoy/inbox-send"
 chmod 755 "$HOME/.agents/bin/ship-pr" "$HOME/.agents/bin/tkt-ship" \
   "$HOME/.agents/bin/inbox-send" "$T/decoy/ship-pr" "$T/decoy/tkt-ship" \
+  "$HOME/.agents/bin/tkt-start" "$HOME/.agents/bin/tkt-plan" \
+  "$HOME/.agents/bin/tkt-build" "$HOME/.agents/bin/tkt-gate" \
+  "$HOME/.agents/bin/tkt-fix" "$T/decoy/tkt-start" "$T/decoy/tkt-plan" \
+  "$T/decoy/tkt-build" "$T/decoy/tkt-gate" "$T/decoy/tkt-fix" \
   "$T/decoy/inbox-send"
 BASE_PATH="$T/fakebin:$PATH"
 export PATH="$T/fakebin:$HOME/.agents/bin:$PATH"
@@ -98,7 +106,7 @@ git -C "$REPO" commit -qm 'fixture commit' || fail 'cannot create fixture commit
 git -C "$T/outside" init -q || fail 'outside git init failed'
 
 no_opinion() {
-  local command="$1" cwd="${2:-$REPO}" rc
+  local command="$1" cwd="${2:-$REPO}" expected="${3:-}" rc
   if "$ALLOW" "$command" "$cwd" >"$T/out" 2>"$T/err"; then
     rc=0
   else
@@ -106,7 +114,7 @@ no_opinion() {
   fi
   [ "$rc" -ne 0 ] || fail "allowed unexpectedly: [$command]"
   [ ! -s "$T/out" ] || fail "no-opinion printed stdout for [$command]"
-  [ ! -s "$T/err" ] || fail "no-opinion printed stderr for [$command]"
+  [ "$(cat "$T/err")" = "$expected" ] || fail "no-opinion stderr differed for [$command]: [$(cat "$T/err")]"
 }
 
 allow() {
@@ -136,6 +144,35 @@ write_ship_state() {
     printf 'reviewed=%s\n' 0123456789abcdef0123456789abcdef01234567
     printf 'head=%s\n' 0123456789abcdef0123456789abcdef01234567
   } >"$path"
+}
+
+write_lane_state() {
+  local path="$1" worktree="$2" branch="$3" pr="${4:-}"
+  {
+    printf 'repo=%s\n' owner/repo
+    printf 'issue=%s\n' 2137
+    printf 'branch=%s\n' "$branch"
+    printf 'worktree=%s\n' "$worktree"
+    [ -z "$pr" ] || printf 'pr=%s\n' "$pr"
+  } >"$path"
+}
+
+# Record the argv after tkt-start, keyed by its --worktree, as bin/boxlaunch.sh does.
+write_launch_record() {
+  python3 - "$1" <<'PY'
+import hashlib
+import json
+import os
+import shlex
+import sys
+argv = shlex.split(sys.argv[1])[1:]
+worktree = argv[argv.index("--worktree") + 1]
+name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
+directory = os.path.join(os.environ["HOME"], ".cache", "agents", "lane-launch")
+os.makedirs(directory, exist_ok=True)
+with open(os.path.join(directory, name), "w", encoding="utf-8") as record:
+    json.dump({"argv": argv}, record)
+PY
 }
 
 # Allowed push spellings, including both upstream flags and both refspecs.
@@ -235,7 +272,7 @@ no_opinion 'git push upstream'
 no_opinion 'git push origin other-branch'
 no_opinion 'git push origin HEAD:other-branch'
 no_opinion 'git push --dry-run origin'
-no_opinion 'git push origin' "$T/outside"
+no_opinion 'git push origin' "$T/outside" 'lane-allow: not-lane-worktree'
 
 # Push config that can redirect the push to another ref gets no opinion.
 git -C "$REPO" config push.default matching
@@ -252,12 +289,12 @@ git -C "$REPO" config --unset remote.origin.push
 
 # A protected branch and detached HEAD are not a lane branch.
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main'
-no_opinion 'git push origin'
-no_opinion 'gh issue comment 5094 --body comment'
+no_opinion 'git push origin' "$REPO" 'lane-allow: not-lane-worktree'
+no_opinion 'gh issue comment 5094 --body comment' "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore feature branch'
 git -C "$REPO" checkout --detach -q || fail 'cannot detach HEAD'
-no_opinion 'git push origin'
-no_opinion 'gh issue comment 5094 --body comment'
+no_opinion 'git push origin' "$REPO" 'lane-allow: not-lane-worktree'
+no_opinion 'gh issue comment 5094 --body comment' "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" checkout -q feature-2125 || fail 'cannot restore branch checkout'
 
 # Disallowed or unscoped GitHub operations.
@@ -312,7 +349,7 @@ write_ship_state "$OTHER_STATE" "$T/allowed/other-lane" other-lane 17
 no_opinion "$HOME/.agents/bin/tkt-ship $OTHER_STATE"
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main for tkt-ship test'
 write_ship_state "$T/main.state" "$REPO" main 17
-no_opinion "$HOME/.agents/bin/tkt-ship $T/main.state"
+no_opinion "$HOME/.agents/bin/tkt-ship $T/main.state" "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after tkt-ship main test'
 write_ship_state "$T/wrong-branch.state" "$REPO" other-lane 17
 no_opinion "$HOME/.agents/bin/tkt-ship $T/wrong-branch.state"
@@ -321,6 +358,111 @@ no_opinion "$HOME/.agents/bin/tkt-ship $T/wrong-pr.state"
 no_opinion "$HOME/.agents/bin/tkt-ship $SHIP_STATE --force"
 PATH="$BASE_PATH" no_opinion "tkt-ship $SHIP_STATE"
 PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-ship $SHIP_STATE"
+
+# The five lane tools are limited to this worktree's branch/state and listed forms.
+LANE_STATE="$T/lane.state"
+write_lane_state "$LANE_STATE" "$REPO" feature-2125
+allow "$HOME/.agents/bin/tkt-plan $LANE_STATE verify"
+allow "$HOME/.agents/bin/tkt-plan $LANE_STATE set $T/plan.md"
+allow "$HOME/.agents/bin/tkt-plan $LANE_STATE post"
+allow "$HOME/.agents/bin/tkt-build $LANE_STATE"
+allow "$HOME/.agents/bin/tkt-build $LANE_STATE --from gate"
+allow "$HOME/.agents/bin/tkt-build $LANE_STATE --from review"
+allow "$HOME/.agents/bin/tkt-gate $LANE_STATE"
+allow "$HOME/.agents/bin/tkt-gate $LANE_STATE --expect-head $SHA --from-job job-1"
+allow "$HOME/.agents/bin/tkt-gate $LANE_STATE --expect-head $SHA"
+allow "$HOME/.agents/bin/tkt-fix $LANE_STATE --verify"
+allow "$HOME/.agents/bin/tkt-fix $LANE_STATE --verify --collect-fix job-1"
+
+LANE_OTHER_STATE="$T/lane-other.state"
+write_lane_state "$LANE_OTHER_STATE" "$T/allowed/other-lane" other-lane
+no_opinion "$HOME/.agents/bin/tkt-build $LANE_OTHER_STATE"
+git -C "$REPO" branch -M main || fail 'cannot rename branch to main for lane-state test'
+write_lane_state "$T/lane-main.state" "$REPO" main
+no_opinion "$HOME/.agents/bin/tkt-plan $T/lane-main.state verify" "$REPO" 'lane-allow: not-lane-worktree'
+git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-state main test'
+
+PR_STATE="$T/lane-pr.state"
+write_lane_state "$PR_STATE" "$REPO" feature-2125 17
+allow "$HOME/.agents/bin/tkt-gate $PR_STATE --expect-head $SHA"
+GH_HEAD=other-lane
+export GH_HEAD
+no_opinion "$HOME/.agents/bin/tkt-build $PR_STATE"
+unset GH_HEAD
+allow "$HOME/.agents/bin/tkt-build $PR_STATE"
+write_lane_state "$T/lane-empty-pr.state" "$REPO" feature-2125
+printf 'pr=\n' >>"$T/lane-empty-pr.state"
+no_opinion "$HOME/.agents/bin/tkt-build $T/lane-empty-pr.state"
+
+# Authority and review-skipping flags stay unavailable on either side of positionals.
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE --by flywheel verify"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE verify --by flywheel"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE --ruling 123 verify"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE verify --ruling 123"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE --no-verifier verify"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE verify --no-verifier"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE rule-ok --by flywheel --ruling 123 --comment 1"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE verify rule-ok"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE grant-round --by flywheel --comment 1"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE verify grant-round"
+no_opinion "$HOME/.agents/bin/tkt-plan $LANE_STATE waiver"
+no_opinion "$HOME/.agents/bin/tkt-build --ruling=123 $LANE_STATE"
+no_opinion "$HOME/.agents/bin/tkt-build $LANE_STATE --ruling=123"
+no_opinion "$HOME/.agents/bin/tkt-fix --no-verify $LANE_STATE --verify"
+no_opinion "$HOME/.agents/bin/tkt-fix $LANE_STATE --no-verify"
+no_opinion "$HOME/.agents/bin/tkt-fix $LANE_STATE --verify --no-verify"
+no_opinion "$HOME/.agents/bin/tkt-build $LANE_STATE --lane-model model"
+no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE --force"
+no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE --checks-only --expect-head $SHA"
+PATH="$BASE_PATH" no_opinion "tkt-build $LANE_STATE"
+PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-build $LANE_STATE"
+
+# tkt-start runs before the worktree exists, so its check uses the host launch record.
+START_TARGET="$T/allowed/start-2137"
+START_CALL="$HOME/.agents/bin/tkt-start --run $T/run --repo owner/repo --issue 2137 --spec $T/spec.md --branch start-2137 --worktree $START_TARGET --workflow-doc $T/workflow.md --closing 'Resolves #2137' --env CARGO_BUILD_JOBS=3 --extra $T/extra.md --merge-gate ci --merge-check scripts/check --model lane=test --model fix=test --files src/a src/b"
+no_opinion "$START_CALL" "$T/outside"
+write_launch_record "$START_CALL"
+allow "$START_CALL" "$T/outside"
+# Only the exact recorded argv runs: one changed value, an added flag or a
+# dropped flag is refused.
+for changed in \
+  "${START_CALL/--merge-check scripts\/check/--merge-check 'rm -rf .'}" \
+  "${START_CALL/--env CARGO_BUILD_JOBS=3/--env CARGO_BUILD_JOBS=64}" \
+  "${START_CALL/--model fix=test/--model fix=other}" \
+  "${START_CALL/--spec $T\/spec.md/--spec $T/other-spec.md}" \
+  "$START_CALL --model review=test" \
+  "${START_CALL/ --merge-gate ci/}" \
+  "${START_CALL/--model lane=test --model fix=test/--model fix=test --model lane=test}"; do
+  [ "$changed" != "$START_CALL" ] || fail "start variant did not change: [$changed]"
+  no_opinion "$changed" "$T/outside"
+done
+RECORDED_START_CALL="${START_CALL/--repo owner\/repo/--repo wrong/repo}"
+write_launch_record "$RECORDED_START_CALL"
+no_opinion "$START_CALL" "$T/outside"
+allow "$RECORDED_START_CALL" "$T/outside"
+# A forbidden flag is refused even when the launch record holds it.
+for flag in --by --ruling --no-verifier --no-verify --grant --grant-round --waiver --waive; do
+  write_launch_record "$START_CALL $flag x"
+  no_opinion "$START_CALL $flag x" "$T/outside"
+done
+write_launch_record "$START_CALL"
+EXISTING_START_CALL="${START_CALL/$START_TARGET/$REPO}"
+EXISTING_START_CALL="${EXISTING_START_CALL/start-2137/feature-2125}"
+write_launch_record "$EXISTING_START_CALL"
+allow "$EXISTING_START_CALL" "$T/outside"
+# An existing worktree on a branch other than the record's is refused.
+OTHER_BRANCH_START_CALL="${START_CALL/$START_TARGET/$REPO}"
+write_launch_record "$OTHER_BRANCH_START_CALL"
+no_opinion "$OTHER_BRANCH_START_CALL" "$T/outside"
+OUTSIDE_TARGET="$T/outside/start-2137"
+OUTSIDE_START_CALL="${START_CALL/$START_TARGET/$OUTSIDE_TARGET}"
+write_launch_record "$OUTSIDE_START_CALL"
+no_opinion "$OUTSIDE_START_CALL" "$T/outside"
+ln -s "$T/outside" "$T/allowed/escape"
+SYMLINK_TARGET="$T/allowed/escape/start-2137"
+SYMLINK_START_CALL="${START_CALL/$START_TARGET/$SYMLINK_TARGET}"
+write_launch_record "$SYMLINK_START_CALL"
+no_opinion "$SYMLINK_START_CALL" "$T/outside"
 
 # inbox-send refuses directories outside the two orchestrator inbox roots,
 # traversal, symlinked inboxes, parent roots, extra args and non-installed tools.
@@ -393,21 +535,45 @@ rm -f "$INBOX_CALLS" "$INBOX_STDIN"
 cmp -s "$T/report.md" "$INBOX_STDIN" || fail 'lane-do did not pass report bytes on stdin'
 
 lane_do_refuse() {
-  local rc
+  local rc expected='lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer'
   rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
+  if [ "${1:-}" = git ] && [ "${2:-}" = worktree ] && [ "${3:-}" = add ]; then
+    expected='lane-do: lane-allow had no opinion; run lane-do tkt-start to create a ticket worktree, or run the command without lane-do to send it to the reviewer'
+  fi
   if (cd "$REPO" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
     fail "lane-do allowed unexpectedly: [$*]"
   else
     rc=$?
   fi
   [ "$rc" -eq 1 ] || fail "lane-do refusal did not exit 1: [$*]"
-  [ "$(cat "$T/push-err")" = 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' ] || fail "lane-do refusal message differed: [$*]"
+  [ "$(cat "$T/push-err")" = "$expected" ] || fail "lane-do refusal message differed: [$*]"
   [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a refused command: [$*]"
 }
 lane_do_refuse git push origin main
+lane_do_refuse git worktree add --no-track -b other-lane "$T/allowed/other-lane"
 lane_do_refuse gh pr merge 1
 lane_do_refuse tkt-ship x
 lane_do_refuse 'gh pr comment 17 --body x && git push origin main'
+
+lane_do_not_worktree_refuse() {
+  local cwd="$1" expected rc
+  expected="lane-do: not in a lane worktree: $(cd "$1" && pwd)"
+  shift
+  rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
+  if (cd "$cwd" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
+    fail "lane-do allowed unexpectedly outside a lane worktree: [$*]"
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 1 ] || fail "lane-do not-worktree refusal did not exit 1: [$*]"
+  [ ! -s "$T/push-out" ] || fail "lane-do not-worktree refusal printed stdout: [$*]"
+  [ "$(cat "$T/push-err")" = "$expected" ] || fail "lane-do not-worktree message differed: [$*]"
+  [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a command outside a lane worktree: [$*]"
+}
+mkdir -p "$REPO/subdir"
+lane_do_not_worktree_refuse "$T/outside" "$HOME/.agents/bin/tkt-ship" "$SHIP_STATE"
+lane_do_not_worktree_refuse "$REPO/subdir" "$HOME/.agents/bin/tkt-build" "$LANE_STATE"
+
 if "$LANE_DO" >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-do accepted no arguments'
 else
@@ -436,7 +602,7 @@ git -C "$REPO" branch -M main || fail 'cannot rename branch for lane-push refusa
 if (cd "$REPO" && "$LANE_PUSH") >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-push pushed protected main branch'
 fi
-[ "$(cat "$T/push-err")" = 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' ] || fail 'lane-push refusal message differed'
+[ "$(cat "$T/push-err")" = "lane-do: not in a lane worktree: $(cd "$REPO" && pwd)" ] || fail 'lane-push refusal message differed'
 [ ! -e "$GIT_CALLS" ] || fail 'lane-push execed git after no opinion'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-push refusal'
 if (cd "$REPO" && "$LANE_PUSH" bad) >"$T/push-out" 2>"$T/push-err"; then
