@@ -386,6 +386,111 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 PR_URL = re.compile(r"^https://[^/]+/([^/]+/[^/]+)/pull/[0-9]+$")
 
 
+def installed_command(command, name):
+    """Whether command resolves to the installed $HOME/.agents/bin copy."""
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    installed = os.path.realpath(os.path.join(home, ".agents", "bin", name))
+    if command == name:
+        resolved = shutil.which(command)
+    elif command.startswith("~/") or os.path.isabs(command):
+        resolved = os.path.expanduser(command)
+    else:
+        resolved = None
+    return bool(resolved and os.path.realpath(resolved) == installed)
+
+
+def state_value(state_path, key, cwd):
+    """Read the first key=value line, matching tkt-state get semantics."""
+    path = state_path if os.path.isabs(state_path) else os.path.join(cwd, state_path)
+    try:
+        with open(path, encoding="utf-8") as state:
+            for line in state:
+                name, separator, value = line.rstrip("\r\n").partition("=")
+                if separator and name == key:
+                    return value
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return None
+
+
+def tkt_ship_allowed(cwd, args):
+    if len(args) != 1 or not args[0] or args[0].startswith("-"):
+        return False
+    branch = lane_branch(cwd)
+    top = worktree_top(cwd)
+    if branch is None or top is None or os.path.realpath(cwd) != top:
+        return False
+    state_worktree = state_value(args[0], "worktree", cwd)
+    state_branch = state_value(args[0], "branch", cwd)
+    state_pr = state_value(args[0], "pr", cwd)
+    if not state_worktree or not state_branch or not state_pr:
+        return False
+    if not os.path.isabs(state_worktree):
+        state_worktree = os.path.join(cwd, state_worktree)
+    if os.path.realpath(state_worktree) != top or state_branch != branch:
+        return False
+    if not re.fullmatch(r"[0-9]+", state_pr) or int(state_pr) < 1:
+        return False
+    pr = read_own_pr(cwd, branch, True)
+    return pr is not None and int(state_pr) == pr["number"]
+
+
+def has_symlink_component(path, root):
+    root = os.path.abspath(root)
+    path = os.path.abspath(path)
+    try:
+        relative = os.path.relpath(path, root)
+    except (OSError, ValueError):
+        return True
+    if relative == os.pardir or relative.startswith(os.pardir + os.path.sep):
+        return True
+    current = root
+    for component in relative.split(os.path.sep):
+        if not component or component == ".":
+            continue
+        if component == "..":
+            return True
+        current = os.path.join(current, component)
+        if os.path.islink(current):
+            return True
+    return False
+
+
+def inbox_path_allowed(path, cwd):
+    expanded = os.path.expanduser(path)
+    if ".." in expanded.split(os.path.sep):
+        return False
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(cwd, expanded)
+    expanded = os.path.abspath(expanded)
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    if has_symlink_component(expanded, home):
+        return False
+    resolved = os.path.realpath(expanded)
+    if os.path.lexists(expanded) and not os.path.isdir(expanded):
+        return False
+    flywheel = os.path.realpath(os.path.join(home, "flywheel-inbox"))
+    role_root = os.path.realpath(os.path.join(home, ".cache", "agents", "inbox"))
+    if resolved == flywheel:
+        return True
+    try:
+        return (resolved != role_root and
+                os.path.commonpath((role_root, resolved)) == role_root)
+    except (OSError, ValueError):
+        return False
+
+
+def inbox_send_allowed(cwd, args):
+    if len(args) != 2:
+        return False
+    directory, sender = args
+    if directory.startswith("-") or sender.startswith("-"):
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", sender):
+        return False
+    return inbox_path_allowed(directory, cwd)
+
+
 def worktree_top(cwd):
     try:
         result = subprocess.run(
@@ -468,20 +573,16 @@ def allowed(args, cwd):
         return issue_comment_allowed(os.path.realpath(cwd), branch, args[3:])
     if len(args) >= 3 and args[:3] == ["gh", "issue", "create"]:
         return issue_create_allowed(args[3:])
-    # Only the installed ship-pr, $HOME/.agents/bin/ship-pr: named by that
-    # path (or ~/.agents/bin/ship-pr), or bare when PATH resolves it there.
-    # Any other file named ship-pr is an arbitrary script.
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    installed = os.path.realpath(os.path.join(home, ".agents", "bin", "ship-pr"))
+    # Only installed ticket tools are trusted; a similarly named script is
+    # arbitrary code. ship-pr keeps its historical resolution rule, shared
+    # with tkt-ship and inbox-send.
     command = args[0]
-    if command == "ship-pr":
-        resolved = shutil.which(command)
-    elif command.startswith("~/") or os.path.isabs(command):
-        resolved = os.path.expanduser(command)
-    else:
-        resolved = None
-    if resolved and os.path.realpath(resolved) == installed:
+    if installed_command(command, "ship-pr"):
         return ship_pr_allowed(os.path.realpath(cwd), branch, args[1:])
+    if installed_command(command, "tkt-ship"):
+        return tkt_ship_allowed(os.path.realpath(cwd), args[1:])
+    if installed_command(command, "inbox-send"):
+        return inbox_send_allowed(os.path.realpath(cwd), args[1:])
     return False
 
 

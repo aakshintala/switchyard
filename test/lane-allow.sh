@@ -64,12 +64,23 @@ export REAL_GIT
 export GIT_CALLS="$T/git-calls"
 export GH_CALLS="$T/gh-calls"
 export TKT_SHIP_CALLS="$T/tkt-ship-calls"
-# A temporary HOME holds the installed ship-pr that lane-allow trusts.
+export INBOX_CALLS="$T/inbox-calls" INBOX_STDIN="$T/inbox-stdin"
+# A temporary HOME holds the installed commands that lane-allow trusts.
 export HOME="$T/home"
-mkdir -p "$HOME/.agents/bin" "$T/decoy"
+mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
+printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/tkt-ship"
+cat >"$HOME/.agents/bin/inbox-send" <<'STUB'
+#!/usr/bin/env bash
+printf '<%s>\n' "$@" >>"$INBOX_CALLS"
+cat >"$INBOX_STDIN"
+STUB
 cp "$HOME/.agents/bin/ship-pr" "$T/decoy/ship-pr"
-chmod 755 "$HOME/.agents/bin/ship-pr" "$T/decoy/ship-pr"
+cp "$HOME/.agents/bin/tkt-ship" "$T/decoy/tkt-ship"
+cp "$HOME/.agents/bin/inbox-send" "$T/decoy/inbox-send"
+chmod 755 "$HOME/.agents/bin/ship-pr" "$HOME/.agents/bin/tkt-ship" \
+  "$HOME/.agents/bin/inbox-send" "$T/decoy/ship-pr" "$T/decoy/tkt-ship" \
+  "$T/decoy/inbox-send"
 BASE_PATH="$T/fakebin:$PATH"
 export PATH="$T/fakebin:$HOME/.agents/bin:$PATH"
 export LANE_ALLOW_ROOTS="$T/allowed"
@@ -105,6 +116,23 @@ allow() {
   [ "$rc" -eq 0 ] || fail "not allowed: [$command], exit $rc, stderr [$(cat "$T/err")]"
   [ ! -s "$T/out" ] || fail "allow printed stdout for [$command]"
   [ ! -s "$T/err" ] || fail "allow printed stderr for [$command]"
+}
+
+write_ship_state() {
+  local path="$1" worktree="$2" branch="$3" pr="$4"
+  {
+    printf 'repo=%s\n' owner/repo
+    printf 'issue=%s\n' 2137
+    printf 'spec=%s\n' fixture-spec.md
+    printf 'branch=%s\n' "$branch"
+    printf 'worktree=%s\n' "$worktree"
+    printf 'run=%s\n' "$T/run"
+    printf 'workflow_doc=%s\n' docs/workflow.md
+    printf 'closing=%s\n' 'Part of #2137'
+    printf 'pr=%s\n' "$pr"
+    printf 'reviewed=%s\n' 0123456789abcdef0123456789abcdef01234567
+    printf 'head=%s\n' 0123456789abcdef0123456789abcdef01234567
+  } >"$path"
 }
 
 # Allowed push spellings, including both upstream flags and both refspecs.
@@ -143,6 +171,25 @@ allow "$HOME/.agents/bin/ship-pr 17"
 allow '~/.agents/bin/ship-pr 17'
 SHA=0123456789abcdef0123456789abcdef01234567
 allow "ship-pr 17 --repo owner/repo --reviewed $SHA --worktree $REPO --ticket-state state.json --timeout 600"
+
+# tkt-ship is allowed only for the state naming this checked-out lane and its
+# own open branch PR. These fields mirror tkt-start's state and tkt-build's PR.
+SHIP_STATE="$T/tkt-ship.state"
+write_ship_state "$SHIP_STATE" "$REPO" feature-2125 17
+allow "$HOME/.agents/bin/tkt-ship $SHIP_STATE"
+allow "~/.agents/bin/tkt-ship $SHIP_STATE"
+PATH="$HOME/.agents/bin:$PATH" allow "tkt-ship $SHIP_STATE"
+
+# inbox-send is limited to the flywheel inbox itself or a role inbox below its
+# inbox root. lane-allow never sees a stdin redirect: lane-do gets argv after
+# the shell consumed it, and the hook's raw string with one gets no opinion.
+mkdir -p "$HOME/.cache/agents/inbox/box-role"
+printf 'report body\n' >"$T/report.md"
+allow 'inbox-send ~/flywheel-inbox box-2137'
+allow "$HOME/.agents/bin/inbox-send $HOME/flywheel-inbox box-2137"
+allow "inbox-send $HOME/.cache/agents/inbox/box-role box-2137"
+no_opinion "inbox-send ~/flywheel-inbox box-2137 < $T/report.md"
+no_opinion 'inbox-send ~/flywheel-inbox box-1 < /etc/passwd'
 
 # Pushes outside the exact allow-list have no opinion.
 no_opinion 'git push origin main'
@@ -228,6 +275,40 @@ no_opinion "ship-pr 17 --worktree $T/outside"
 no_opinion 'ship-pr 17 --timeout soon'
 no_opinion 'ship-pr 17 --repo=owner/repo'
 no_opinion 'ship-pr 17 --timeout'
+
+# tkt-ship refuses another worktree's state, a main state, branch/PR drift,
+# extra flags, and non-installed command paths.
+git -C "$REPO" worktree add -qb other-lane "$T/allowed/other-lane" || fail 'cannot create second lane worktree'
+OTHER_STATE="$T/other-lane.state"
+write_ship_state "$OTHER_STATE" "$T/allowed/other-lane" other-lane 17
+no_opinion "$HOME/.agents/bin/tkt-ship $OTHER_STATE"
+git -C "$REPO" branch -M main || fail 'cannot rename branch to main for tkt-ship test'
+write_ship_state "$T/main.state" "$REPO" main 17
+no_opinion "$HOME/.agents/bin/tkt-ship $T/main.state"
+git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after tkt-ship main test'
+write_ship_state "$T/wrong-branch.state" "$REPO" other-lane 17
+no_opinion "$HOME/.agents/bin/tkt-ship $T/wrong-branch.state"
+write_ship_state "$T/wrong-pr.state" "$REPO" feature-2125 18
+no_opinion "$HOME/.agents/bin/tkt-ship $T/wrong-pr.state"
+no_opinion "$HOME/.agents/bin/tkt-ship $SHIP_STATE --force"
+PATH="$BASE_PATH" no_opinion "tkt-ship $SHIP_STATE"
+PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-ship $SHIP_STATE"
+
+# inbox-send refuses directories outside the two orchestrator inbox roots,
+# traversal, symlinked inboxes, parent roots, extra args and non-installed tools.
+no_opinion 'inbox-send ~/flywheel-inbox box-2137 extra'
+no_opinion 'inbox-send ~/flywheel-inbox --force'
+no_opinion "inbox-send $T/outside box-2137"
+no_opinion "inbox-send $HOME/flywheel-inbox/../../outside box-2137"
+no_opinion "inbox-send $HOME/.cache/agents/inbox box-2137"
+ln -s "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/linked"
+no_opinion "inbox-send $HOME/.cache/agents/inbox/linked box-2137"
+PATH="$T/decoy:$PATH" no_opinion 'inbox-send ~/flywheel-inbox box-2137'
+PATH="$BASE_PATH" no_opinion 'inbox-send ~/flywheel-inbox box-2137'
+no_opinion "$T/decoy/inbox-send $HOME/flywheel-inbox box-2137"
+no_opinion "gh pr ready < $T/report.md"
+no_opinion "inbox-send ~/flywheel-inbox box-2137 < $T/report.md | cat"
+
 # A bare ship-pr that PATH resolves anywhere but the installed copy.
 PATH="$BASE_PATH" no_opinion 'ship-pr 17'
 PATH="$T/decoy:$PATH" no_opinion 'ship-pr 17'
@@ -275,6 +356,13 @@ rm -f "$GH_CALLS"
 (cd "$REPO" && "$LANE_DO" gh pr comment 17 --body x) || fail 'lane-do did not run allowed own-PR comment'
 [ "$(grep -F -x '<comment>' "$GH_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'lane-do did not execute the allowed comment exactly once'
 [ "$(grep -F -x '<x>' "$GH_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'lane-do changed the allowed comment arguments'
+
+# The shell applies the stdin redirect before lane-do checks argv; the
+# installed inbox-send receives the original bytes through stdin.
+rm -f "$INBOX_CALLS" "$INBOX_STDIN"
+(cd "$REPO" && "$LANE_DO" inbox-send '~/flywheel-inbox' box-2137 <"$T/report.md") || fail 'lane-do did not allow installed inbox-send with redirected stdin'
+[ "$(cat "$INBOX_CALLS")" = $'<~/flywheel-inbox>\n<box-2137>' ] || fail 'lane-do changed inbox-send arguments'
+cmp -s "$T/report.md" "$INBOX_STDIN" || fail 'lane-do did not pass report bytes on stdin'
 
 lane_do_refuse() {
   local rc
