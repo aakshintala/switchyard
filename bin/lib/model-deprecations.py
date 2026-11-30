@@ -87,6 +87,8 @@ def validate_report(text, today, source):
             retirement = re.search(r"\b\d{4}-\d{2}-\d{2}\b", line)
             if retirement:
                 validate_date(retirement.group(0))
+            elif not values[3].startswith("To be announced"):
+                fail("deprecated row has no retirement date")
         row_count += 1
     for section_at in seen_vendors.values():
         section_end = next((index for index in sections if index > section_at), skipped_at)
