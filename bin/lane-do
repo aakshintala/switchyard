@@ -7,7 +7,7 @@ if [ "$#" -eq 0 ]; then
 fi
 
 no_opinion() {
-  echo 'lane-allow had no opinion' >&2
+  echo 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' >&2
   exit 1
 }
 

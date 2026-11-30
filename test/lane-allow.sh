@@ -270,7 +270,7 @@ lane_do_refuse() {
     rc=$?
   fi
   [ "$rc" -eq 1 ] || fail "lane-do refusal did not exit 1: [$*]"
-  [ "$(cat "$T/push-err")" = 'lane-allow had no opinion' ] || fail "lane-do refusal message differed: [$*]"
+  [ "$(cat "$T/push-err")" = 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' ] || fail "lane-do refusal message differed: [$*]"
   [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a refused command: [$*]"
 }
 lane_do_refuse git push origin main
@@ -305,7 +305,7 @@ git -C "$REPO" branch -M main || fail 'cannot rename branch for lane-push refusa
 if (cd "$REPO" && "$LANE_PUSH") >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-push pushed protected main branch'
 fi
-[ "$(cat "$T/push-err")" = 'lane-allow had no opinion' ] || fail 'lane-push refusal message differed'
+[ "$(cat "$T/push-err")" = 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' ] || fail 'lane-push refusal message differed'
 [ ! -e "$GIT_CALLS" ] || fail 'lane-push execed git after no opinion'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-push refusal'
 if (cd "$REPO" && "$LANE_PUSH" bad) >"$T/push-out" 2>"$T/push-err"; then
