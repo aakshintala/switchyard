@@ -146,6 +146,7 @@ expect_script_out "script with ./ prefix" "scripts/check" '## Gate\n\n./scripts/
 expect_script_out "script run by bash" "scripts/check" '## Gate\n\nbash scripts/check --base abc\n' 'bash scripts/check --base abc'
 expect_script_out "script with several allowed assignments" "scripts/check" '## Gate\n\nRUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/x NEXTEST_TEST_THREADS=4 scripts/check\n' 'RUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/x NEXTEST_TEST_THREADS=4 scripts/check'
 expect_script_out "script with a leading CARGO_TARGET_DIR" "scripts/check" '## Gate\n\nCARGO_TARGET_DIR=/tmp/x scripts/check\n' 'CARGO_TARGET_DIR=/tmp/x scripts/check'
+expect_script_out "script with a leading FIBER_OLDER_BIN" "scripts/check" '## Gate\n\nFIBER_OLDER_BIN=/tmp/older/fiber scripts/check\n' 'FIBER_OLDER_BIN=/tmp/older/fiber scripts/check'
 expect_script_out "script with a leading TMPDIR" "scripts/check" '## Gate\n\nTMPDIR=/tmp/x scripts/check\n' 'TMPDIR=/tmp/x scripts/check'
 expect_script_err "hand-expanded steps" "scripts/check" '## Gate\n\ncargo fmt --check && cargo nextest run\n' 'cargo fmt --check && cargo nextest run'
 expect_script_err "screen-ratchet subcommand" "scripts/check" '## Gate\n\ncargo xtask screen-ratchet\n' 'cargo xtask screen-ratchet'
