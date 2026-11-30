@@ -14,6 +14,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || exit 2
 shift # host
+if [ -n "${FW_BOX_HOME:-}" ]; then HOME=$FW_BOX_HOME; export HOME; fi
 cd "$HOME" || exit 1
 export FW_TEST_HOST=box
 export PATH="$STUBD/stub:$PATH"
@@ -32,6 +33,15 @@ case "${1:-}" in
     echo "stopped $2"
     ;;
   --bg)
+    [ -s "$BOX_LAUNCH_RECORD" ] || { echo 'missing lane-start record before lane start' >&2; exit 4; }
+    python3 - "$BOX_LAUNCH_RECORD" "$BOX_WORKTREE_PATH" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    record = json.load(source)
+assert record == {"repo": "aakshintala/fiber", "issue": "2465",
+                 "branch": "feature/2465-test", "worktree": sys.argv[2]}
+PY
     [ "${FW_TEST_LAUNCH_FAIL:-0}" = 1 ] && { echo 'simulated launch failure'; exit 1; }
     [ -f "$FW_BOX_RUN/roster" ] || { echo 'missing box roster before lane start' >&2; exit 3; }
     name=""
@@ -59,7 +69,12 @@ fi
 EOF
 cat >"$T/stub/mkdir" <<'EOF'
 #!/bin/sh
-if [ "${FW_TEST_HOST:-}" = box ]; then exit 0; fi
+if [ "${FW_TEST_HOST:-}" = box ]; then
+  case "$*" in
+    *"$HOME"/.cache/agents/lane-launch*) exec /bin/mkdir "$@" ;;
+    *) exit 0 ;;
+  esac
+fi
 exec /bin/mkdir "$@"
 EOF
 cat >"$T/stub/git" <<'EOF'
@@ -150,8 +165,23 @@ prepare_run() {
   run=$T/$1-run
   boxhome=$T/$1-box
   boxrun=$boxhome/work/fiber-worktrees/flywheel/run
+  mac_worktree="$T/mac-home/work/fiber-worktrees/feature/2465-test"
+  BOX_WORKTREE_PATH=/srv/lanes/fiber-worktrees/feature/2465-test
+  record_key=$(python3 - "$BOX_WORKTREE_PATH" <<'PY'
+import hashlib
+import sys
+print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest())
+PY
+)
+  BOX_LAUNCH_RECORD="$boxhome/.cache/agents/lane-launch/$record_key.json"
+  export BOX_LAUNCH_RECORD BOX_WORKTREE_PATH
   mkdir -p "$T/mac-home" "$run/done" "$boxhome/work/fiber-worktrees/flywheel/run"
-  printf '%s\n' '- State file /tmp/fixture-state.json' >"$run/fiber-2465-orchestrator-brief.md"
+  tick=$(printf '\140')
+  printf '%s\n' \
+    '- State file /tmp/fixture-state.json' \
+    "- Start: ${tick}lane-do tkt-start --run $T/mac-home/work/fiber-worktrees/flywheel/run --repo aakshintala/fiber --issue 2465 --spec $T/mac-home/work/fiber-worktrees/flywheel/run/fiber-2465-spec.md --branch feature/2465-test --worktree $mac_worktree --workflow-doc $mac_worktree/docs/workflow.md --closing 'Resolves #2465'${tick}" \
+    "- Worktree ${tick}$mac_worktree${tick} on branch ${tick}feature/2465-test${tick}, cut from origin/main." \
+    >"$run/fiber-2465-orchestrator-brief.md"
   : >"$run/fiber-2465-fence-grant-fixture.md"
   : >"$run/roster"
   : >"$run/roster-done"
@@ -447,15 +477,15 @@ fi
 prepare_run tmp-reap-failure
 printf '[]\n' >"$BOX_AGENTS"
 : >"$BOX_LANE_OUTPUT"; : >"$LAUNCH_LOG"
-mkdir -p "$T/mac-home/.agents/bin"
+mkdir -p "$boxhome/.agents/bin"
 export REAP_LOG="$T/reap.log"
-cat >"$T/mac-home/.agents/bin/box-tmp-reap" <<'EOF'
+cat >"$boxhome/.agents/bin/box-tmp-reap" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$REAP_LOG"
 echo 'simulated reap failure'
 exit 19
 EOF
-chmod +x "$T/mac-home/.agents/bin/box-tmp-reap"
+chmod +x "$boxhome/.agents/bin/box-tmp-reap"
 if FW_TEST_NO_TMP_REAP=0 launch_box >"$T/reap-launch.out" 2>&1; then
   reap_launch_rc=0
 else

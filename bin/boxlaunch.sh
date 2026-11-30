@@ -133,9 +133,9 @@ case "$ph" in
     grep -q '^- State file ' "$b" || { echo "$ph: $b is not a state-mode brief (no '- State file ' line); build it with TKT=1 mkbrief.sh" >&2; exit 2; }
     sess_base=fiber-$n-${ph#phase-}
     case "$ph" in
-      phase-plan) phase_line="PHASE: plan. Run tkt-start before reading anything else about the state (it sets \`gate.script\` to \`scripts/check\` when the worktree has an executable \`scripts/check\`). Read the journal after it, for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Only if the issue has \`needs-plan\`, run the planner (brief per Settings) and one advisory \`tkt-plan verify\`; do not run confirm rounds. Without that label, do not dispatch preflight, planner or Verifier; plan from the ticket and go straight to its lane. The starting fence covers planning only: a file the acceptance criteria need outside it goes in the plan's Files, for flywheel to grant on PLANNED, and is never a reason to stop before the planner runs. That one state key is what makes tkt-plan set and post refuse a hand-expanded Gate line, through plan-gate --script (~/.agents f016d79); the Verifier is advisory, while \`plan-gate\` still checks the plan's Gate line. It accepts \`scripts/check --base <sha>\`, a leading allowlisted env assignment and a \`bash \` prefix, so the line the planning skill asks for passes as written. End with the last tkt-plan verdict line and STATUS: PLANNED, or STATUS: BLOCKED with the question.";;
-      phase-build) phase_line="PHASE: build. Read the state through tkt-state first, then the journal for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Run tkt-build, then tkt-fix rounds until the review loop is done. End with the last verdict line, the pushed head, and STATUS: REVIEWED, or STATUS: BLOCKED.";;
-      phase-ship) phase_line="PHASE: ship. Read the state through tkt-state first, then the journal for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Run tkt-ship; on a red CI run follow its digest, with fix rounds through tkt-fix. End with the merge SHA, or STATUS: BLOCKED with the failing job.";;
+      phase-plan) phase_line="PHASE: plan. Run the lane-do tkt-start ... command from the Start line before reading anything else about the state (it sets \`gate.script\` to \`scripts/check\` when the worktree has an executable \`scripts/check\`). Read the journal after it, for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Only if the issue has \`needs-plan\`, run the planner (brief per Settings) and one advisory \`lane-do tkt-plan <state> verify\`; do not run confirm rounds. Without that label, do not dispatch preflight, planner or Verifier; plan from the ticket and go straight to its lane. The starting fence covers planning only: a file the acceptance criteria need outside it goes in the plan's Files, for flywheel to grant on PLANNED, and is never a reason to stop before the planner runs. That one state key is what makes tkt-plan set and post refuse a hand-expanded Gate line, through plan-gate --script (~/.agents f016d79); the Verifier is advisory, while \`plan-gate\` still checks the plan's Gate line. It accepts \`scripts/check --base <sha>\`, a leading allowlisted env assignment and a \`bash \` prefix, so the line the planning skill asks for passes as written. End with the last tkt-plan verdict line and STATUS: PLANNED, or STATUS: BLOCKED with the question.";;
+      phase-build) phase_line="PHASE: build. Read the state through tkt-state first, then the journal for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Run lane-do tkt-build <state>, then lane-do tkt-fix <state> --verify rounds until the review loop is done. End with the last verdict line, the pushed head, and STATUS: REVIEWED, or STATUS: BLOCKED.";;
+      phase-ship) phase_line="PHASE: ship. Read the state through tkt-state first, then the journal for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Run tkt-ship; on a red CI run follow its digest, with fix rounds through lane-do tkt-fix <state> --verify. End with the merge SHA, or STATUS: BLOCKED with the failing job.";;
     esac;;
   *) echo "unknown phase $ph (phase-plan|phase-build|phase-ship)" >&2; exit 2;;
 esac
@@ -273,6 +273,90 @@ for i in "${!old_ids[@]}"; do
   fi
   echo "boxlaunch: stopped old session ${old_ids[$i]} (${old_names[$i]})" >&2
 done
+# Register the exact Start command on the box before starting its lane. The
+# worktree path is the record key; no lane-controlled environment value selects it.
+if ! launch_meta=$(python3 - "$tmp" "$n" <<'PY'
+import hashlib
+import json
+import re
+import shlex
+import sys
+
+path, expected_issue = sys.argv[1:]
+text = open(path, encoding="utf-8").read()
+starts = [line for line in text.splitlines() if line.startswith("- Start: `")]
+if not starts:
+    if "- State file " in text:
+        raise SystemExit("state-mode brief has no Start command")
+    raise SystemExit(0)
+if len(starts) != 1:
+    raise SystemExit("brief has more than one Start command")
+command = starts[0].split("`", 2)[1]
+try:
+    args = shlex.split(command)
+except ValueError as exc:
+    raise SystemExit(f"cannot parse Start command: {exc}")
+if args[:2] == ["lane-do", "tkt-start"]:
+    args = args[2:]
+elif args[:1] == ["tkt-start"]:
+    args = args[1:]
+else:
+    raise SystemExit("Start command must run tkt-start")
+value_flags = {
+    "--body-has", "--body-ends", "--spec-issue", "--model", "--part",
+    "--split", "--takeover", "--gate", "--mutant-job", "--run", "--repo",
+    "--issue", "--spec", "--branch", "--worktree", "--closing", "--env",
+    "--extra", "--merge-gate", "--merge-check", "--workflow-doc",
+}
+fields = {}
+i = 0
+while i < len(args):
+    flag = args[i]
+    if flag == "--no-preflight":
+        i += 1
+    elif flag == "--files":
+        i += 1
+        count = 0
+        while i < len(args) and not args[i].startswith("-"):
+            count += 1
+            i += 1
+        if not count:
+            raise SystemExit("Start command has an empty --files")
+    elif flag in value_flags:
+        if i + 1 >= len(args) or not args[i + 1]:
+            raise SystemExit(f"Start command is missing a value for {flag}")
+        if flag in ("--repo", "--issue", "--branch", "--worktree"):
+            if flag in fields:
+                raise SystemExit(f"Start command repeats {flag}")
+            fields[flag] = args[i + 1]
+        i += 2
+    else:
+        raise SystemExit(f"Start command has an unknown option: {flag}")
+required = ("--repo", "--issue", "--branch", "--worktree")
+if any(not fields.get(flag) for flag in required):
+    raise SystemExit("Start command lacks repo, issue, branch or worktree")
+repo, issue, branch, worktree = (fields[flag] for flag in required)
+if issue != expected_issue or not re.fullmatch(r"[0-9]+", issue):
+    raise SystemExit("Start command issue does not match the launch ticket")
+if not worktree.startswith("/") or branch in ("main", "master"):
+    raise SystemExit("Start command has an unsafe worktree or branch")
+record = {"repo": repo, "issue": issue, "branch": branch, "worktree": worktree}
+print(hashlib.sha256(worktree.encode("utf-8")).hexdigest())
+print(json.dumps(record, separators=(",", ":")))
+PY
+); then
+  echo "boxlaunch: cannot make a lane-start record from $tmp" >&2
+  exit 2
+fi
+if [ -n "$launch_meta" ]; then
+  launch_key=$(printf '%s\n' "$launch_meta" | sed -n '1p')
+  launch_record=$(printf '%s\n' "$launch_meta" | sed -n '2p')
+  if ! printf '%s\n' "$launch_record" | $boxssh -o BatchMode=yes "$host" \
+    "umask 077 && mkdir -p ~/.cache/agents/lane-launch && cat > ~/.cache/agents/lane-launch/$launch_key.tmp && chmod 600 ~/.cache/agents/lane-launch/$launch_key.tmp && mv -f ~/.cache/agents/lane-launch/$launch_key.tmp ~/.cache/agents/lane-launch/$launch_key.json"; then
+    echo "boxlaunch: cannot write lane-start record on $host" >&2
+    exit 2
+  fi
+fi
 # Capture the launch, then filter it, in two steps. The one-liner this replaces
 # ended its pipeline in `grep -o 'backgrounded.*'`, and a launch that prints no
 # such line — a quota refusal, a model the harness rejects, an ssh error — made

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Conservative allow-list classifier for Switchyard lane shell commands."""
 import csv
+import hashlib
 import io
 import json
 import os
@@ -22,6 +23,44 @@ GH_VALUE_FLAGS = {
 }
 REPO_NAMES = {"aakshintala/fiber", "aakshintala/switchyard"}
 
+# bin/lib/template-tkt.md:6 defines the Start call; its repeated roles and conditional
+# paths are explicit there as --model and --files.
+TKT_START_VALUE_FLAGS = {
+    "--run", "--repo", "--issue", "--spec", "--branch", "--worktree",
+    "--workflow-doc", "--closing", "--env", "--extra", "--merge-gate",
+    "--merge-check", "--model", "--files",
+}
+# bin/lib/template-tkt.md:6 says to repeat each role and to use --files for exact paths.
+TKT_START_REPEATABLE_FLAGS = {"--model", "--files"}
+# bin/lib/template-tkt.md:5 routes each phase through its tkt-* command;
+# bin/boxlaunch.sh:136 names verify and identifies set/post as planning commands.
+TKT_PLAN_SUBCOMMANDS = {"verify", "set", "post"}
+# bin/boxlaunch.sh:137 runs the default build; bin/lib/template-tkt.md:51 names
+# --from gate/review.
+TKT_BUILD_FLAGS = {"--from"}
+# bin/lib/template-tkt.md:51 runs --expect-head with --from-job for recorded gate evidence.
+TKT_GATE_VALUE_FLAGS = {"--expect-head", "--from-job"}
+# skills/planning/briefs/lane.md:54 collects a fix job with --collect-fix.
+TKT_FIX_VALUE_FLAGS = {"--collect-fix"}
+# bin/boxlaunch.sh:137 tells the lane to run fix rounds with --verify.
+TKT_FIX_SWITCH_FLAGS = {"--verify"}
+# bin/lib/template-tkt.md:28 mentions --no-verifier only as recovery; #2138 explicitly
+# excludes it and all authority, grant and waiver forms from lane allow-lists.
+TKT_FORBIDDEN_FLAGS = {
+    "--by", "--ruling", "--no-verifier", "--no-verify",
+    "--grant", "--grant-round", "--waiver", "--waive",
+}
+TKT_FORBIDDEN_WORDS = {"rule-ok", "grant-round", "grant", "waiver", "waive"}
+
+
+def lane_roots():
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    if "LANE_ALLOW_ROOTS" in os.environ:
+        return os.environ["LANE_ALLOW_ROOTS"].split(os.pathsep)
+    return ["/srv/lanes/fiber-worktrees",
+            os.path.join(home, "work", "fiber-worktrees"),
+            os.path.join(home, "work", "sy-wt")]
+
 
 def parse_command(command):
     # Refuse shell syntax before shlex: the caller asks us about one command,
@@ -41,15 +80,8 @@ def lane_branch(cwd):
     real_cwd = os.path.realpath(cwd)
     if not os.path.isdir(real_cwd):
         return None
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    if "LANE_ALLOW_ROOTS" in os.environ:
-        roots = os.environ["LANE_ALLOW_ROOTS"].split(os.pathsep)
-    else:
-        roots = ["/srv/lanes/fiber-worktrees",
-                 os.path.join(home, "work", "fiber-worktrees"),
-                 os.path.join(home, "work", "sy-wt")]
     within_root = False
-    for root in roots:
+    for root in lane_roots():
         if not root:
             continue
         real_root = os.path.realpath(os.path.expanduser(root))
@@ -459,6 +491,217 @@ def has_symlink_component(path, root):
     return False
 
 
+def parse_tkt_options(args, value_flags=(), switch_flags=(), repeatable=(), many_flags=()):
+    """Parse only a tool's listed long options, regardless of their position."""
+    value_flags = set(value_flags)
+    switch_flags = set(switch_flags)
+    repeatable = set(repeatable)
+    many_flags = set(many_flags)
+    options = {}
+    positionals = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            return None
+        if token.startswith("--"):
+            name, separator, _ = token.partition("=")
+            if separator or name not in value_flags | switch_flags:
+                return None
+            if name in switch_flags:
+                if name in options:
+                    return None
+                options[name] = True
+                i += 1
+                continue
+            if name not in repeatable and name in options:
+                return None
+            if name in many_flags:
+                values = []
+                i += 1
+                while i < len(args) and not args[i].startswith("-"):
+                    values.append(args[i])
+                    i += 1
+                if not values:
+                    return None
+                options.setdefault(name, []).extend(values)
+                continue
+            if i + 1 >= len(args) or not args[i + 1] or args[i + 1].startswith("-"):
+                return None
+            options.setdefault(name, []).append(args[i + 1])
+            i += 2
+            continue
+        if token.startswith("-"):
+            return None
+        positionals.append(token)
+        i += 1
+    return options, positionals
+
+
+def forbidden_tkt_arguments(args):
+    for token in args:
+        name = token.split("=", 1)[0] if token.startswith("--") else token
+        if (name in TKT_FORBIDDEN_FLAGS or token in TKT_FORBIDDEN_WORDS
+                or name.startswith("--grant") or name.startswith("--waiv")):
+            return True
+    return False
+
+
+def lane_worktree_root(path):
+    if not os.path.isabs(path):
+        return None
+    absolute = os.path.abspath(os.path.expanduser(path))
+    for root in lane_roots():
+        if not root:
+            continue
+        root_path = os.path.abspath(os.path.expanduser(root))
+        real_root = os.path.realpath(root_path)
+        try:
+            if os.path.commonpath((root_path, absolute)) != root_path:
+                continue
+        except (OSError, ValueError):
+            continue
+        if has_symlink_component(absolute, root_path):
+            return None
+        try:
+            if os.path.commonpath((real_root, os.path.realpath(absolute))) == real_root:
+                return real_root
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def tkt_start_allowed(args):
+    if forbidden_tkt_arguments(args):
+        return False
+    parsed = parse_tkt_options(
+        args, TKT_START_VALUE_FLAGS, repeatable=TKT_START_REPEATABLE_FLAGS,
+        many_flags={"--files"})
+    if parsed is None:
+        return False
+    options, positionals = parsed
+    if positionals:
+        return False
+    required = ("--run", "--repo", "--issue", "--spec", "--branch",
+                "--worktree", "--workflow-doc", "--closing")
+    if any(name not in options or not options[name][0] for name in required):
+        return False
+    repo, issue, branch, worktree = (options[name][0] for name in
+                                     ("--repo", "--issue", "--branch", "--worktree"))
+    if not os.path.isabs(worktree) or branch in ("main", "master"):
+        return False
+    if lane_worktree_root(worktree) is None:
+        return False
+
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    record_name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
+    record_path = os.path.join(home, ".cache", "agents", "lane-launch", record_name)
+    try:
+        with open(record_path, encoding="utf-8") as source:
+            record = json.load(source)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    keys = {"repo", "issue", "branch", "worktree"}
+    if (not isinstance(record, dict) or set(record) != keys
+            or any(not isinstance(record.get(key), str) or not record[key]
+                   for key in keys)):
+        return False
+    if record != {"repo": repo, "issue": issue, "branch": branch,
+                  "worktree": worktree}:
+        return False
+
+    if os.path.lexists(worktree):
+        if not os.path.isdir(worktree):
+            return False
+        top = worktree_top(worktree)
+        if (top != os.path.realpath(worktree)
+                or lane_branch(worktree) != branch):
+            return False
+    return True
+
+
+def lane_state_branch(cwd, state_path):
+    if not state_path or state_path.startswith("-"):
+        return None
+    branch = lane_branch(cwd)
+    top = worktree_top(cwd)
+    if branch is None or top is None or os.path.realpath(cwd) != top:
+        return None
+    state_worktree = state_value(state_path, "worktree", cwd)
+    state_branch = state_value(state_path, "branch", cwd)
+    state_pr = state_value(state_path, "pr", cwd)
+    if not state_worktree or not state_branch:
+        return None
+    if not os.path.isabs(state_worktree):
+        state_worktree = os.path.join(cwd, state_worktree)
+    if os.path.realpath(state_worktree) != top or state_branch != branch:
+        return None
+    if state_pr is not None:
+        if not re.fullmatch(r"[0-9]+", state_pr) or int(state_pr) < 1:
+            return None
+        pr = read_own_pr(cwd, branch, True)
+        if pr is None or int(state_pr) != pr["number"]:
+            return None
+    return branch
+
+
+def tkt_plan_allowed(cwd, args):
+    if len(args) < 2 or forbidden_tkt_arguments(args):
+        return False
+    state, subcommand = args[:2]
+    if subcommand not in TKT_PLAN_SUBCOMMANDS:
+        return False
+    parsed = parse_tkt_options(args[2:])
+    if parsed is None:
+        return False
+    _, positionals = parsed
+    if subcommand == "set":
+        if len(positionals) != 1:
+            return False
+    elif positionals:
+        return False
+    return lane_state_branch(cwd, state) is not None
+
+
+def tkt_build_allowed(cwd, args):
+    if not args or forbidden_tkt_arguments(args):
+        return False
+    parsed = parse_tkt_options(args[1:], TKT_BUILD_FLAGS)
+    if parsed is None:
+        return False
+    options, positionals = parsed
+    if positionals:
+        return False
+    if "--from" in options and options["--from"][0] not in ("gate", "review"):
+        return False
+    return lane_state_branch(cwd, args[0]) is not None
+
+
+def tkt_gate_allowed(cwd, args):
+    if not args or forbidden_tkt_arguments(args):
+        return False
+    parsed = parse_tkt_options(args[1:], TKT_GATE_VALUE_FLAGS)
+    if parsed is None:
+        return False
+    _, positionals = parsed
+    if positionals:
+        return False
+    return lane_state_branch(cwd, args[0]) is not None
+
+
+def tkt_fix_allowed(cwd, args):
+    if not args or forbidden_tkt_arguments(args):
+        return False
+    parsed = parse_tkt_options(args[1:], TKT_FIX_VALUE_FLAGS,
+                               TKT_FIX_SWITCH_FLAGS)
+    if parsed is None:
+        return False
+    options, positionals = parsed
+    if positionals or "--verify" not in options:
+        return False
+    return lane_state_branch(cwd, args[0]) is not None
+
+
 def inbox_path_allowed(path, cwd):
     expanded = os.path.expanduser(path)
     if ".." in expanded.split(os.path.sep):
@@ -549,6 +792,21 @@ def ship_pr_allowed(cwd, branch, args):
 
 
 def allowed(args, cwd):
+    if not args:
+        return False
+    command = args[0]
+    # tkt-start creates the lane worktree, so its launch-record check must run
+    # before lane_branch rejects a caller whose cwd is not that worktree yet.
+    if installed_command(command, "tkt-start"):
+        return tkt_start_allowed(args[1:])
+    if installed_command(command, "tkt-plan"):
+        return tkt_plan_allowed(os.path.realpath(cwd), args[1:])
+    if installed_command(command, "tkt-build"):
+        return tkt_build_allowed(os.path.realpath(cwd), args[1:])
+    if installed_command(command, "tkt-gate"):
+        return tkt_gate_allowed(os.path.realpath(cwd), args[1:])
+    if installed_command(command, "tkt-fix"):
+        return tkt_fix_allowed(os.path.realpath(cwd), args[1:])
     branch = lane_branch(cwd)
     if branch is None:
         return False

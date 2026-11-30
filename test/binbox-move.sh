@@ -94,7 +94,10 @@ exit 0
 EOF
 cat > "$T/stubs/mkdir" <<'EOF'
 #!/bin/sh
-exit 0
+case "$*" in
+  *"$HOME"/.cache/agents/lane-launch*) exec /bin/mkdir "$@" ;;
+  *) exit 0 ;;
+esac
 EOF
 cat > "$T/stubs/claude" <<'EOF'
 #!/bin/sh
