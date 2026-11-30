@@ -42,7 +42,7 @@ case "${1:-}" in
     printf '{"status":"%s","result":{"status":"%s","text":"%s"}}\n' \
       "${DEPRECATIONS_STATUS:-DONE}" "${DEPRECATIONS_STATUS:-DONE}" "${DEPRECATIONS_RESULT_TEXT:-}" \
       >"$DELEGATE_JOBS_DIR/12345678-1234-1234-1234-123456789abc.json"
-    if [ "${DEPRECATIONS_STUB_MODE:-report}" = report ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = unknown ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = duplicate ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = capital ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = empty ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = blank ]; then
+    if [ "${DEPRECATIONS_STUB_MODE:-report}" = report ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = unknown ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = duplicate ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = baddate ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = capital ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = empty ] || [ "${DEPRECATIONS_STUB_MODE:-report}" = blank ]; then
       report_date="$(sed -n 's/^Report date: //p' <<<"$prompt")"
       source_line="$(sed -n 's/^Source line: //p' <<<"$prompt")"
       if [ "${DEPRECATIONS_STUB_MODE:-report}" = empty ]; then
@@ -59,6 +59,7 @@ $source_line
 | model | kind | field | vendor | models.dev |
 |---|---|---|---|---|
 | claude-old | deprecated | retirement date | 2026-10-01 (source: https://platform.claude.com/docs/en/about-claude/model-deprecations) | - |
+| claude-tba | deprecated | retirement date | To be announced (source: https://platform.claude.com/docs/en/about-claude/model-deprecations) | - |
 | claude-retired | retired | source | https://platform.claude.com/docs/en/about-claude/model-deprecations | - |
 | claude-new | new | source | https://platform.claude.com/docs/en/about-claude/model-deprecations | - |
 
@@ -68,6 +69,7 @@ REPORT
         case "${DEPRECATIONS_STUB_MODE:-report}" in
           capital) sed -i.bak -e 's/^## anthropic$/## Anthropic/' -e 's/^- gemini: /- Gemini: /' "$report_path"; rm -f "$report_path.bak" ;;
           unknown) sed -i.bak 's/^## anthropic$/## acme/' "$report_path"; rm -f "$report_path.bak" ;;
+          baddate) sed -i.bak 's/| 2026-10-01 (source: https:[^)]*)/| 2026-10-1 (source: https:\/\/a.example\/2026-10-01)/' "$report_path"; rm -f "$report_path.bak" ;;
           duplicate) python3 - "$report_path" <<'PY'
 from pathlib import Path
 import sys
@@ -250,6 +252,10 @@ if DEPRECATIONS_STUB_MODE=duplicate MODEL_CATALOG_INBOX="$T/duplicate-inbox" bas
   fail "duplicate vendor report was accepted"
 fi
 grep -q 'invalid vendor section' "$T/duplicate.err" || fail "duplicate vendor rejection was not clear"
+if DEPRECATIONS_STUB_MODE=baddate MODEL_CATALOG_INBOX="$T/baddate-inbox" bash "$BIN" run >"$T/baddate.out" 2>"$T/baddate.err"; then
+  fail "deprecated row with a non-ISO date was accepted"
+fi
+grep -q 'deprecated row has no retirement date' "$T/baddate.err" || fail "non-ISO date rejection was not clear"
 
 # Invalid commands and timer settings stop before starting a delegate.
 : >"$DELEGATE_CALLS"

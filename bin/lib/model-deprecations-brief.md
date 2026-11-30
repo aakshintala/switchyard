@@ -20,7 +20,7 @@ Tools are not allowlisted. The delegate runs in a fresh, empty temporary working
 
 Report only evidence found on the checked pages or their vendor-owned links:
 
-- `deprecated`: a model still available but with a stated retirement date. Include the date.
+- `deprecated`: a model still available but with a stated retirement date, or a vendor page that says the date is to be announced. Include the date, or write `To be announced`.
 - `retired`: a model the vendor says has already been retired or removed.
 - `new`: a model the vendor explicitly identifies as newly released or added. Do not infer that a model is new just because it appears in a current catalog.
 
@@ -48,4 +48,4 @@ source: model-deprecations <git short sha>
 - vendor: short reason
 ```
 
-Use one section per vendor with reported changes. Vendor headings must be exactly one of `## anthropic`, `## openai`, `## gemini`, `## openrouter`, `## databricks`, all lowercase. Under `## skipped`, `- vendor: reason` lines must use those same lowercase ids. Include the table header and separator in each vendor section. Always include `## skipped` at the end, even when no pages were skipped. For a `deprecated` row, the vendor cell must contain the retirement date and source URL. For `retired` and `new` rows, the vendor cell must contain the source URL. Do not invent models.dev values; use `-`.
+Use one section per vendor with reported changes. Vendor headings must be exactly one of `## anthropic`, `## openai`, `## gemini`, `## openrouter`, `## databricks`, all lowercase. Under `## skipped`, `- vendor: reason` lines must use those same lowercase ids. Include the table header and separator in each vendor section. Always include `## skipped` at the end, even when no pages were skipped. For a `deprecated` row, the vendor cell must contain the retirement date (YYYY-MM-DD) or start with `To be announced`, and the source URL. For `retired` and `new` rows, the vendor cell must contain the source URL. Do not invent models.dev values; use `-`.
