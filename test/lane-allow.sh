@@ -72,7 +72,7 @@ export INBOX_CALLS="$T/inbox-calls" INBOX_STDIN="$T/inbox-stdin"
 export HOME="$T/home"
 mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
-printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/tkt-ship"
+printf '#!/usr/bin/env bash\necho ran >>"$TKT_SHIP_CALLS"\n' >"$HOME/.agents/bin/tkt-ship"
 for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix; do
   printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/$tool"
   cp "$HOME/.agents/bin/$tool" "$T/decoy/$tool"
@@ -106,7 +106,7 @@ git -C "$REPO" commit -qm 'fixture commit' || fail 'cannot create fixture commit
 git -C "$T/outside" init -q || fail 'outside git init failed'
 
 no_opinion() {
-  local command="$1" cwd="${2:-$REPO}" rc
+  local command="$1" cwd="${2:-$REPO}" expected="${3:-}" rc
   if "$ALLOW" "$command" "$cwd" >"$T/out" 2>"$T/err"; then
     rc=0
   else
@@ -114,7 +114,7 @@ no_opinion() {
   fi
   [ "$rc" -ne 0 ] || fail "allowed unexpectedly: [$command]"
   [ ! -s "$T/out" ] || fail "no-opinion printed stdout for [$command]"
-  [ ! -s "$T/err" ] || fail "no-opinion printed stderr for [$command]"
+  [ "$(cat "$T/err")" = "$expected" ] || fail "no-opinion stderr differed for [$command]: [$(cat "$T/err")]"
 }
 
 allow() {
@@ -279,7 +279,7 @@ no_opinion 'git push upstream'
 no_opinion 'git push origin other-branch'
 no_opinion 'git push origin HEAD:other-branch'
 no_opinion 'git push --dry-run origin'
-no_opinion 'git push origin' "$T/outside"
+no_opinion 'git push origin' "$T/outside" 'lane-allow: not-lane-worktree'
 
 # Push config that can redirect the push to another ref gets no opinion.
 git -C "$REPO" config push.default matching
@@ -296,12 +296,12 @@ git -C "$REPO" config --unset remote.origin.push
 
 # A protected branch and detached HEAD are not a lane branch.
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main'
-no_opinion 'git push origin'
-no_opinion 'gh issue comment 5094 --body comment'
+no_opinion 'git push origin' "$REPO" 'lane-allow: not-lane-worktree'
+no_opinion 'gh issue comment 5094 --body comment' "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore feature branch'
 git -C "$REPO" checkout --detach -q || fail 'cannot detach HEAD'
-no_opinion 'git push origin'
-no_opinion 'gh issue comment 5094 --body comment'
+no_opinion 'git push origin' "$REPO" 'lane-allow: not-lane-worktree'
+no_opinion 'gh issue comment 5094 --body comment' "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" checkout -q feature-2125 || fail 'cannot restore branch checkout'
 
 # Disallowed or unscoped GitHub operations.
@@ -356,7 +356,7 @@ write_ship_state "$OTHER_STATE" "$T/allowed/other-lane" other-lane 17
 no_opinion "$HOME/.agents/bin/tkt-ship $OTHER_STATE"
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main for tkt-ship test'
 write_ship_state "$T/main.state" "$REPO" main 17
-no_opinion "$HOME/.agents/bin/tkt-ship $T/main.state"
+no_opinion "$HOME/.agents/bin/tkt-ship $T/main.state" "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after tkt-ship main test'
 write_ship_state "$T/wrong-branch.state" "$REPO" other-lane 17
 no_opinion "$HOME/.agents/bin/tkt-ship $T/wrong-branch.state"
@@ -386,7 +386,7 @@ write_lane_state "$LANE_OTHER_STATE" "$T/allowed/other-lane" other-lane
 no_opinion "$HOME/.agents/bin/tkt-build $LANE_OTHER_STATE"
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main for lane-state test'
 write_lane_state "$T/lane-main.state" "$REPO" main
-no_opinion "$HOME/.agents/bin/tkt-plan $T/lane-main.state verify"
+no_opinion "$HOME/.agents/bin/tkt-plan $T/lane-main.state verify" "$REPO" 'lane-allow: not-lane-worktree'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-state main test'
 
 PR_STATE="$T/lane-pr.state"
@@ -537,6 +537,25 @@ lane_do_refuse git worktree add --no-track -b other-lane "$T/allowed/other-lane"
 lane_do_refuse gh pr merge 1
 lane_do_refuse tkt-ship x
 lane_do_refuse 'gh pr comment 17 --body x && git push origin main'
+
+lane_do_not_worktree_refuse() {
+  local cwd="$1" expected="lane-do: not in a lane worktree: $1" rc
+  shift
+  rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
+  if (cd "$cwd" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
+    fail "lane-do allowed unexpectedly outside a lane worktree: [$*]"
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 1 ] || fail "lane-do not-worktree refusal did not exit 1: [$*]"
+  [ ! -s "$T/push-out" ] || fail "lane-do not-worktree refusal printed stdout: [$*]"
+  [ "$(cat "$T/push-err")" = "$expected" ] || fail "lane-do not-worktree message differed: [$*]"
+  [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a command outside a lane worktree: [$*]"
+}
+mkdir -p "$REPO/subdir"
+lane_do_not_worktree_refuse "$T/outside" "$HOME/.agents/bin/tkt-ship" "$SHIP_STATE"
+lane_do_not_worktree_refuse "$REPO/subdir" "$HOME/.agents/bin/tkt-build" "$LANE_STATE"
+
 if "$LANE_DO" >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-do accepted no arguments'
 else
@@ -565,7 +584,7 @@ git -C "$REPO" branch -M main || fail 'cannot rename branch for lane-push refusa
 if (cd "$REPO" && "$LANE_PUSH") >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-push pushed protected main branch'
 fi
-[ "$(cat "$T/push-err")" = 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' ] || fail 'lane-push refusal message differed'
+[ "$(cat "$T/push-err")" = "lane-do: not in a lane worktree: $REPO" ] || fail 'lane-push refusal message differed'
 [ ! -e "$GIT_CALLS" ] || fail 'lane-push execed git after no opinion'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-push refusal'
 if (cd "$REPO" && "$LANE_PUSH" bad) >"$T/push-out" 2>"$T/push-err"; then

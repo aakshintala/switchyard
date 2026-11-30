@@ -22,6 +22,13 @@ GH_VALUE_FLAGS = {
     "reviewer", "template", "title", "type",
 }
 REPO_NAMES = {"aakshintala/fiber", "aakshintala/switchyard"}
+NOT_LANE_WORKTREE = False
+
+
+def mark_not_lane_worktree():
+    global NOT_LANE_WORKTREE
+    NOT_LANE_WORKTREE = True
+
 
 # bin/lib/template-tkt.md:6 defines the Start call; its repeated roles and conditional
 # paths are explicit there as --model and --files.
@@ -454,6 +461,7 @@ def tkt_ship_allowed(cwd, args):
     branch = lane_branch(cwd)
     top = worktree_top(cwd)
     if branch is None or top is None or os.path.realpath(cwd) != top:
+        mark_not_lane_worktree()
         return False
     state_worktree = state_value(args[0], "worktree", cwd)
     state_branch = state_value(args[0], "branch", cwd)
@@ -626,6 +634,7 @@ def lane_state_branch(cwd, state_path):
     branch = lane_branch(cwd)
     top = worktree_top(cwd)
     if branch is None or top is None or os.path.realpath(cwd) != top:
+        mark_not_lane_worktree()
         return None
     state_worktree = state_value(state_path, "worktree", cwd)
     state_branch = state_value(state_path, "branch", cwd)
@@ -809,6 +818,7 @@ def allowed(args, cwd):
         return tkt_fix_allowed(os.path.realpath(cwd), args[1:])
     branch = lane_branch(cwd)
     if branch is None:
+        mark_not_lane_worktree()
         return False
     if len(args) >= 2 and args[:2] == ["git", "push"]:
         tail = args[2:]
@@ -848,14 +858,19 @@ def allowed(args, cwd):
 
 
 def main():
+    global NOT_LANE_WORKTREE
     if len(sys.argv) not in (2, 3):
         return 1
+    NOT_LANE_WORKTREE = False
     try:
         cwd = sys.argv[2] if len(sys.argv) == 3 else os.getcwd()
         args = parse_command(sys.argv[1])
         if args is None:
             return 1
-        return 0 if allowed(args, cwd) else 1
+        result = allowed(args, cwd)
+        if not result and NOT_LANE_WORKTREE:
+            print("lane-allow: not-lane-worktree", file=sys.stderr)
+        return 0 if result else 1
     except Exception:
         return 1
 
