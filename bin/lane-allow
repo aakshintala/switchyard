@@ -378,6 +378,9 @@ def issue_comment_allowed(cwd, branch, args):
         {"b": "body", "F": "body-file", "R": "repo"})
     if not valid or requested is None:
         return False
+    branch_ticket = re.match(r"^[A-Za-z0-9._-]+/([0-9]+)-", branch)
+    if branch_ticket is not None and int(branch_ticket.group(1)) == requested:
+        return True
     pr = read_own_pr(cwd, branch, False)
     return pr is not None and requested in closing_issue_numbers(pr)
 

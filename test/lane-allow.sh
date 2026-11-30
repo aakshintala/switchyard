@@ -46,10 +46,13 @@ cat >"$T/fakebin/gh" <<'STUB'
 {
   for arg in "$@"; do printf '<%s>\n' "$arg"; done
 } >>"$GH_CALLS"
+if [ "$1" = pr ] && [ "$2" = view ] && [ "${GH_NO_PR:-0}" = 1 ]; then exit 1; fi
 if [ "${GH_FAIL:-0}" = 1 ]; then exit 1; fi
 if [ "$#" -eq 5 ] && [ "$1" = pr ] && [ "$2" = view ] && [ "$4" = --json ]; then
-  printf '{"number":%s,"state":"%s","headRefName":"%s","closingIssuesReferences":[{"number":42}],"url":"https://github.com/owner/repo/pull/%s"}' \
-    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}" "${GH_PR_NUMBER:-17}"
+  closing_issues="${GH_CLOSING_ISSUES:-}"
+  if [ -z "$closing_issues" ]; then closing_issues='[{"number":42}]'; fi
+  printf '{"number":%s,"state":"%s","headRefName":"%s","closingIssuesReferences":%s,"url":"https://github.com/owner/repo/pull/%s"}' \
+    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}" "$closing_issues" "${GH_PR_NUMBER:-17}"
   exit 0
 fi
 if [ "$1" = pr ] && [ "$2" = comment ]; then exit 0; fi
@@ -164,6 +167,29 @@ allow 'gh pr comment 17 --body comment'
 allow 'gh pr ready'
 allow 'gh pr ready 17'
 allow 'gh issue comment 42 --body comment'
+# The branch ticket is commentable before a PR exists.
+git -C "$REPO" checkout -qb fix/5094-x || fail 'cannot create numbered lane branch'
+GH_HEAD=fix/5094-x
+export GH_HEAD GH_NO_PR=1
+allow 'gh issue comment 5094 --body ruling-reply'
+no_opinion 'gh issue comment 5094 --repo owner/repo --body comment'
+no_opinion 'gh issue comment 5095 --body other-ticket'
+unset GH_NO_PR
+# A Part of reference does not appear in closingIssuesReferences; the branch
+# number still identifies the lane's own ticket.
+GH_CLOSING_ISSUES='[]'
+export GH_CLOSING_ISSUES
+allow 'gh issue comment 5094 --body comment'
+# A branch without a ticket number retains the closing-reference fallback.
+git -C "$REPO" checkout -qb fix/thing || fail 'cannot create unnumbered lane branch'
+GH_HEAD=fix/thing
+GH_CLOSING_ISSUES='[{"number":42}]'
+export GH_HEAD GH_CLOSING_ISSUES
+allow 'gh issue comment 42 --body comment'
+no_opinion 'gh issue comment 43 --body comment'
+no_opinion 'gh issue comment 42 -R owner/repo --body comment'
+unset GH_CLOSING_ISSUES GH_HEAD
+git -C "$REPO" checkout -q feature-2125 || fail 'cannot restore original lane branch'
 allow 'gh issue create --label needs-triage --repo aakshintala/fiber'
 allow 'gh issue create -l bug,needs-triage -R aakshintala/switchyard'
 allow 'ship-pr 17'
@@ -227,9 +253,11 @@ git -C "$REPO" config --unset remote.origin.push
 # A protected branch and detached HEAD are not a lane branch.
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main'
 no_opinion 'git push origin'
+no_opinion 'gh issue comment 5094 --body comment'
 git -C "$REPO" branch -M feature-2125 || fail 'cannot restore feature branch'
 git -C "$REPO" checkout --detach -q || fail 'cannot detach HEAD'
 no_opinion 'git push origin'
+no_opinion 'gh issue comment 5094 --body comment'
 git -C "$REPO" checkout -q feature-2125 || fail 'cannot restore branch checkout'
 
 # Disallowed or unscoped GitHub operations.
