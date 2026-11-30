@@ -47,8 +47,8 @@ cat >"$T/fakebin/gh" <<'STUB'
 } >>"$GH_CALLS"
 if [ "${GH_FAIL:-0}" = 1 ]; then exit 1; fi
 if [ "$#" -eq 5 ] && [ "$1" = pr ] && [ "$2" = view ] && [ "$4" = --json ]; then
-  printf '{"number":%s,"state":"%s","headRefName":"%s","closingIssuesReferences":[{"number":42}]}' \
-    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}"
+  printf '{"number":%s,"state":"%s","headRefName":"%s","closingIssuesReferences":[{"number":42}],"url":"https://github.com/owner/repo/pull/%s"}' \
+    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}" "${GH_PR_NUMBER:-17}"
   exit 0
 fi
 exit 1
@@ -57,7 +57,14 @@ chmod 755 "$T/fakebin/git" "$T/fakebin/gh"
 export REAL_GIT
 export GIT_CALLS="$T/git-calls"
 export GH_CALLS="$T/gh-calls"
-export PATH="$T/fakebin:$PATH"
+# A temporary HOME holds the installed ship-pr that lane-allow trusts.
+export HOME="$T/home"
+mkdir -p "$HOME/.agents/bin" "$T/decoy"
+printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
+cp "$HOME/.agents/bin/ship-pr" "$T/decoy/ship-pr"
+chmod 755 "$HOME/.agents/bin/ship-pr" "$T/decoy/ship-pr"
+BASE_PATH="$T/fakebin:$PATH"
+export PATH="$T/fakebin:$HOME/.agents/bin:$PATH"
 export LANE_ALLOW_ROOTS="$T/allowed"
 
 git -C "$REPO" init -q || fail 'git init failed'
@@ -119,8 +126,10 @@ allow 'gh issue comment 42 --body comment'
 allow 'gh issue create --label needs-triage --repo aakshintala/fiber'
 allow 'gh issue create -l bug,needs-triage -R aakshintala/switchyard'
 allow 'ship-pr 17'
-allow "$HOME/.agents/bin/ship-pr 17 --no-merge"
+allow "$HOME/.agents/bin/ship-pr 17"
 allow '~/.agents/bin/ship-pr 17'
+SHA=0123456789abcdef0123456789abcdef01234567
+allow "ship-pr 17 --repo owner/repo --reviewed $SHA --worktree $REPO --ticket-state state.json --timeout 600"
 
 # Pushes outside the exact allow-list have no opinion.
 no_opinion 'git push origin main'
@@ -182,6 +191,24 @@ no_opinion 'gh issue create --label needs-triage'
 no_opinion 'gh issue create --label needs-triage --repo other/repo'
 no_opinion 'gh issue create --label needs-triage,needs-owner --repo aakshintala/fiber'
 no_opinion 'ship-pr 18'
+# ship-pr flags outside the allow-list, or with a value that isn't the lane's.
+no_opinion 'ship-pr 17 --no-merge'
+no_opinion 'ship-pr 17 --known-flake 123'
+no_opinion 'ship-pr 17 --by flywheel'
+no_opinion 'ship-pr 17 --allow-commit-closes'
+no_opinion 'ship-pr 17 --unverified-fixes findings.md'
+no_opinion 'ship-pr 17 --no-mutants-label reason'
+no_opinion 'ship-pr 17 --mutants-gate'
+no_opinion "ship-pr 17 --gate true"
+no_opinion 'ship-pr 17 --repo other/repo'
+no_opinion 'ship-pr 17 --reviewed abc123'
+no_opinion "ship-pr 17 --worktree $T/outside"
+no_opinion 'ship-pr 17 --timeout soon'
+no_opinion 'ship-pr 17 --repo=owner/repo'
+no_opinion 'ship-pr 17 --timeout'
+# A bare ship-pr that PATH resolves anywhere but the installed copy.
+PATH="$BASE_PATH" no_opinion 'ship-pr 17'
+PATH="$T/decoy:$PATH" no_opinion 'ship-pr 17'
 no_opinion "$T/tools/ship-pr 17"
 no_opinion './ship-pr 17'
 

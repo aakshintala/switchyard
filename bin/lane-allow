@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -19,7 +20,6 @@ GH_VALUE_FLAGS = {
     "remove-project", "remove-reviewer", "remove-sub-issue", "repo",
     "reviewer", "template", "title", "type",
 }
-GH_VALUE_SHORTS = set("abBFHlmprRtT")
 REPO_NAMES = {"aakshintala/fiber", "aakshintala/switchyard"}
 
 
@@ -217,7 +217,7 @@ def run_gh(cwd, args):
 
 def read_own_pr(cwd, branch, open_only):
     data = run_gh(cwd, ["pr", "view", branch, "--json",
-                        "number,state,headRefName,closingIssuesReferences"])
+                        "number,state,headRefName,closingIssuesReferences,url"])
     if not isinstance(data, dict):
         return None
     number = data.get("number")
@@ -331,12 +331,8 @@ def parse_target(args, required, known_values, short_values):
     return int(positionals[0]), True
 
 
-def repo_flag_present(args):
-    return has_repo_override(args)
-
-
 def pr_action_allowed(cwd, branch, action, args):
-    if repo_flag_present(args):
+    if has_repo_override(args):
         return False
     if action == "edit":
         valid, explicit = parse_pr_edit(args)
@@ -360,7 +356,7 @@ def pr_action_allowed(cwd, branch, action, args):
 
 
 def issue_comment_allowed(cwd, branch, args):
-    if repo_flag_present(args):
+    if has_repo_override(args):
         return False
     requested, valid = parse_target(
         args, True, {"body", "body-file", "repo"},
@@ -371,11 +367,62 @@ def issue_comment_allowed(cwd, branch, args):
     return pr is not None and requested in closing_issue_numbers(pr)
 
 
+SHA = re.compile(r"^[0-9a-f]{40}$")
+PR_URL = re.compile(r"^https://[^/]+/([^/]+/[^/]+)/pull/[0-9]+$")
+
+
+def worktree_top(cwd):
+    try:
+        result = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+        )
+    except (OSError, ValueError):
+        return None
+    if result.returncode != 0:
+        return None
+    top = result.stdout.decode("utf-8", "replace").strip()
+    return os.path.realpath(top) if top else None
+
+
 def ship_pr_allowed(cwd, branch, args):
+    # An allow-list of ship-pr's flags. The others can widen what ship-pr
+    # merges (--known-flake, --unverified-fixes, --allow-commit-closes, ...)
+    # or run a command (--gate, --merge-check), so they go to the reviewer.
+    # ship-pr takes `--flag value` only, never `--flag=value`.
     if not args or not args[0].isdigit() or int(args[0]) < 1:
         return False
     pr = read_own_pr(cwd, branch, True)
-    return pr is not None and int(args[0]) == pr["number"]
+    if pr is None or int(args[0]) != pr["number"]:
+        return False
+    match = PR_URL.match(pr.get("url") or "")
+    own_repo = match.group(1) if match else None
+    rest = args[1:]
+    seen = set()
+    i = 0
+    while i < len(rest):
+        flag = rest[i]
+        if flag in seen or i + 1 >= len(rest):
+            return False
+        value = rest[i + 1]
+        if flag == "--repo":
+            ok = own_repo is not None and value == own_repo
+        elif flag == "--reviewed":
+            ok = SHA.match(value) is not None
+        elif flag == "--worktree":
+            top = worktree_top(cwd)
+            ok = top is not None and os.path.realpath(value) == top
+        elif flag == "--ticket-state":
+            ok = bool(value) and not value.startswith("-")
+        elif flag == "--timeout":
+            ok = value.isdigit()
+        else:
+            ok = False
+        if not ok:
+            return False
+        seen.add(flag)
+        i += 2
+    return True
 
 
 def allowed(args, cwd):
@@ -406,14 +453,19 @@ def allowed(args, cwd):
         return issue_comment_allowed(os.path.realpath(cwd), branch, args[3:])
     if len(args) >= 3 and args[:3] == ["gh", "issue", "create"]:
         return issue_create_allowed(args[3:])
-    # Only the installed ship-pr: any other path named ship-pr is an
-    # arbitrary script.
+    # Only the installed ship-pr, $HOME/.agents/bin/ship-pr: named by that
+    # path (or ~/.agents/bin/ship-pr), or bare when PATH resolves it there.
+    # Any other file named ship-pr is an arbitrary script.
     home = os.environ.get("HOME") or os.path.expanduser("~")
-    installed = os.path.join(home, ".agents", "bin", "ship-pr")
+    installed = os.path.realpath(os.path.join(home, ".agents", "bin", "ship-pr"))
     command = args[0]
-    if command == "ship-pr" or (command.startswith("~/")
-                                and os.path.expanduser(command) == installed) \
-            or command == installed:
+    if command == "ship-pr":
+        resolved = shutil.which(command)
+    elif command.startswith("~/") or os.path.isabs(command):
+        resolved = os.path.expanduser(command)
+    else:
+        resolved = None
+    if resolved and os.path.realpath(resolved) == installed:
         return ship_pr_allowed(os.path.realpath(cwd), branch, args[1:])
     return False
 
