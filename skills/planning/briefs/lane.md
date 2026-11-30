@@ -33,7 +33,7 @@ Claude Sonnet 5.5 (`claude-sonnet-5-5`) needs `--model-ruling <comment URL>`. On
 - Waits (`delegate watch`, `gh-ci wait`) run with `run_in_background`, with no `--timeout` and no subshell.
 - Wait on and ack only the job ids your own run printed or your state file names; never act on a job found by browsing the delegate cache.
 - A look or probe task (running the program or a TUI to see what it does) gets 3 probe rounds. Then end with `STATUS: NEEDS_CONTEXT` and a verdict digest: what each round showed and what stays unknown.
-- Run every command in your worktree, each one starting `cd __WORKTREE__ &&`: a shell's working directory can reset between calls, and a build or test run elsewhere lands in another agent's checkout. Read main's version of a file with `git show origin/main:<path>`.
+- Run every command in your worktree, each one starting `cd __WORKTREE__ &&`, except, in a Fiber-harness lane, a `lane-push` or `lane-do` call, which runs alone with the tool call's workdir set to the worktree (a standing rule matches only a single command, so `cd … && lane-push` goes to the reviewer): a shell's working directory can reset between calls, and a build or test run elsewhere lands in another agent's checkout. Read main's version of a file with `git show origin/main:<path>`.
 - Write shell commands that run on both macOS (BSD tools) and Linux (GNU): edit a file with the edit tool or `perl -pi -e`, since `sed -i` takes different arguments on each.
 - Commit each new script under `bin/` as executable: `chmod 755` it, then `git ls-files -s <path>` shows mode `100755`.
 - Mark a deliberate shortcut with a `debt: <ceiling>, <upgrade trigger>` comment. A shortcut that would weaken a rule a doc, spec or ticket states gets no marker: stop and report.
