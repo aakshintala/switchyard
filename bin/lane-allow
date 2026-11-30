@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Conservative allow-list classifier for Switchyard lane shell commands."""
+import csv
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+GH_VALUE_FLAGS = {
+    "add-assignee", "add-blocked-by", "add-blocking", "add-label",
+    "add-project", "add-reviewer", "add-sub-issue", "assignee", "attach",
+    "base", "blocked-by", "blocking", "body", "body-file", "head",
+    "label", "milestone", "parent", "project", "recover",
+    "remove-assignee", "remove-blocked-by", "remove-blocking", "remove-label",
+    "remove-project", "remove-reviewer", "remove-sub-issue", "repo",
+    "reviewer", "template", "title", "type",
+}
+GH_VALUE_SHORTS = set("abBFHlmprRtT")
+REPO_NAMES = {"aakshintala/fiber", "aakshintala/switchyard"}
+
+
+def parse_command(command):
+    # Refuse shell syntax before shlex: the caller asks us about one command,
+    # never about a pipeline, list, substitution, redirection or subshell.
+    if any(char in command for char in "\n\r;|&`()<>"):
+        return None
+    try:
+        args = shlex.split(command, posix=True)
+    except (ValueError, TypeError):
+        return None
+    if not args or ASSIGNMENT.match(args[0]):
+        return None
+    return args
+
+
+def lane_branch(cwd):
+    real_cwd = os.path.realpath(cwd)
+    if not os.path.isdir(real_cwd):
+        return None
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    if "LANE_ALLOW_ROOTS" in os.environ:
+        roots = os.environ["LANE_ALLOW_ROOTS"].split(os.pathsep)
+    else:
+        roots = ["/srv/lanes/fiber-worktrees",
+                 os.path.join(home, "work", "fiber-worktrees"),
+                 os.path.join(home, "work", "sy-wt")]
+    within_root = False
+    for root in roots:
+        if not root:
+            continue
+        real_root = os.path.realpath(os.path.expanduser(root))
+        try:
+            if os.path.commonpath((real_root, real_cwd)) == real_root:
+                within_root = True
+                break
+        except (OSError, ValueError):
+            continue
+    if not within_root:
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", real_cwd, "symbolic-ref", "--quiet", "--short", "HEAD"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+        )
+    except (OSError, ValueError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        branch = result.stdout.decode("utf-8").strip()
+    except (AttributeError, UnicodeDecodeError):
+        return None
+    if not branch or branch in ("main", "master") or "\n" in branch:
+        return None
+    return branch
+
+
+def git_config(cwd, key):
+    """Return (found, value) for a git config key, or None on error."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", os.path.realpath(cwd), "config", "--get-all", key],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+        )
+    except (OSError, ValueError):
+        return None
+    if result.returncode == 1:
+        return False, ""
+    if result.returncode != 0:
+        return None
+    return True, result.stdout.decode("utf-8", "replace").strip()
+
+
+def push_config_safe(cwd):
+    # A configured remote.origin.push mapping, or a push.default of matching
+    # or upstream, can send `git push origin [<branch>]` to another ref,
+    # main included.
+    mapping = git_config(cwd, "remote.origin.push")
+    if mapping is None or mapping[0]:
+        return False
+    default = git_config(cwd, "push.default")
+    if default is None:
+        return False
+    return not default[0] or default[1] in ("simple", "current")
+
+
+def csv_labels(values):
+    labels = []
+    for value in values:
+        try:
+            for row in csv.reader(io.StringIO(value), strict=True):
+                labels.extend(label.strip().lower() for label in row)
+        except csv.Error:
+            continue
+    return labels
+
+
+def option_values(args, value_flags, short_values, targets):
+    """Return positional args, selected option values and a malformed bit."""
+    positionals = []
+    found = []
+    malformed = False
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            positionals.append(token)
+        elif token == "--":
+            options_done = True
+        elif token.startswith("--"):
+            name, separator, inline = token[2:].partition("=")
+            if separator:
+                if name in targets:
+                    found.append((name, inline))
+            elif name in value_flags:
+                if i + 1 < len(args):
+                    if name in targets:
+                        found.append((name, args[i + 1]))
+                    i += 1
+                elif name in targets:
+                    malformed = True
+        elif token.startswith("-") and len(token) > 1:
+            j = 1
+            while j < len(token):
+                letter = token[j]
+                if letter in short_values:
+                    name = short_values[letter]
+                    if j + 1 < len(token):
+                        value = token[j + 1:]
+                        if value.startswith("="):
+                            value = value[1:]
+                    elif i + 1 < len(args):
+                        value = args[i + 1]
+                        i += 1
+                    else:
+                        if name in targets:
+                            malformed = True
+                        break
+                    if name in targets:
+                        found.append((name, value))
+                    break
+                j += 1
+        else:
+            positionals.append(token)
+        i += 1
+    return positionals, found, malformed
+
+
+def has_repo_override(args):
+    _, found, malformed = option_values(
+        args, GH_VALUE_FLAGS, {"R": "repo"}, {"repo"})
+    return malformed or bool(found)
+
+
+def create_pr_allowed(args, branch):
+    _, found, malformed = option_values(
+        args, GH_VALUE_FLAGS, {"H": "head", "R": "repo"}, {"head", "repo"})
+    if malformed or any(name == "repo" for name, _ in found):
+        return False
+    heads = [value for name, value in found if name == "head"]
+    return all(value == branch or value.endswith(":" + branch)
+               for value in heads)
+
+
+def issue_create_allowed(args):
+    _, found, malformed = option_values(
+        args, GH_VALUE_FLAGS, {"l": "label", "R": "repo"}, {"label", "repo"})
+    if malformed:
+        return False
+    labels = csv_labels([value for name, value in found if name == "label"])
+    repos = [value for name, value in found if name == "repo"]
+    guarded = {label for label in labels if label in ("needs-triage", "needs-owner")}
+    return ("needs-triage" in guarded and "needs-owner" not in guarded
+            and bool(repos) and all(repo in REPO_NAMES for repo in repos))
+
+
+def run_gh(cwd, args):
+    try:
+        result = subprocess.run(
+            ["gh"] + args, cwd=cwd, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=False,
+        )
+    except (OSError, ValueError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return json.loads(result.stdout.decode("utf-8"))
+    except (AttributeError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def read_own_pr(cwd, branch, open_only):
+    data = run_gh(cwd, ["pr", "view", branch, "--json",
+                        "number,state,headRefName,closingIssuesReferences"])
+    if not isinstance(data, dict):
+        return None
+    number = data.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return None
+    if data.get("headRefName") != branch:
+        return None
+    state = data.get("state")
+    if not isinstance(state, str) or (open_only and state.upper() != "OPEN"):
+        return None
+    if "closingIssuesReferences" not in data:
+        return None
+    return data
+
+
+def closing_issue_numbers(pr):
+    refs = pr.get("closingIssuesReferences")
+    if isinstance(refs, dict):
+        refs = refs.get("nodes")
+    if not isinstance(refs, list):
+        return set()
+    numbers = set()
+    for issue in refs:
+        if not isinstance(issue, dict):
+            continue
+        number = issue.get("number")
+        if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+            numbers.add(number)
+        elif isinstance(number, str) and number.isdigit() and int(number) > 0:
+            numbers.add(int(number))
+    return numbers
+
+
+def parse_pr_edit(args):
+    allowed_long = {"title", "body", "body-file"}
+    short = {"t": "title", "b": "body", "F": "body-file"}
+    positionals = []
+    fields = 0
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            return False, None
+        if token.startswith("--"):
+            name, separator, _ = token[2:].partition("=")
+            if name not in allowed_long:
+                return False, None
+            fields += 1
+            if not separator:
+                if i + 1 >= len(args):
+                    return False, None
+                i += 1
+        elif token.startswith("-") and len(token) > 1:
+            j = 1
+            while j < len(token):
+                letter = token[j]
+                if letter not in short:
+                    return False, None
+                fields += 1
+                if j + 1 < len(token):
+                    break
+                if i + 1 >= len(args):
+                    return False, None
+                i += 1
+                break
+        else:
+            positionals.append(token)
+        i += 1
+    if fields == 0 or len(positionals) > 1:
+        return False, None
+    if positionals and (not positionals[0].isdigit() or int(positionals[0]) < 1):
+        return False, None
+    return True, int(positionals[0]) if positionals else None
+
+
+def parse_target(args, required, known_values, short_values):
+    """Find at most one numeric positional, without mistaking option values."""
+    positionals = []
+    options_done = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if options_done:
+            positionals.append(token)
+        elif token == "--":
+            options_done = True
+        elif token.startswith("--"):
+            name, separator, _ = token[2:].partition("=")
+            if not separator and name in known_values and i + 1 < len(args):
+                i += 1
+        elif token.startswith("-") and len(token) > 1:
+            j = 1
+            while j < len(token):
+                letter = token[j]
+                if letter in short_values:
+                    if j + 1 < len(token):
+                        break
+                    if i + 1 < len(args):
+                        i += 1
+                    break
+                j += 1
+        else:
+            positionals.append(token)
+        i += 1
+    if len(positionals) > 1 or (required and len(positionals) != 1):
+        return None, False
+    if not positionals:
+        return None, True
+    if not positionals[0].isdigit() or int(positionals[0]) < 1:
+        return None, False
+    return int(positionals[0]), True
+
+
+def repo_flag_present(args):
+    return has_repo_override(args)
+
+
+def pr_action_allowed(cwd, branch, action, args):
+    if repo_flag_present(args):
+        return False
+    if action == "edit":
+        valid, explicit = parse_pr_edit(args)
+        if not valid:
+            return False
+    elif action == "comment":
+        requested, valid = parse_target(
+            args, False, {"body", "body-file", "repo"},
+            {"b": "body", "F": "body-file", "R": "repo"})
+        if not valid:
+            return False
+        explicit = requested
+    elif action == "ready":
+        if len(args) > 1 or (args and not args[0].isdigit()):
+            return False
+        explicit = int(args[0]) if args else None
+    else:
+        return False
+    pr = read_own_pr(cwd, branch, True)
+    return pr is not None and (explicit is None or explicit == pr["number"])
+
+
+def issue_comment_allowed(cwd, branch, args):
+    if repo_flag_present(args):
+        return False
+    requested, valid = parse_target(
+        args, True, {"body", "body-file", "repo"},
+        {"b": "body", "F": "body-file", "R": "repo"})
+    if not valid or requested is None:
+        return False
+    pr = read_own_pr(cwd, branch, False)
+    return pr is not None and requested in closing_issue_numbers(pr)
+
+
+def ship_pr_allowed(cwd, branch, args):
+    if not args or not args[0].isdigit() or int(args[0]) < 1:
+        return False
+    pr = read_own_pr(cwd, branch, True)
+    return pr is not None and int(args[0]) == pr["number"]
+
+
+def allowed(args, cwd):
+    branch = lane_branch(cwd)
+    if branch is None:
+        return False
+    if len(args) >= 2 and args[:2] == ["git", "push"]:
+        tail = args[2:]
+        i = 0
+        if i < len(tail) and tail[i] in ("-u", "--set-upstream"):
+            i += 1
+        if i >= len(tail) or tail[i] != "origin":
+            return False
+        i += 1
+        refs = tail[i:]
+        if not push_config_safe(cwd):
+            return False
+        if not refs:
+            return True
+        return len(refs) == 1 and refs[0] in (branch, "HEAD:" + branch)
+    if len(args) >= 3 and args[:3] == ["gh", "pr", "create"]:
+        return create_pr_allowed(args[3:], branch)
+    if len(args) >= 3 and args[:2] == ["gh", "pr"]:
+        action = args[2]
+        if action in ("edit", "comment", "ready"):
+            return pr_action_allowed(os.path.realpath(cwd), branch, action, args[3:])
+    if len(args) >= 4 and args[:3] == ["gh", "issue", "comment"]:
+        return issue_comment_allowed(os.path.realpath(cwd), branch, args[3:])
+    if len(args) >= 3 and args[:3] == ["gh", "issue", "create"]:
+        return issue_create_allowed(args[3:])
+    # Only the installed ship-pr: any other path named ship-pr is an
+    # arbitrary script.
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    installed = os.path.join(home, ".agents", "bin", "ship-pr")
+    command = args[0]
+    if command == "ship-pr" or (command.startswith("~/")
+                                and os.path.expanduser(command) == installed) \
+            or command == installed:
+        return ship_pr_allowed(os.path.realpath(cwd), branch, args[1:])
+    return False
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        return 1
+    try:
+        cwd = sys.argv[2] if len(sys.argv) == 3 else os.getcwd()
+        args = parse_command(sys.argv[1])
+        if args is None:
+            return 1
+        return 0 if allowed(args, cwd) else 1
+    except Exception:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

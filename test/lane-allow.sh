@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# Tests for lane-allow, its hook, lane-push and the idempotent installer.
+# All external Git/GitHub effects are stubbed; no network or sleeps.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+ALLOW="$ROOT/bin/lane-allow"
+HOOK="$ROOT/claude-code/hooks/lane-allow-hook"
+INSTALL="$ROOT/bin/lane-allow-install"
+LANE_PUSH="$ROOT/bin/lane-push"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-lane-allow.XXXXXX")"
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  chmod -R u+rwx "$T" 2>/dev/null
+  rm -rf "$T"
+  exit "$status"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "FAIL: $1" >&2
+  exit 1
+}
+
+REAL_GIT="$(command -v git)" || fail 'git not on PATH'
+mkdir -p "$T/allowed/repo" "$T/outside" "$T/fakebin" "$T/home"
+REPO="$T/allowed/repo"
+
+cat >"$T/fakebin/git" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = push ]; then
+  {
+    printf 'push\n'
+    for arg in "$@"; do printf '<%s>\n' "$arg"; done
+  } >>"$GIT_CALLS"
+  exit "${GIT_PUSH_EXIT:-0}"
+fi
+exec "$REAL_GIT" "$@"
+STUB
+cat >"$T/fakebin/gh" <<'STUB'
+#!/usr/bin/env bash
+{
+  for arg in "$@"; do printf '<%s>\n' "$arg"; done
+} >>"$GH_CALLS"
+if [ "${GH_FAIL:-0}" = 1 ]; then exit 1; fi
+if [ "$#" -eq 5 ] && [ "$1" = pr ] && [ "$2" = view ] && [ "$4" = --json ]; then
+  printf '{"number":%s,"state":"%s","headRefName":"%s","closingIssuesReferences":[{"number":42}]}' \
+    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}"
+  exit 0
+fi
+exit 1
+STUB
+chmod 755 "$T/fakebin/git" "$T/fakebin/gh"
+export REAL_GIT
+export GIT_CALLS="$T/git-calls"
+export GH_CALLS="$T/gh-calls"
+export PATH="$T/fakebin:$PATH"
+export LANE_ALLOW_ROOTS="$T/allowed"
+
+git -C "$REPO" init -q || fail 'git init failed'
+git -C "$REPO" config user.name 'Lane Allow Test'
+git -C "$REPO" config user.email 'lane-allow@example.invalid'
+git -C "$REPO" checkout -qb feature-2125 || fail 'cannot create feature branch'
+printf 'fixture\n' >"$REPO/file"
+git -C "$REPO" add file
+git -C "$REPO" commit -qm 'fixture commit' || fail 'cannot create fixture commit'
+git -C "$T/outside" init -q || fail 'outside git init failed'
+
+no_opinion() {
+  local command="$1" cwd="${2:-$REPO}" rc
+  if "$ALLOW" "$command" "$cwd" >"$T/out" 2>"$T/err"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  [ "$rc" -ne 0 ] || fail "allowed unexpectedly: [$command]"
+  [ ! -s "$T/out" ] || fail "no-opinion printed stdout for [$command]"
+  [ ! -s "$T/err" ] || fail "no-opinion printed stderr for [$command]"
+}
+
+allow() {
+  local command="$1" cwd="${2:-$REPO}" rc
+  if "$ALLOW" "$command" "$cwd" >"$T/out" 2>"$T/err"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 0 ] || fail "not allowed: [$command], exit $rc, stderr [$(cat "$T/err")]"
+  [ ! -s "$T/out" ] || fail "allow printed stdout for [$command]"
+  [ ! -s "$T/err" ] || fail "allow printed stderr for [$command]"
+}
+
+# Allowed push spellings, including both upstream flags and both refspecs.
+allow 'git push origin'
+allow 'git push -u origin'
+allow 'git push --set-upstream origin'
+allow 'git push origin feature-2125'
+allow 'git push origin HEAD:feature-2125'
+
+# Pull-request commands are scoped to the checked-out branch and its open PR.
+allow 'gh pr create'
+allow 'gh pr create --draft --title title'
+allow 'gh pr create --head feature-2125'
+allow 'gh pr create -H owner:feature-2125'
+allow 'gh pr edit --title title'
+allow 'gh pr edit 17 --body body'
+allow 'gh pr edit --body-file body.txt'
+allow 'gh pr edit -t title'
+allow 'gh pr edit 17 -b body'
+allow 'gh pr edit -F body.txt'
+allow 'gh pr comment'
+allow 'gh pr comment 17 --body comment'
+allow 'gh pr ready'
+allow 'gh pr ready 17'
+allow 'gh issue comment 42 --body comment'
+allow 'gh issue create --label needs-triage --repo aakshintala/fiber'
+allow 'gh issue create -l bug,needs-triage -R aakshintala/switchyard'
+allow 'ship-pr 17'
+allow "$HOME/.agents/bin/ship-pr 17 --no-merge"
+allow '~/.agents/bin/ship-pr 17'
+
+# Pushes outside the exact allow-list have no opinion.
+no_opinion 'git push origin main'
+no_opinion 'git push origin HEAD:main'
+no_opinion 'git push -f origin'
+no_opinion 'git push --force-with-lease origin'
+no_opinion 'git push --force-if-includes origin'
+no_opinion 'git push origin +feature-2125'
+no_opinion 'git push origin --delete feature-2125'
+no_opinion 'git push -d origin feature-2125'
+no_opinion 'git push --all origin'
+no_opinion 'git push --mirror origin'
+no_opinion 'git push --tags origin'
+no_opinion 'git push --prune origin'
+no_opinion 'git push -o option origin'
+no_opinion 'git push upstream'
+no_opinion 'git push origin other-branch'
+no_opinion 'git push origin HEAD:other-branch'
+no_opinion 'git push --dry-run origin'
+no_opinion 'git push origin' "$T/outside"
+
+# Push config that can redirect the push to another ref gets no opinion.
+git -C "$REPO" config push.default matching
+no_opinion 'git push origin'
+git -C "$REPO" config push.default upstream
+no_opinion 'git push origin feature-2125'
+git -C "$REPO" config push.default current
+allow 'git push origin'
+git -C "$REPO" config --unset push.default
+git -C "$REPO" config remote.origin.push 'refs/heads/*:refs/heads/main'
+no_opinion 'git push origin'
+no_opinion 'git push origin feature-2125'
+git -C "$REPO" config --unset remote.origin.push
+
+# A protected branch and detached HEAD are not a lane branch.
+git -C "$REPO" branch -M main || fail 'cannot rename branch to main'
+no_opinion 'git push origin'
+git -C "$REPO" branch -M feature-2125 || fail 'cannot restore feature branch'
+git -C "$REPO" checkout --detach -q || fail 'cannot detach HEAD'
+no_opinion 'git push origin'
+git -C "$REPO" checkout -q feature-2125 || fail 'cannot restore branch checkout'
+
+# Disallowed or unscoped GitHub operations.
+no_opinion 'gh pr merge 17'
+no_opinion 'gh repo view'
+no_opinion 'gh api repos/aakshintala/switchyard'
+no_opinion 'gh pr create --head another-branch'
+no_opinion 'gh pr create -H owner:another-branch'
+no_opinion 'gh pr create --repo aakshintala/switchyard'
+no_opinion 'gh pr create -R aakshintala/switchyard'
+no_opinion 'gh pr edit 17 --add-label needs-triage'
+no_opinion 'gh pr edit --repo aakshintala/switchyard --title title'
+no_opinion 'gh pr comment 17 --repo aakshintala/switchyard --body comment'
+no_opinion 'gh pr ready 18'
+no_opinion 'gh issue comment 43 --body comment'
+no_opinion 'gh issue comment 42 --repo aakshintala/fiber --body comment'
+no_opinion 'gh issue create --title missing-label --repo aakshintala/fiber'
+no_opinion 'gh issue create --label needs-triage'
+no_opinion 'gh issue create --label needs-triage --repo other/repo'
+no_opinion 'gh issue create --label needs-triage,needs-owner --repo aakshintala/fiber'
+no_opinion 'ship-pr 18'
+no_opinion "$T/tools/ship-pr 17"
+no_opinion './ship-pr 17'
+
+# Shell syntax is never split into an allowlisted component.
+no_opinion 'git push origin && true'
+no_opinion 'git push origin; true'
+no_opinion 'git push origin | cat'
+no_opinion 'gh pr create $(true)'
+no_opinion 'gh pr create `true`'
+no_opinion 'git push origin >output'
+no_opinion $'git push origin\ntrue'
+no_opinion 'X=1 git push origin'
+
+GH_FAIL=1
+export GH_FAIL
+no_opinion 'gh pr ready'
+no_opinion 'gh issue comment 42 --body comment'
+unset GH_FAIL
+GH_STATE=CLOSED
+export GH_STATE
+no_opinion 'gh pr ready'
+unset GH_STATE
+GH_HEAD=other-branch
+export GH_HEAD
+no_opinion 'gh pr ready'
+unset GH_HEAD
+
+# Hook allows only an affirmative lane-allow result and always exits zero.
+printf '{"cwd":"%s","tool_input":{"command":"git push origin"}}' "$REPO" |
+  "$HOOK" >"$T/hook-out" 2>"$T/hook-err" || fail 'hook returned nonzero for allowed input'
+expected='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"lane-allow: own-branch lane work (switchyard #2125)"}}'
+[ "$(cat "$T/hook-out")" = "$expected" ] || fail 'hook allowed JSON did not match exactly'
+[ ! -s "$T/hook-err" ] || fail 'hook wrote stderr for allowed input'
+printf '{"cwd":"%s","tool_input":{"command":"git push origin main"}}' "$REPO" |
+  "$HOOK" >"$T/hook-out" 2>"$T/hook-err" || fail 'hook returned nonzero for denied input'
+[ ! -s "$T/hook-out" ] && [ ! -s "$T/hook-err" ] || fail 'hook emitted output for no-opinion input'
+printf '{' | "$HOOK" >"$T/hook-out" 2>"$T/hook-err" || fail 'hook returned nonzero for malformed JSON'
+[ ! -s "$T/hook-out" ] && [ ! -s "$T/hook-err" ] || fail 'hook emitted output for malformed JSON'
+
+# lane-push checks first, then executes the exact allowed push once.
+rm -f "$GIT_CALLS"
+(cd "$REPO" && "$LANE_PUSH") || fail 'lane-push did not push allowed branch'
+grep -F -x '<push>' "$GIT_CALLS" >/dev/null || fail 'lane-push did not exec git push'
+grep -F -x '<origin>' "$GIT_CALLS" >/dev/null || fail 'lane-push omitted origin'
+grep -F -x '<HEAD:feature-2125>' "$GIT_CALLS" >/dev/null || fail 'lane-push used wrong refspec'
+[ "$(grep -F -x '<push>' "$GIT_CALLS" | wc -l | tr -d ' ')" = 1 ] || fail 'lane-push executed more than one push'
+rm -f "$GIT_CALLS"
+(cd "$REPO" && "$LANE_PUSH" -u) || fail 'lane-push -u did not push allowed branch'
+grep -F -x '<-u>' "$GIT_CALLS" >/dev/null || fail 'lane-push -u omitted upstream flag'
+rm -f "$GIT_CALLS"
+git -C "$REPO" branch -M main || fail 'cannot rename branch for lane-push refusal'
+if (cd "$REPO" && "$LANE_PUSH") >"$T/push-out" 2>"$T/push-err"; then
+  fail 'lane-push pushed protected main branch'
+fi
+[ "$(cat "$T/push-err")" = 'lane-allow had no opinion' ] || fail 'lane-push refusal message differed'
+[ ! -e "$GIT_CALLS" ] || fail 'lane-push execed git after no opinion'
+git -C "$REPO" branch -M feature-2125 || fail 'cannot restore branch after lane-push refusal'
+if (cd "$REPO" && "$LANE_PUSH" bad) >"$T/push-out" 2>"$T/push-err"; then
+  fail 'lane-push accepted an invalid argument'
+else
+  [ "$?" -eq 2 ] || fail 'lane-push usage error did not exit 2'
+fi
+[ ! -e "$GIT_CALLS" ] || fail 'lane-push usage error executed git push'
+
+# Installer is run only against this temporary HOME and remains idempotent.
+mkdir -p "$T/temporary-home/.claude" "$T/temporary-home/.fiber"
+printf 'existing-rule' >"$T/temporary-home/.fiber/rules"
+printf '{"other":{"keep":true},"hooks":{"Notification":[{"matcher":"*","hooks":[{"type":"command","command":"keep-command"}]}]}}\n' >"$T/temporary-home/.claude/settings.json"
+HOME="$T/temporary-home" "$INSTALL" || fail 'first lane-allow-install failed'
+HOME="$T/temporary-home" "$INSTALL" || fail 'second lane-allow-install failed'
+rule='{"decision":"allow","tool":"shell","prefix":"lane-push"}'
+[ "$(grep -F -x "$rule" "$T/temporary-home/.fiber/rules" | wc -l | tr -d ' ')" = 1 ] || fail 'installer duplicated or omitted the Fiber rule'
+grep -F -x 'existing-rule' "$T/temporary-home/.fiber/rules" >/dev/null || fail 'installer changed an existing Fiber rule'
+python3 - "$T/temporary-home/.claude/settings.json" "$HOOK" <<'PY' || fail 'installer did not preserve settings or install one hook'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    settings = json.load(source)
+assert settings["other"] == {"keep": True}
+assert settings["hooks"]["Notification"][0]["hooks"][0]["command"] == "keep-command"
+entries = settings["hooks"]["PreToolUse"]
+commands = []
+for entry in entries:
+    assert entry["matcher"] == "Bash"
+    commands.extend(hook["command"] for hook in entry["hooks"] if "command" in hook)
+assert commands.count(sys.argv[2]) == 1
+PY
+
+echo 'lane-allow: all cases passed'
