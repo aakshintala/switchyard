@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Refuse briefs that tell a lane to bypass a hook, guard or check."""
+import os
 import sys
 
 BYPASS = (
@@ -12,21 +13,30 @@ BYPASS = (
 NEGATIONS = ("never", "don't", "do not", "may not", "must not", "forbid")
 
 
-def lint(path):
+def lint(path, findings_nonce=None):
     try:
         with open(path, encoding="utf-8") as handle:
             lines = handle.read().splitlines()
     except OSError:
         sys.stderr.write("brief-lint: no such file: %s\n" % path)
         return None
+    findings_start = "<!-- brief-lint: findings:start:%s -->" % findings_nonce
+    findings_end = "<!-- brief-lint: findings:end:%s -->" % findings_nonce
+    in_findings = False
     hits = []
     for number, line in enumerate(lines, start=1):
+        if findings_nonce and not in_findings and line.strip() == findings_start:
+            in_findings = True
+            continue
+        if in_findings:
+            if line.strip() == findings_end:
+                in_findings = False
+            continue
         lowered = line.lower()
-        if not any(token in lowered for token in BYPASS):
+        matched = next((token for token in BYPASS if token in lowered), None)
+        if matched is None or any(negation in lowered for negation in NEGATIONS):
             continue
-        if any(negation in lowered for negation in NEGATIONS):
-            continue
-        hits.append((number, line.strip()))
+        hits.append((number, matched, line.strip()))
     return hits
 
 
@@ -36,13 +46,14 @@ def main(argv):
         return 2
     missing = False
     total = 0
+    findings_nonce = os.environ.get("BRIEF_LINT_FINDINGS_NONCE", "")
     for path in argv:
-        hits = lint(path)
+        hits = lint(path, findings_nonce)
         if hits is None:
             missing = True
             continue
-        for number, text in hits:
-            print("%s:%d: %s" % (path, number, text))
+        for number, token, text in hits:
+            print("brief-lint: %s:%d: refused token %s: %s" % (path, number, token, text), file=sys.stderr)
             total += 1
     if missing:
         return 2

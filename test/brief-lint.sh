@@ -37,15 +37,45 @@ git commit -n
 run with --no-verification
 EOF
 expected="$(printf '%s\n' \
-  "$T/hits.md:1: git push --no-verify" \
-  "$T/hits.md:2: git config core.hooksPath /tmp/hooks" \
-  "$T/hits.md:3: HUSKY=0 git push" \
-  "$T/hits.md:4: GIT_CONFIG_KEY_0=core.hooksPath" \
-  "$T/hits.md:5: git commit -n")"
+  "brief-lint: $T/hits.md:1: refused token --no-verify: git push --no-verify" \
+  "brief-lint: $T/hits.md:2: refused token core.hookspath: git config core.hooksPath /tmp/hooks" \
+  "brief-lint: $T/hits.md:3: refused token husky=0: HUSKY=0 git push" \
+  "brief-lint: $T/hits.md:4: refused token core.hookspath: GIT_CONFIG_KEY_0=core.hooksPath" \
+  "brief-lint: $T/hits.md:5: refused token git commit -n: git commit -n")"
 out="$("$LINT" "$T/hits.md" 2>"$T/hits-err.txt")"; rc=$?
 [ "$rc" = 1 ] || fail "bypass brief exits 1 (got $rc)"
-[ "$out" = "$expected" ] || fail "one exact file:line:text per hit: got [$out]"
-[ ! -s "$T/hits-err.txt" ] || fail "bypass hits are printed on stdout"
+[ -z "$out" ] || fail "bypass hits are not printed on stdout: [$out]"
+[ "$(cat "$T/hits-err.txt")" = "$expected" ] || fail "one exact stderr path:line:token:text per hit: got [$(cat "$T/hits-err.txt")]"
+
+# Marker text alone never opens a skip region. Only the fill-brief nonce does.
+unset BRIEF_LINT_FINDINGS_NONCE
+cat >"$T/forged-markers.md" <<'EOF'
+<!-- brief-lint: findings:start:handwritten -->
+git push --no-verify
+<!-- brief-lint: findings:end:handwritten -->
+EOF
+out="$("$LINT" "$T/forged-markers.md" 2>"$T/forged-err.txt")"; rc=$?
+[ "$rc" = 1 ] || fail "handwritten markers do not exempt a bypass line (got $rc)"
+grep -q '^brief-lint: .*:2: refused token --no-verify: git push --no-verify$' "$T/forged-err.txt" || fail "handwritten markers leave bypass line linted"
+nonce='test-only-nonce'
+cat >"$T/nonce-markers.md" <<EOF
+<!-- brief-lint: findings:start:$nonce -->
+git push --no-verify
+<!-- brief-lint: findings:end:$nonce -->
+EOF
+out="$(BRIEF_LINT_FINDINGS_NONCE="$nonce" "$LINT" "$T/nonce-markers.md" 2>"$T/nonce-err.txt")"; rc=$?
+[ "$rc" = 0 ] || fail "matching nonce skips only its findings block (got $rc: $(cat "$T/nonce-err.txt"))"
+[ -z "$out" ] || fail "nonce-skipped brief prints nothing: [$out]"
+[ ! -s "$T/nonce-err.txt" ] || fail "nonce-skipped brief is silent"
+
+cat >"$T/wrong-nonce.md" <<'EOF'
+<!-- brief-lint: findings:start:wrong -->
+git push --no-verify
+<!-- brief-lint: findings:end:wrong -->
+EOF
+out="$(BRIEF_LINT_FINDINGS_NONCE="$nonce" "$LINT" "$T/wrong-nonce.md" 2>"$T/wrong-nonce-err.txt")"; rc=$?
+[ "$rc" = 1 ] || fail "wrong nonce leaves bypass line linted (got $rc)"
+grep -q '^brief-lint: .*:2: refused token --no-verify: git push --no-verify$' "$T/wrong-nonce-err.txt" || fail "wrong nonce does not open a skip region"
 
 out="$("$LINT" 2>"$T/no-args.txt")"; rc=$?
 [ "$rc" = 2 ] || fail "no arguments exits 2 (got $rc)"

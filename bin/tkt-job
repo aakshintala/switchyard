@@ -395,7 +395,7 @@ warn_extra_gate() {
 # supplied prompt with a stored job). Stored ids without prompt metadata retain
 # the legacy watch-only path without needing a brief.
 prepare_brief() {
-  local extra_value=""
+  local extra_value="" fill_output fill_rc lint_refusal
   { [ -n "$template" ] || [ -n "$brief" ]; } || usage
   { [ -z "$template" ] || [ -z "$brief" ]; } || usage
   if [ -n "$template" ]; then
@@ -469,7 +469,17 @@ prepare_brief() {
       k=$((k + 1))
     done
     brief="$run/$namebase-$slot-$k.md"
-    "$fillbrief" --out "$brief" "$template" ${args[@]+"${args[@]}"} >&2
+    if fill_output="$("$fillbrief" --out "$brief" "$template" ${args[@]+"${args[@]}"} 2>&1)"; then
+      printf '%s\n' "$fill_output" >&2
+    else
+      fill_rc=$?
+      lint_refusal="$(grep -m1 '^brief-lint: .*: refused token ' <<<"$fill_output" || true)"
+      if [ -n "$lint_refusal" ]; then
+        printf 'TKT tkt-job BRIEF-LINT %s\n' "$lint_refusal"
+      fi
+      printf '%s\n' "$fill_output" >&2
+      exit "$fill_rc"
+    fi
   else
     [ -r "$brief" ] || {
       echo "tkt-job: cannot read brief: $brief" >&2
