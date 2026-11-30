@@ -345,6 +345,37 @@ dout="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
 [ ! -e "$RULINGBOX/open/done/RULING-974-3.md" ] \
   || fail "missing open ruling creates no done copy"
 
+# Unnumbered request keys can be a bare comment id or its issue-comment URL.
+printf 'RULING? 987654\nQuestion for the steward.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
+[ "$rc" = "0" ] || fail "drain opens a bare comment-id request (got $rc)"
+[ -f "$RULINGBOX/open/comment-987654.md" ] || fail "bare comment-id request is copied to open/"
+printf '987654 The decision is approved.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
+[ "$rc" = "0" ] || fail "drain closes a bare comment-id request (got $rc)"
+[ -f "$RULINGBOX/open/done/comment-987654.md" ] || fail "bare comment-id closes the matching open copy"
+
+comment_url='https://github.com/example/switchyard/issues/974#issuecomment-987655'
+printf 'RULING? %s\nQuestion from the linked comment.\n' "$comment_url" | bash "$SEND" "$RULINGBOX" lane >/dev/null
+out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
+[ "$rc" = "0" ] || fail "drain opens a comment-URL request (got $rc)"
+[ -f "$RULINGBOX/open/comment-example-switchyard-974-987655.md" ] || fail "comment-URL request is copied under its comment key"
+printf '%s Steward approved the linked comment.\n' "$comment_url" | bash "$SEND" "$RULINGBOX" lane >/dev/null
+out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
+[ "$rc" = "0" ] || fail "drain closes a comment-URL request (got $rc)"
+[ -f "$RULINGBOX/open/done/comment-example-switchyard-974-987655.md" ] || fail "comment URL closes the matching open copy"
+
+# An unnumbered grant uses its first-line text as a stable inbox key.
+grant_key="$(printf '%s' 'grants: round 2' | cksum | awk '{print $1}')"
+printf 'RULING? grants: round 2\nPlease rule on this grant.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
+[ "$rc" = "0" ] || fail "drain opens a grants message (got $rc)"
+[ -f "$RULINGBOX/open/grants-$grant_key.md" ] || fail "grants message is copied under a stable key"
+printf 'grants: round 2\nThe ruling is granted.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
+[ "$rc" = "0" ] || fail "drain closes a grants request (got $rc)"
+[ -f "$RULINGBOX/open/done/grants-$grant_key.md" ] || fail "grants first line closes its matching open copy"
+
 # read/ is never listed: a drain with only archived files prints INBOX n=0.
 dout="$(bash "$DRAIN" "$LBOX")"; rc=$?
 [ "$rc" = "0" ] || fail "drain after all moved exits 0 (got $rc)"

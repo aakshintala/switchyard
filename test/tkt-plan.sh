@@ -1362,11 +1362,11 @@ jobs_before="$(grep -c '^job|' "$T/stub.log")"
 run_plan verify
 [ "$RC" -eq 1 ] || fail "grant-extra verify before grant exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "verify before grant"
-grep -Fq "if another fully specified confirm is authorized, run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits <file>; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, run tkt-plan $S rule-ok --by <flywheel|surveyor> --ruling <RULING-id> --comment <id>; after triage answers every open line, run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "verify ROUND-LIMIT names the grant, steward ruling and triaged paths"
+grep -Fq "if another fully specified confirm is authorized, run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits <file>; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, run tkt-plan $S rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]; after triage answers every open line, run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "verify ROUND-LIMIT names the grant, steward ruling and triaged paths"
 run_plan confirm --edits "$CDIR/edits.md"
 [ "$RC" -eq 1 ] || fail "grant-extra confirm before grant exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT confirm=done log=*" "confirm before grant"
-grep -Fq "if another fully specified confirm is authorized, run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits <file>; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, run tkt-plan $S rule-ok --by <flywheel|surveyor> --ruling <RULING-id> --comment <id>; after triage answers every open line, run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "confirm ROUND-LIMIT names the grant, steward ruling and triaged paths"
+grep -Fq "if another fully specified confirm is authorized, run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits <file>; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, run tkt-plan $S rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]; after triage answers every open line, run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "confirm ROUND-LIMIT names the grant, steward ruling and triaged paths"
 [ "$(grep -c '^job|' "$T/stub.log")" = "$jobs_before" ] || fail "limits before grant start no job"
 run_plan grant-round --by switchyard --comment 1234
 [ "$RC" -eq 0 ] || fail "grant-extra grant exits 0"
@@ -1801,6 +1801,7 @@ run_plan set
 OUT="$(bash "$TKT" 2>"$T/err-u.txt")"; [ "$?" = "2" ] || fail "no args exits 2"
 grep -q "usage" "$T/err-u.txt" || fail "no args prints usage"
 grep -q 'tkt-plan <state> grant-round --by <who> --comment <id> \[--ruling <ruling comment id>\]' "$T/err-u.txt" || fail "usage names grant-round and --ruling"
+grep -q 'tkt-plan <state> rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> \[--comment <id>\]' "$T/err-u.txt" || fail "usage names rule-ok's comment reference forms"
 
 # --- a held lock exits 2 naming the pid, and runs nothing ---
 setup_case locked
@@ -2642,7 +2643,7 @@ run_plan verify
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "order confirmed"
 grep -q "grant-round --by <who> --comment <id>" <<<"$OUT" || fail "confirm=done names the grant command"
 grep -q "confirm --edits <file>" <<<"$OUT" || fail "confirm=done names the confirm command"
-grep -q "rule-ok --by <flywheel|surveyor> --ruling <RULING-id> --comment <id>" <<<"$OUT" || fail "confirm=done names the steward ruling path"
+grep -q "rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> \[--comment <id>\]" <<<"$OUT" || fail "confirm=done names the steward ruling path"
 grep -q "triaged --comment <id>" <<<"$OUT" || fail "confirm=done names the triage escape"
 [ "$(gh_count)" = "$gh_before" ] || fail "confirm=done reads no ticket"
 
@@ -3778,6 +3779,72 @@ if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = rule-ok ]; then
   run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654009
   [ "$RC" -eq 1 ] || fail "rule-ok-already-ok refuses an existing PLAN-OK"
   expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=already-ok log=*" "rule-ok-already-ok"
+
+  setup_case rule-ok-bare-comment-id
+  rebase_plan
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed bare-comment-id verdict time"
+  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed bare-comment-id stop time"
+  set_ruling_comment 'The steward approves this plan without a numbered ruling id.'
+  run_plan rule-ok --by surveyor --ruling 654012
+  [ "$RC" -eq 0 ] || fail "rule-ok-bare-comment-id accepts a bare comment id (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=654012 comment=654012 log=*" "rule-ok-bare-comment-id"
+  [ "$(state_get plan_verdict_comment)" = 654012 ] || fail "bare-comment-id records its comment id"
+
+  setup_case rule-ok-grants-comment
+  rebase_plan
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed grants-comment verdict time"
+  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed grants-comment stop time"
+  set_ruling_comment $'grants: round 2\nThe steward approves this plan.'
+  sed -i.bak 's/^repo=switchyard$/repo=example\/switchyard/' "$S"
+  jq '.issue_url = "https://api.github.com/repos/example/switchyard/issues/518"' "$T/comment.json" >"$T/comment.tmp" && mv "$T/comment.tmp" "$T/comment.json"
+  run_plan rule-ok --by surveyor --ruling https://github.com/example/switchyard/issues/518#issuecomment-654013
+  [ "$RC" -eq 0 ] || fail "rule-ok-grants-comment accepts a grants comment URL (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=654013 comment=654013 log=*" "rule-ok-grants-comment"
+
+  setup_case rule-ok-author-none-direct
+  rebase_plan
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed direct author verdict time"
+  set_ruling_comment 'The steward approves this plan.' 2099-01-01T00:00:00Z 518 NONE
+  run_plan rule-ok --by surveyor --ruling 654016
+  [ "$RC" -eq 1 ] || fail "rule-ok-author-none-direct refuses an untrusted author"
+  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=ruling-author log=*" "rule-ok-author-none-direct"
+
+  setup_case rule-ok-comment-issue-direct
+  rebase_plan
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed direct issue verdict time"
+  set_ruling_comment 'The steward approves this plan.' 2099-01-01T00:00:00Z 519
+  run_plan rule-ok --by surveyor --ruling 654017
+  [ "$RC" -eq 1 ] || fail "rule-ok-comment-issue-direct refuses another ticket's comment"
+  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-issue-direct"
+
+  setup_case rule-ok-comment-url-other-ticket
+  rebase_plan
+  sed -i.bak 's/^repo=switchyard$/repo=example\/switchyard/' "$S"
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed other-ticket URL verdict time"
+  run_plan rule-ok --by surveyor --ruling https://github.com/other/switchyard/issues/518#issuecomment-654014
+  [ "$RC" -eq 1 ] || fail "rule-ok refuses a URL for another repo"
+  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-url-other-ticket"
+
+  setup_case rule-ok-comment-url-other-issue
+  rebase_plan
+  sed -i.bak 's/^repo=switchyard$/repo=example\/switchyard/' "$S"
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed other-issue URL verdict time"
+  run_plan rule-ok --by surveyor --ruling https://github.com/example/switchyard/issues/519#issuecomment-654018
+  [ "$RC" -eq 1 ] || fail "rule-ok refuses a URL for another issue"
+  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-url-other-issue"
+
+  setup_case rule-ok-comment-reused
+  rebase_plan
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed comment-reused verdict time"
+  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed comment-reused stop time"
+  set_ruling_comment 'The steward approves this plan.'
+  run_plan rule-ok --by surveyor --ruling 654015
+  [ "$RC" -eq 0 ] || fail "rule-ok-comment-reused first use succeeds"
+  bash "$TKT_STATE" "$S" set plan_verdict lines || fail "seed comment-reused second plan verdict"
+  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed comment-reused second verdict time"
+  run_plan rule-ok --by surveyor --ruling 654015
+  [ "$RC" -eq 1 ] || fail "rule-ok-comment-reused refuses reuse"
+  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-reused log=*" "rule-ok-comment-reused"
 
   setup_case rule-ok-success
   rebase_plan
