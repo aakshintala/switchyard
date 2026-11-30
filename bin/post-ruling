@@ -5,8 +5,8 @@
 # Usage: post-ruling <issue> <file> --repo OWNER/NAME --run <dir>
 #        [--remove-label <label>] [--inbox <dir> --sender <name>]
 #        The caller never picks the number. A file whose first non-blank
-#        line starts with `RULING-<issue>-` exits 2 before any gh call;
-#        references to other rulings later in the body are fine.
+#        line holds a `RULING-<issue>-<n>` token, in any markup, exits 2
+#        before any gh call; references later in the body are fine.
 #        1. Allocate: read every comment (gh api --paginate
 #        repos/R/issues/<issue>/comments) and take the highest n over
 #        every word-bounded `RULING-<issue>-<n>` token; the new id is
@@ -81,14 +81,14 @@ fi
   || { echo "post-ruling: cannot read file $file" >&2; exit 2; }
 
 # Allocation is the only source of the number: a file that names its own
-# ruling id in its first non-blank line is refused before any gh call.
-first_token="$(awk 'NF { print $1; exit }' "$file")"
-case "$first_token" in
-  "RULING-$issue-"*)
-    echo "post-ruling: the file names its own ruling number ($first_token); post-ruling allocates it, drop that line" >&2
-    exit 2
-    ;;
-esac
+# ruling id anywhere in its first non-blank line, markup and all (`# RULING-
+# <issue>-5`, `**RULING-<issue>-5**`), is refused before any gh call.
+first_token="$(awk 'NF { print; exit }' "$file" \
+  | { grep -oE "RULING-$issue-[0-9]+" || true; } | head -n 1)"
+if [ -n "$first_token" ]; then
+  echo "post-ruling: the file names its own ruling number ($first_token); post-ruling allocates it: drop the $first_token id from the first line and keep the rest" >&2
+  exit 2
+fi
 
 # Preconditions before step 1: a missing dir or a bad repo exits 1 with
 # nothing posted.

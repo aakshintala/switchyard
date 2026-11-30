@@ -386,6 +386,19 @@ run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
 [ ! -e "$T/gh.log" ] || fail "own number makes no gh call"
 grep -Fq "names its own ruling number (RULING-504-5)" "$T/stderr.txt" || fail "own number names the token (got: $(cat "$T/stderr.txt"))"
 [ -z "$(ls "$RUN")" ] || fail "own number writes no copy"
+grep -Fq "drop the RULING-504-5 id from the first line and keep the rest" "$T/stderr.txt" \
+  || fail "own number says to keep the rest of the line (got: $(cat "$T/stderr.txt"))"
+for first in '# RULING-504-5 (surveyor): summary' '**RULING-504-5**' '> `RULING-504-5`'; do
+  printf '%s\n\nruling\n' "$first" >"$T/ruling-own.md"
+  run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
+  [ "$rc" = "2" ] || fail "own number wrapped in markup exits 2 ($first, got $rc)"
+  [ ! -e "$T/gh.log" ] || fail "own number wrapped in markup makes no gh call ($first)"
+done
+printf 'RULING-5040-9 summary\n\nruling\n' >"$T/ruling-own.md"
+stage
+run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "another issue's id on the first line is allowed (got $rc: $(cat "$T/stderr.txt"))"
+rm -f "$RUN"/*
 printf 'ruling text\nsupersedes RULING-504-3\n' >"$T/ruling-ref.md"
 run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN" --number 7
 [ "$rc" = "2" ] || fail "--number is a usage error (got $rc)"
