@@ -1,4 +1,4 @@
-Orchestrate issue #__N__ in aakshintala/fiber (spec #1) from start to merge. Follow `__HOME__/.agents/skills/implement/SKILL.md` for this one ticket (every skill is `__HOME__/.agents/skills/<name>/SKILL.md`; none live under `~/.fiber`). You run as a pi session. Start jobs with `delegate` (the tkt-* commands, review-pr and ship-pr do) or pi subagents (`subagent_spawn`); your jobs must not start jobs of their own.
+Orchestrate issue #__N__ in aakshintala/fiber (spec #1) from start to merge. Follow `__HOME__/.agents/skills/implement/SKILL.md` for this one ticket (read every skill from `__HOME__/.agents/skills/<name>/SKILL.md`, never from `~/.fiber`). You run as a pi session. Start jobs with `delegate` (the tkt-* commands, review-pr and ship-pr do) or pi subagents (`subagent_spawn`); your jobs must not start jobs of their own.
 
 Settings:
 - Worktree `__HOME__/work/fiber-worktrees/__BR__` on branch `__BR__`, cut from origin/main.
