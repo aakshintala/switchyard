@@ -119,6 +119,14 @@ def csv_labels(values):
     return labels
 
 
+def mutants_label_values(value):
+    # A malformed value yields no labels, so it is refused too.
+    labels = csv_labels([value])
+    if not labels or any(label != "mutants" for label in labels):
+        return None
+    return labels
+
+
 def option_values(args, value_flags, short_values, targets):
     """Return positional args, selected option values and a malformed bit."""
     positionals = []
@@ -179,10 +187,14 @@ def has_repo_override(args):
 
 def create_pr_allowed(args, branch):
     _, found, malformed = option_values(
-        args, GH_VALUE_FLAGS, {"H": "head", "R": "repo"}, {"head", "repo"})
+        args, GH_VALUE_FLAGS, {"H": "head", "R": "repo", "l": "label"},
+        {"head", "repo", "label"})
     if malformed or any(name == "repo" for name, _ in found):
         return False
     heads = [value for name, value in found if name == "head"]
+    label_values = [value for name, value in found if name == "label"]
+    if any(mutants_label_values(value) is None for value in label_values):
+        return False
     return all(value == branch or value.endswith(":" + branch)
                for value in heads)
 
@@ -252,7 +264,7 @@ def closing_issue_numbers(pr):
 
 
 def parse_pr_edit(args):
-    allowed_long = {"title", "body", "body-file"}
+    allowed_long = {"title", "body", "body-file", "add-label"}
     short = {"t": "title", "b": "body", "F": "body-file"}
     positionals = []
     fields = 0
@@ -262,7 +274,7 @@ def parse_pr_edit(args):
         if token == "--":
             return False, None
         if token.startswith("--"):
-            name, separator, _ = token[2:].partition("=")
+            name, separator, value = token[2:].partition("=")
             if name not in allowed_long:
                 return False, None
             fields += 1
@@ -270,6 +282,9 @@ def parse_pr_edit(args):
                 if i + 1 >= len(args):
                     return False, None
                 i += 1
+                value = args[i]
+            if name == "add-label" and mutants_label_values(value) != ["mutants"]:
+                return False, None
         elif token.startswith("-") and len(token) > 1:
             j = 1
             while j < len(token):
