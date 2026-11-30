@@ -169,6 +169,35 @@ if [ "$nkeys" -gt 0 ]; then
   done
 fi
 
+# A findings value is verbatim review material. Surround only the value the
+# template names with a per-fill nonce so brief-lint can exempt that exact
+# inserted region without trusting markers from the template or other values.
+findings_nonce=""
+have_findings_value=0
+if [[ "$orig" == *"__FINDINGS__"* ]]; then
+  for k in "${keys[@]}"; do
+    [ "$k" = FINDINGS ] && { have_findings_value=1; break; }
+  done
+fi
+if [ "$have_findings_value" -eq 1 ]; then
+  while :; do
+    findings_nonce="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    collision=0
+    [[ "$orig" == *"$findings_nonce"* ]] && collision=1
+    for v in "${vals[@]}"; do
+      [[ "$v" == *"$findings_nonce"* ]] && collision=1
+    done
+    [ "$collision" -eq 0 ] && break
+  done
+  findings_start="<!-- brief-lint: findings:start:$findings_nonce -->"
+  findings_end="<!-- brief-lint: findings:end:$findings_nonce -->"
+  for i in "${!keys[@]}"; do
+    if [ "${keys[$i]}" = FINDINGS ]; then
+      vals[$i]=$'\n'"$findings_start"$'\n'"${vals[$i]}"$'\n'"$findings_end"$'\n'
+    fi
+  done
+fi
+
 # One pass over the template: take the earliest placeholder left, copy the text
 # before it, then its value. Substituted text is never scanned again.
 out=""
@@ -229,8 +258,15 @@ if [ -n "$out_path" ]; then
     echo "fill-brief: output file does not match filled text: $out_path" >&2
     exit 1
   fi
-  if ! "$script_dir/brief-lint" "$out_path" >&2; then
-    exit 1
+  if [ -n "$findings_nonce" ]; then
+    if ! BRIEF_LINT_FINDINGS_NONCE="$findings_nonce" "$script_dir/brief-lint" "$out_path" >&2; then
+      exit 1
+    fi
+  else
+    unset BRIEF_LINT_FINDINGS_NONCE
+    if ! "$script_dir/brief-lint" "$out_path" >&2; then
+      exit 1
+    fi
   fi
   printf 'Read %s and follow it.\n' "$out_path"
   exit 0
