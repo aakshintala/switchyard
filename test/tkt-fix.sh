@@ -76,9 +76,9 @@ export FW_NO_FENCE="test/tkt-fix.sh exercises the fix flow, not the fence"
 # Stub tkt-job: $T/jobmode holds done (commit fix.txt with "fixed-<n>", a
 # per-call counter, exit 0), pushed (exit 0, no commit: the job pushed
 # itself), no-commits (exit 1), evil (commit evil.txt, exit 0), ask (exit 1),
-# partial (commit fix.txt with "partial", exit 1) or unknown (exit 3).
-# Records job.<slot>=j1 in state at dispatch, like the real tkt-job. Logs its
-# full argument list for slot assertions.
+# partial (commit fix.txt with "partial", exit 1), brief-lint (named refusal),
+# or unknown (exit 3). Records job.<slot>=j1 in state at dispatch, like the real tkt-job.
+# Logs its full argument list for slot assertions.
 printf 'done' >"$T/jobmode"
 printf '0' >"$T/jobcount"
 cat >"$T/bin/tkt-job" <<EOF
@@ -185,6 +185,10 @@ if [ "\$(cat "$T/jobmode")" = wrapper-death ]; then
   exit 0
 fi
 case "\$(cat "$T/jobmode")" in
+  brief-lint)
+    echo "TKT tkt-job BRIEF-LINT brief-lint: $T/fix-brief.md:4: refused token --no-verify: quoted finding --no-verify"
+    echo "brief-lint: $T/fix-brief.md:4: refused token --no-verify: quoted finding --no-verify" >&2
+    exit 1;;
   handoff|body-write-fail)
     commit_as_job fix.txt "fix committed without pushing"
     echo "TKT tkt-job DONE id=j1 head=h commits=1 gate=PASS log=x";;
@@ -3264,6 +3268,14 @@ fi
 # UNKNOWN verdicts preserve stderr from a sub-tool that writes no TKT line;
 # completely silent tools get an explicit detail instead of blank lines.
 if want STDERR; then
+setup_case brief-lint-status
+printf 'brief-lint' >"$T/jobmode"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "brief-lint refusal exited 0"
+rc=$?; [ "$rc" = "1" ] || fail "brief-lint refusal exited $rc, want 1"
+head -n 1 <<<"$out" | grep -Fq "TKT tkt-fix BRIEF-LINT brief-lint: $T/fix-brief.md:4: refused token --no-verify" || fail "tkt-fix names brief-lint path, line and token: $(head -n 1 <<<"$out")"
+grep -Fq "brief-lint: $T/fix-brief.md:4: refused token --no-verify" "$T/stderr" || fail "tkt-fix leaves the brief-lint diagnostic on stderr"
+[ "$(bash "$TKT_STATE" "$S" get round)" = "0" ] || fail "brief-lint refusal consumes no fix round"
+
 setup_case stderr-only
 printf 'stderr-only' >"$T/jobmode"
 out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "stderr-only sub-tool exited 0"

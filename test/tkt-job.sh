@@ -1368,7 +1368,20 @@ run_job --slot lane --template "$T/tmpl-two-missing.md"
 grep -q "template needs BASE, PACK:" "$CDIR/stderr.txt" || fail "two missing keys names both keys: $(cat "$CDIR/stderr.txt")"
 grep -q "^run|" "$T/stub.log" && fail "two missing keys dispatch nothing"
 
-# --- flags fill first, and only keys the template has are passed ---
+# --- a brief-lint refusal is a named tkt-job verdict before dispatch --------
+setup_case brief-lint-refusal
+reset_stub
+printf 'outside keep-blocking case has no `--verify` beside `--no-verify`\n__FINDINGS__\n' >"$T/tmpl-brief-lint.md"
+printf 'quoted finding has --no-verify\n' >"$CDIR/findings.md"
+run_job --slot planner --model test-model --template "$T/tmpl-brief-lint.md" "FINDINGS=@$CDIR/findings.md"
+[ "$RC" -eq 1 ] || fail "brief-lint refusal exits 1 (rc=$RC)"
+first_line | grep -Fq 'TKT tkt-job BRIEF-LINT brief-lint: ' || fail "brief-lint refusal is a named tkt-job verdict: $(first_line)"
+grep -Fq 'refused token --no-verify' <<<"$OUT" || fail "brief-lint verdict identifies the matched token: $OUT"
+grep -Fq "$CDIR/run/" <<<"$OUT" || fail "brief-lint verdict identifies the filled brief path: $OUT"
+grep -Fq 'brief-lint: ' "$CDIR/stderr.txt" || fail "brief-lint refusal remains visible on stderr"
+[ ! -s "$T/stub.log" ] || fail "brief-lint refusal dispatches no delegate job"
+
+# --- flags fill first, and only keys the template has are passed ------------
 setup_case flag-wins
 reset_stub
 make_record stub-1 DONE none 0 1 0

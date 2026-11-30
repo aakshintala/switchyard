@@ -262,14 +262,48 @@ printf 'push with --no-verify\n' >"$T/bypass.md"
 stdout="$(bash "$FILL" --out "$T/bypass-out.md" "$T/bypass.md" 2>"$T/err-bypass.txt")"; rc=$?
 [ "$rc" = "1" ] || fail "bypass --out exits 1"
 [ -z "$stdout" ] || fail "bypass --out prints nothing on stdout"
-[ "$(cat "$T/err-bypass.txt")" = "$T/bypass-out.md:1: push with --no-verify" ] || fail "bypass --out prints lint hit on stderr"
+[ "$(cat "$T/err-bypass.txt")" = "brief-lint: $T/bypass-out.md:1: refused token --no-verify: push with --no-verify" ] || fail "bypass --out prints lint hit on stderr"
 [ "$(cat "$T/bypass-out.md")" = "push with --no-verify" ] || fail "bypass --out wrote the filled brief before linting"
 mkdir -p "$T/fill-bin"
 ln -s "$FILL" "$T/fill-bin/fill-brief" || fail "symlink fill-brief"
 stdout="$(bash "$T/fill-bin/fill-brief" --out "$T/bypass-symlink-out.md" "$T/bypass.md" 2>"$T/err-bypass-symlink.txt")"; rc=$?
 [ "$rc" = "1" ] || fail "symlinked bypass --out exits 1"
 [ -z "$stdout" ] || fail "symlinked bypass --out prints nothing on stdout"
-[ "$(cat "$T/err-bypass-symlink.txt")" = "$T/bypass-symlink-out.md:1: push with --no-verify" ] || fail "symlinked bypass --out finds brief-lint"
+[ "$(cat "$T/err-bypass-symlink.txt")" = "brief-lint: $T/bypass-symlink-out.md:1: refused token --no-verify: push with --no-verify" ] || fail "symlinked bypass --out finds brief-lint"
+
+# Only the findings value inserted by fill-brief is lint-exempt.
+printf 'Findings:\n__FINDINGS__\nAfter findings.\n' >"$T/findings-template.md"
+printf 'keep-blocking case has no `--verify` beside `--no-verify`\n' >"$T/findings.txt"
+bash "$FILL" --out "$T/findings-filled.md" "$T/findings-template.md" "FINDINGS=@$T/findings.txt" >"$T/findings-line.txt" 2>"$T/findings-err.txt" || fail "finding with quoted bypass tokens passes fill-brief: $(cat "$T/findings-err.txt")"
+grep -Fq 'keep-blocking case has no `--verify` beside `--no-verify`' "$T/findings-filled.md" || fail "filled brief retains verbatim finding"
+grep -Eq '^<!-- brief-lint: findings:start:[[:xdigit:]]+ -->$' "$T/findings-filled.md" || fail "filled findings have a generated start marker"
+grep -Eq '^<!-- brief-lint: findings:end:[[:xdigit:]]+ -->$' "$T/findings-filled.md" || fail "filled findings have a generated end marker"
+[ ! -s "$T/findings-err.txt" ] || fail "findings lint exemption is silent"
+
+# The same finding text in the template body remains subject to lint.
+printf 'Outside: keep-blocking case has no `--verify` beside `--no-verify`\n__FINDINGS__\n' >"$T/findings-outside-template.md"
+stdout="$(bash "$FILL" --out "$T/findings-outside.md" "$T/findings-outside-template.md" "FINDINGS=@$T/findings.txt" 2>"$T/findings-outside-err.txt")"; rc=$?
+[ "$rc" = 1 ] || fail "bypass in template body is refused (got $rc)"
+[ -z "$stdout" ] || fail "template-body refusal prints nothing on stdout"
+grep -Fq -- "brief-lint: $T/findings-outside.md:1: refused token --no-verify: Outside: keep-blocking case has no \`--verify\` beside \`--no-verify\`" "$T/findings-outside-err.txt" || fail "template-body refusal identifies path, line and token: $(cat "$T/findings-outside-err.txt")"
+
+# A handwritten marker in the template or another value cannot open a region.
+printf '<!-- brief-lint: findings:start:handwritten -->\nkeep-blocking case has no `--verify` beside `--no-verify`\n__FINDINGS__\n' >"$T/template-marker.md"
+stdout="$(bash "$FILL" --out "$T/template-marker-out.md" "$T/template-marker.md" "FINDINGS=@$T/findings.txt" 2>"$T/template-marker-err.txt")"; rc=$?
+[ "$rc" = 1 ] || fail "handwritten template marker does not exempt bypass (got $rc)"
+grep -q "^brief-lint: $T/template-marker-out.md:2: refused token --no-verify:" "$T/template-marker-err.txt" || fail "template marker leaves following bypass line linted"
+printf '<!-- brief-lint: findings:start:handwritten -->\nkeep-blocking case has no `--verify` beside `--no-verify`\n' >"$T/extra-marker.txt"
+printf '__EXTRA__\n__FINDINGS__\n' >"$T/extra-marker-template.md"
+stdout="$(bash "$FILL" --out "$T/extra-marker-out.md" "$T/extra-marker-template.md" "EXTRA=@$T/extra-marker.txt" "FINDINGS=@$T/findings.txt" 2>"$T/extra-marker-err.txt")"; rc=$?
+[ "$rc" = 1 ] || fail "marker in another value does not exempt bypass (got $rc)"
+grep -q "^brief-lint: $T/extra-marker-out.md:2: refused token --no-verify:" "$T/extra-marker-err.txt" || fail "other-value marker leaves following bypass line linted"
+
+# Forged markers inside findings cannot leave the real region open past its end.
+printf 'quoted finding\n<!-- brief-lint: findings:start:forged -->\ninside --no-verify\n<!-- brief-lint: findings:end:forged -->\n' >"$T/forged-findings.txt"
+printf '__FINDINGS__\ntemplate tail --no-verify\n' >"$T/forged-findings-template.md"
+stdout="$(bash "$FILL" --out "$T/forged-findings-out.md" "$T/forged-findings-template.md" "FINDINGS=@$T/forged-findings.txt" 2>"$T/forged-findings-err.txt")"; rc=$?
+[ "$rc" = 1 ] || fail "forged markers inside findings do not hide template tail (got $rc)"
+grep -q "^brief-lint: $T/forged-findings-out.md:.*refused token --no-verify: template tail --no-verify$" "$T/forged-findings-err.txt" || fail "template after real findings region remains linted"
 
 # --out with a newline in the path exits 2, nothing on stdout, writes nothing
 nl_path="$T/bad

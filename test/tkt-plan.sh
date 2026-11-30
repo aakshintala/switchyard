@@ -109,6 +109,11 @@ if [ "\$slot" = confirm ]; then
   fi
 fi
 case "\$(cat "$T/mode")" in
+  brief-lint)
+    echo "TKT tkt-job BRIEF-LINT brief-lint: $T/brief.md:4: refused token --no-verify: quoted finding --no-verify"
+    echo "brief-lint: $T/brief.md:4: refused token --no-verify: quoted finding --no-verify" >&2
+    exit 1
+    ;;
   ok)
     printf 'PLAN OK\nheld: every invariant survived its breaking input\n' >"\$out"
     echo "TKT tkt-job DONE id=j1 head=h commits=0 gate=none report=PLAN OK log=x"
@@ -745,6 +750,16 @@ expect_current_plan_verdict_hash "post-after-granted-confirm ROUND-LIMIT keeps t
 run_plan post
 [ "$RC" -eq 0 ] || fail "post-after-granted-confirm post exits 0 (rc=$RC): $(first_line)"
 expect_verdict "TKT tkt-plan POSTED urls=* log=*" "post-after-granted-confirm post"
+: >"$T/stub.log"
+
+# --- tkt-job brief-lint refusals keep their status through tkt-plan verify ---
+setup_case brief-lint
+rebase_plan
+printf 'brief-lint' >"$T/mode"
+run_plan verify
+[ "$RC" -eq 1 ] || fail "brief-lint refusal exits 1 (rc=$RC)"
+head -n 1 <<<"$OUT" | grep -Fq "TKT tkt-plan BRIEF-LINT brief-lint: $T/brief.md:4: refused token --no-verify" || fail "tkt-plan names brief-lint path, line and token: $(head -n 1 <<<"$OUT")"
+grep -Fq "brief-lint: $T/brief.md:4: refused token --no-verify" <<<"$OUT" || fail "tkt-plan includes brief-lint details"
 : >"$T/stub.log"
 
 # --- LINES, then PLAN-OK, then the round limit ---
