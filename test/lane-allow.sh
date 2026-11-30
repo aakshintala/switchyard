@@ -181,13 +181,15 @@ allow "~/.agents/bin/tkt-ship $SHIP_STATE"
 PATH="$HOME/.agents/bin:$PATH" allow "tkt-ship $SHIP_STATE"
 
 # inbox-send is limited to the flywheel inbox itself or a role inbox below its
-# inbox root; stdin may come from one trailing file redirect.
+# inbox root. lane-allow never sees a stdin redirect: lane-do gets argv after
+# the shell consumed it, and the hook's raw string with one gets no opinion.
 mkdir -p "$HOME/.cache/agents/inbox/box-role"
 printf 'report body\n' >"$T/report.md"
 allow 'inbox-send ~/flywheel-inbox box-2137'
 allow "$HOME/.agents/bin/inbox-send $HOME/flywheel-inbox box-2137"
 allow "inbox-send $HOME/.cache/agents/inbox/box-role box-2137"
-allow "inbox-send ~/flywheel-inbox box-2137 < $T/report.md"
+no_opinion "inbox-send ~/flywheel-inbox box-2137 < $T/report.md"
+no_opinion 'inbox-send ~/flywheel-inbox box-1 < /etc/passwd'
 
 # Pushes outside the exact allow-list have no opinion.
 no_opinion 'git push origin main'

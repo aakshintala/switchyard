@@ -25,30 +25,13 @@ REPO_NAMES = {"aakshintala/fiber", "aakshintala/switchyard"}
 
 def parse_command(command):
     # Refuse shell syntax before shlex: the caller asks us about one command,
-    # never about a pipeline, list, substitution, redirection or subshell. The
-    # one exception is inbox-send's trailing stdin file redirect; the shell
-    # removes it before lane-do validates the command's argv.
-    if any(char in command for char in "\n\r;|&`()>"):
+    # never about a pipeline, list, substitution, redirection or subshell.
+    if any(char in command for char in "\n\r;|&`()<>"):
         return None
-    if "<" in command:
-        if command.count("<") != 1:
-            return None
-        match = re.search(r"\s<\s+(.+?)\s*$", command)
-        if match is None:
-            return None
-        try:
-            args = shlex.split(command[:match.start()])
-            target = shlex.split(match.group(1))
-        except (ValueError, TypeError):
-            return None
-        if (len(target) != 1 or not args or
-                os.path.basename(args[0]) != "inbox-send"):
-            return None
-    else:
-        try:
-            args = shlex.split(command, posix=True)
-        except (ValueError, TypeError):
-            return None
+    try:
+        args = shlex.split(command, posix=True)
+    except (ValueError, TypeError):
+        return None
     if not args or ASSIGNMENT.match(args[0]):
         return None
     return args
