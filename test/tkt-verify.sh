@@ -879,6 +879,10 @@ set_state findings_history "$history_file"
 run_verify_rulings 925
 [ "$RC" = 2 ] || fail "ruling-refutes-history-only exited $RC, want 2: $OUT"
 assert_first_verdict 'RULING-REFUSED reason=no-match comment=925' 'ruling-refutes-history-only'
+grep -Fxq "tkt-verify: searched: current findings only (head $HEAD is not the reviewed head $OLD)" "$T/stderr" \
+  || fail "ruling-refutes-history-only did not name its searched sources: $(cat "$T/stderr")"
+grep -Fxq 'tkt-verify: open candidate [findings file]: P1 src/main.sh:1 — initial finding' "$T/stderr" \
+  || fail "ruling-refutes-history-only did not print its candidate row: $(cat "$T/stderr")"
 assert_no_review 'ruling-refutes-history-only'
 assert_no_slot 'ruling-refutes-history-only'
 ! grep -q '^refuted:' "$F" || fail "ruling-refutes-history-only modified the caller's findings file"
