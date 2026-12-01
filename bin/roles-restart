@@ -74,7 +74,7 @@ if [ -n "${ROLES_RESTART_AGENTS_JSON:-}" ]; then
     exit 1
   fi
 else
-  if agents_json="$(claude agents --json)"; then
+  if agents_json="$(claude agents --json </dev/null)"; then
     :
   else
     status=$?

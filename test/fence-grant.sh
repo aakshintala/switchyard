@@ -205,7 +205,10 @@ case "${2:-}" in
 esac
 [ "${SSH_FAIL:-0}" != 1 ] || { echo 'ssh stub failure' >&2; exit 255; }
 [ -z "${SSH_STDERR:-}" ] || printf '%s\n' "$SSH_STDERR" >&2
-if [ "${SSH_EXEC:-0}" = 1 ]; then
+if [ "${SSH_BLOCK_STDIN:-0}" = 1 ]; then
+  cat >/dev/null
+  printf '%s\n' "$BOX_PROBE_OUTPUT"
+elif [ "${SSH_EXEC:-0}" = 1 ]; then
   sh -c "$2" | python3 "$T/slow-box-reader.py"
 elif [ -n "${SSH_OUT:-}" ]; then printf '%s\n' "$SSH_OUT"; elif [[ "${2:-}" == *FWSEC=UPTIME* ]]; then
   printf '%s\n' '' 'FWSEC=UPTIME' '' 'FWSEC=AGENTS' '[]' '' 'FWSEC=DELEGATE' DELEGATEOK '' 'FWSEC=DSESS'
@@ -340,9 +343,9 @@ reset_case() {
   mkdir -p "$FW_RUN" "$T/blobs" "$T/pr" "$T/delegate-jobs" "$TMPDIR/delegate-jobs" "$FW_TREE_CACHE" "$FENCE_GRANT_CACHE_DIR"
   : >"$FW_RUN/roster"
   DSESS_JSON='{"ok":true,"sessions":[]}'
-  DSESS_RETRY_JSON='' DSESS_RETRY_FAIL=0 DSESS_FULL_FAIL=0 DSESS_NO_NEWLINE=0 SSH_EXEC=0 CLAUDE_NONBLOCKING=0
+  DSESS_RETRY_JSON='' DSESS_RETRY_FAIL=0 DSESS_FULL_FAIL=0 DSESS_NO_NEWLINE=0 SSH_BLOCK_STDIN=0 SSH_EXEC=0 CLAUDE_NONBLOCKING=0
   MAC_DSESS_JSON='{"ok":true,"sessions":[]}' MAC_DELEGATE_FAIL=0
-  export DSESS_JSON DSESS_RETRY_JSON DSESS_RETRY_FAIL DSESS_FULL_FAIL DSESS_NO_NEWLINE SSH_EXEC CLAUDE_NONBLOCKING MAC_DSESS_JSON MAC_DELEGATE_FAIL
+  export DSESS_JSON DSESS_RETRY_JSON DSESS_RETRY_FAIL DSESS_FULL_FAIL DSESS_NO_NEWLINE SSH_BLOCK_STDIN SSH_EXEC CLAUDE_NONBLOCKING MAC_DSESS_JSON MAC_DELEGATE_FAIL
   PATH=$ORIGINAL_PATH
   export PATH
   : >"$T/gh.log"
@@ -599,6 +602,42 @@ reset_case
   assert_line 'WOULD-GRANT docs/tui.md' 'absent box dry run predicts the path grant'
   assert_line WOULD-GRANT 'absent box dry run predicts GRANT'
   assert_no_grant 'absent box dry run writes no grant'
+) || exit 1
+
+# A box probe must not inherit an open caller stdin pipe.
+reset_case
+(
+  TEST_UNAME=Darwin
+  SSH_BLOCK_STDIN=1
+  export TEST_HOSTNAME TEST_UNAME SSH_BLOCK_STDIN
+  mkfifo "$T/open-stdin"
+  sleep 30 >"$T/open-stdin" &
+  stdin_writer_pid=$!
+  (
+    bash "$FG" 2037 --paths docs/tui.md --host mac --dry <"$T/open-stdin" >"$T/out" 2>"$T/err"
+    printf '%s\n' "$?" >"$T/probe.rc"
+  ) &
+  probe_pid=$!
+  for _ in {1..150}; do
+    [ ! -f "$T/probe.rc" ] || break
+    sleep 0.1
+  done
+  if [ ! -f "$T/probe.rc" ]; then
+    kill "$stdin_writer_pid" 2>/dev/null || true
+    wait "$stdin_writer_pid" 2>/dev/null || true
+    for _ in {1..20}; do
+      [ ! -f "$T/probe.rc" ] || break
+      sleep 0.1
+    done
+    kill "$probe_pid" 2>/dev/null || true
+    wait "$probe_pid" 2>/dev/null || true
+    fail 'box probe hangs while caller stdin stays open'
+  fi
+  kill "$stdin_writer_pid" 2>/dev/null || true
+  wait "$stdin_writer_pid" 2>/dev/null || true
+  wait "$probe_pid" || fail 'open-stdin box probe command failed'
+  [ "$(cat "$T/probe.rc")" = 0 ] || fail "open-stdin box probe exit $(cat "$T/probe.rc"): $(cat "$T/out") $(cat "$T/err")"
+  grep -qF 'WOULD-GRANT docs/tui.md' "$T/out" || fail 'open-stdin box probe completed without a grant result'
 ) || exit 1
 
 # --empty uses the same absent-ticket routing rule on both current hosts.
@@ -2968,6 +3007,7 @@ esac
 HOSTNAME_STUB
 cat >"$HOST_BIN/ssh" <<'HOST_SSH_STUB'
 #!/usr/bin/env bash
+[ "${1:-}" != -n ] || shift
 printf '%s\n' "$1" >>"$T/host-ssh.log"
 case "${2:-}" in
   *FWSEC=UPTIME*)

@@ -464,7 +464,7 @@ if [ "$copy_ok" = 1 ]; then
             # which also separates a case the Claude probe cannot see: `dead`
             # wants a relaunch, where `idle` wants a send.
             if [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
-                sess_status=$(fw_box_ssh -o BatchMode=yes "$host" "delegate session list --json" 2>/dev/null | python3 -I -c 'import json,sys
+                sess_status=$(fw_box_ssh -o BatchMode=yes "$host" "delegate session list --json" 2>/dev/null </dev/null | python3 -I -c 'import json,sys
 try:
     data = json.load(sys.stdin)
 except Exception:
@@ -485,7 +485,7 @@ for s in (data.get("sessions") or []) if isinstance(data, dict) else []:
                 fi
                 if sess_json=$(bash "$script_dir/claude-agents-timeout" \
                     "${FW_CLAUDE_AGENTS_TIMEOUT:-30}" "$claude_agents_ssh" \
-                    -o BatchMode=yes "$host" "claude agents --json" 2>/dev/null); then
+                    -o BatchMode=yes "$host" "claude agents --json" </dev/null 2>/dev/null); then
                     sess_status=$(printf '%s\n' "$sess_json" | python3 -I -c 'import json,sys
 try:
     data = json.load(sys.stdin)
