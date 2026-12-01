@@ -415,6 +415,7 @@ if [ "$ruling_closed_verify_head" -eq 1 ]; then
   history_file="$(history_path "$knum")"
   findings="$recorded_verify_output"
   write_findings_history unverified "" "" 0
+  t set unverified "$findings"
   t set reviewed "$head"
   t set head "$head"
   stamp_verdict_at t

@@ -958,7 +958,7 @@ grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomme
 grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-961 refutes P2 src/worker.sh:2' "${S%.state}.journal" || fail "archived ruling 961 was not journalled"
 grep -Fq "tkt-verify FIX-OK ruling-closed reviewed=$HEAD" "${S%.state}.journal" || fail "ruling-closed FIX-OK was not journalled"
 assert_no_review 'ruling-closed-recorded-verify'
-! grep -q '^unverified=' "$S" || fail "ruling-closed-recorded-verify set unverified state"
+[ "$(read_state unverified)" = "$F" ] || fail "ruling-closed-recorded-verify did not set unverified to the recorded verify output"
 
 # A fully closing but non-archived comment is refused with the posting route.
 setup_case ruling-closed-unarchived
