@@ -78,16 +78,6 @@ printf 'ok' >"$T/mode"
 cat >"$T/bin/tkt-job" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
-record_confirm_job() {
-  local id="\$1" status="\$2" worktree head
-  worktree="\$(bash "$REAL_BIN/tkt-state" "\$state" get worktree)"
-  head="\$(git -C "\$worktree" rev-parse HEAD)"
-  mkdir -p "\$TMPDIR/delegate-jobs"
-  jq -n --arg status "\$status" --arg head "\$head" \
-    '{status:\$status,startedAtMs:1700000000000,endedAtMs:1700000001000,result:{status:\$status,text:"recorded confirm",gateResult:null,changeSet:{headBefore:\$head,headAfter:\$head,newCommits:[],uncommittedFiles:[],filesChanged:[],diffstat:"",dirtyAfter:false},concerns:null},supervisorPid:1,caller:"test",callerPid:1,callerCommand:"test",callerCwd:"test",resume:{model:"test-model",backend:"test",cwd:"test",sessionId:null,gate:"",toolIdleMs:7200000,idleMs:null,wallMs:null,addDirs:[]}}' \\
-    >"\$TMPDIR/delegate-jobs/\$id.json"
-  bash "$REAL_BIN/tkt-state" "\$state" journal "tkt-job \$status id=\$id" || exit 2
-}
 state="\$1"
 slot=""; out=""; rest=""; resume=""; prompt=""; tmpl=""
 while [ \$# -gt 0 ]; do
@@ -116,8 +106,6 @@ if [ "\$slot" = confirm ]; then
   else
     printf 'confirm-dispatch\n' >>"$T/stub.log"
     bash "$REAL_BIN/tkt-state" "\$state" set job.confirm j1 || exit 2
-    confirm_job=j1
-    bash "$REAL_BIN/tkt-state" "\$state" journal 'tkt-job dispatch slot=confirm id=j1' || exit 2
   fi
 fi
 case "\$(cat "$T/mode")" in
@@ -182,13 +170,9 @@ case "\$(cat "$T/mode")" in
     ;;
   blocked)
     echo "TKT tkt-job BLOCKED id=j1 log=x"
-    [ "\$slot" != confirm ] || record_confirm_job "\$confirm_job" BLOCKED
     exit 1
     ;;
 esac
-if [ "\$slot" = confirm ] && [ "\$(cat "$T/mode")" != blocked ]; then
-  record_confirm_job "\$confirm_job" DONE
-fi
 EOF
 chmod +x "$T/bin/tkt-job"
 
@@ -1339,6 +1323,8 @@ run_plan confirm --edits "$CDIR/edits.md"
 grep -Fxq 'staleness-check: none (no confirm-edits file)' <<<"$OUT" || fail "confirm-blocked-rerun prints the staleness check on a job exit"
 [ "$(state_get job.confirm)" = "j1" ] || fail "confirm-blocked-rerun stores the blocked job"
 [ -z "$(state_get confirmed_for)" ] || fail "confirm-blocked-rerun leaves the round open"
+mkdir -p "$TMPDIR/delegate-jobs"
+printf '{"status":"BLOCKED"}\n' >"$TMPDIR/delegate-jobs/j1.json"
 printf 'ok' >"$T/mode"
 dispatches_before="$(grep -c '^confirm-dispatch$' "$T/stub.log" || true)"
 run_plan confirm --edits "$CDIR/edits.md"

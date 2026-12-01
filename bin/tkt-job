@@ -114,9 +114,6 @@ fi
 job_walk_lib="$script_dir/lib/job-walk.sh"
 if [ ! -r "$job_walk_lib" ]; then echo "tkt-job: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
 . "$job_walk_lib"
-job_slot_lib="$script_dir/lib/job-slot.sh"
-if [ ! -r "$job_slot_lib" ]; then echo "tkt-job: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
-. "$job_slot_lib"
 namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then
   echo "tkt-job: cannot read shared lib: $namebase_lib" >&2
@@ -533,14 +530,37 @@ if [ -n "$stored" ] && [ -z "$resume" ]; then
     brief_prepared=1
     prompt_hash="$(shasum -a 256 <"$brief" | awk '{print $1}')"
     if [ "$prompt_hash" != "$stored_prompt_hash" ]; then
-      if job_slot_clear_if_collected "$tkt_state" "$state" "$slot" "$stored" "$worktree" tkt-job \
-        "tkt-job slot $slot replaced job=$stored prompt=$stored_prompt_hash: finished job, prompt changed"; then
-        stored=""
-        stored_prompt_hash=""
+      stored_record="$(rec_of "$stored")"
+      newest_record=""
+      chain_broken=0
+      if [ -n "$stored_record" ] && [ -r "$stored_record" ]; then
+        replaced_chain="$(job_walk_superseded "$stored")" || chain_broken=1
+        if [ "$chain_broken" -eq 0 ]; then
+          while IFS=$'\t' read -r chain_id chain_record; do
+            [ -n "$chain_id" ] || continue
+            newest_record="$chain_record"
+          done <<<"$replaced_chain"
+        fi
       else
-        echo "ERROR slot $slot holds running job $stored with a different prompt: let it finish or run \`delegate cancel $stored\`, then rerun; only a finished, collected job with no unpushed commits is replaced automatically" >&2
-        exit 2
+        chain_broken=1
       fi
+      changed_status=""
+      if [ "$chain_broken" -eq 0 ] && [ -n "$newest_record" ] && [ -r "$newest_record" ]; then
+        changed_status="$(jq -er 'if type == "object" then .status | select(type == "string") else empty end' "$newest_record" 2>/dev/null || true)"
+      fi
+      case "$changed_status" in
+        DONE|DONE_WITH_CONCERNS|BLOCKED|NEEDS_CONTEXT|ERROR|STALLED|CANCELLED)
+          tkt journal "tkt-job slot $slot replaced job=$stored prompt=$stored_prompt_hash: finished job, prompt changed"
+          tkt set "job.$slot" ""
+          tkt set "job.$slot.prompt" ""
+          stored=""
+          stored_prompt_hash=""
+          ;;
+        *)
+          echo "ERROR slot $slot holds running job $stored with a different prompt: let it finish or run \`delegate cancel $stored\`, then rerun; a finished job is replaced automatically" >&2
+          exit 2
+          ;;
+      esac
     fi
   fi
 fi
@@ -894,26 +914,17 @@ $digest" ;;
           hint_base=""
         fi
         push_only=0
-        pr_head="$(tkt get head 2>/dev/null || true)"
-        head_on_pr=0
-        if [ -n "${head_after:-}" ] && [ -n "$pr_head" ] \
-          && git -C "$worktree" merge-base --is-ancestor "$head_after" "$pr_head" 2>/dev/null; then
-          head_on_pr=1
-        fi
         case "$verdict" in
           "NO-COMMITS "*" gate=PASS"*) [ "$slot" = lane ] && push_only=1 ;;
         esac
-        if [ "$head_on_pr" -eq 0 ]; then
-          case "$slot" in
-            fix[1-9]*)
-              digest="hint: this job has finished with commits not on the PR head; keep job.$slot so tkt-fix can recover its chain. Recover with: tkt-fix $state --verify.
-$digest" ;;
-            *)
-              digest="hint: this job's head is not on the PR head; do not clear job.$slot. Keep the slot for recovery.
-$digest" ;;
-          esac
-        elif [ "$push_only" -eq 1 ] && plan_has_commits_beyond_base "$worktree" "${hint_base:-}"; then
+        pr_head="$(tkt get head 2>/dev/null || true)"
+        if [ "$push_only" -eq 1 ] && plan_has_commits_beyond_base "$worktree" "${hint_base:-}"; then
           digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve; resume the push step with: tkt-job $state --slot $slot --resume $jobid --prompt <file> --gate-from-plan ($(plan_push_only_hint)); journal the reason and continue.
+$digest"
+        elif [[ "$slot" == fix[1-9]* ]] && [ -n "${head_after:-}" ] \
+          && ! git -C "$worktree" merge-base --is-ancestor "$head_after" "$pr_head" 2>/dev/null; then
+          # #2190: tkt-fix's chain_owned walk needs this slot to recover the unpushed commits.
+          digest="hint: this job has finished with commits not on the PR head; keep job.$slot. Recover them with: tkt-fix $state --verify.
 $digest"
         else
           digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve; clear the slot with: tkt-state $state set job.$slot ''; journal the reason and re-dispatch.
@@ -929,13 +940,8 @@ output="TKT tkt-job $verdict log=$logpath
 $digest"
 printf '%s\n' "$output" >"$logpath"
 printf '%s\n' "$output"
-journal_verdict="$verdict"
-case " $journal_verdict " in
-  *" id=$jobid "*) ;;
-  *) journal_verdict="$journal_verdict job=$jobid" ;;
-esac
-tkt journal "tkt-job $journal_verdict"
 if [ "$fresh" -eq 1 ]; then
+  tkt journal "tkt-job $verdict"
   stop_status="${verdict%% *}"
   if stop_report_is_stop "$stop_status"; then
     if [ -n "$out_file" ] && [ -s "$out_file" ]; then

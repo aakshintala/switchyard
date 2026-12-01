@@ -106,14 +106,6 @@ done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)"
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
-job_walk_lib="$script_dir/lib/job-walk.sh"
-if [ ! -r "$job_walk_lib" ]; then echo "tkt-start: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
-# shellcheck disable=SC1090
-. "$job_walk_lib"
-job_slot_lib="$script_dir/lib/job-slot.sh"
-if [ ! -r "$job_slot_lib" ]; then echo "tkt-start: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
-# shellcheck disable=SC1090
-. "$job_slot_lib"
 model_family_lib="$script_dir/lib/model-family.sh"
 if [ ! -r "$model_family_lib" ]; then echo "tkt-start: cannot read shared lib: $model_family_lib" >&2; exit 2; fi
 models_file="$script_dir/../delegate/config/models.json"
@@ -256,12 +248,10 @@ tkt() { "$tkt_state" "$state" "$@"; }
 clear_preflight_slot() {
   local job_id
   job_id="$(tkt get job.preflight 2>/dev/null || true)"
-  if [ -z "$job_id" ]; then
-    tkt set preflight.resume_attempted ""
-  elif job_slot_clear_if_collected "$tkt_state" "$state" preflight "$job_id" "$worktree" tkt-start \
-    "tkt-start preflight cleared job=$job_id"; then
-    tkt set preflight.resume_attempted ""
-  fi
+  tkt set job.preflight ""
+  tkt set job.preflight.prompt ""
+  tkt set preflight.resume_attempted ""
+  tkt journal "tkt-start preflight cleared job=$job_id"
 }
 fail_step() {
   local msg="tkt-start: $1 failed (rc=$2)"
@@ -730,5 +720,4 @@ if [ "$core" -gt "$tagged_core" ]; then
   clear_preflight_slot
   emit "PREFLIGHT core=mismatch footer=$core tagged=$tagged_core out=$out" 1 "tkt-start: rerun tkt-start for a fresh preflight" "${dg[@]}" ${resume_diag[@]+"${resume_diag[@]}"} "tkt-start: preflight footer says Core items: $core but $tagged_core core lines are tagged ($tagged_nonblocking non-blocking)" "$report"
 fi
-clear_preflight_slot
 [ "$core" -eq 0 ] && emit "PREFLIGHT core=0 nonblocking=$nb out=$out" 0 "${dg[@]}" "$report" || emit "PREFLIGHT core=$core out=$out" 1 "${dg[@]}" "$report"
