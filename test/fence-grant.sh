@@ -49,6 +49,11 @@ printf '%s\n' "$*" >>"$T/gh.log"
 case "$1" in
   api)
     case "$2" in
+      rate_limit)
+        [ "${GH_RATE_LIMIT_FAIL:-0}" != 1 ] || { echo 'rate limit stub failure' >&2; exit 1; }
+        [ "${GH_RATE_LIMIT_BAD:-0}" != 1 ] || { printf 'not two integers\n'; exit 0; }
+        printf '%s %s\n' "${GH_RATE_REMAINING:-4000}" "${GH_RATE_RESET:-0}"
+        ;;
       --paginate)
         case "${3:-}" in
           repos/*/pulls/*/files\?per_page=100)
@@ -439,6 +444,14 @@ assert_no_probes() {
 assert_no_ticket_state_probe() {
   ! grep -q '^api graphql ' "$T/gh.log" || fail "$1: made ticket-state lookup: $(grep '^api graphql ' "$T/gh.log")"
 }
+
+RATE_BIN="$T/rate-bin"
+mkdir -p "$RATE_BIN"
+cat >"$RATE_BIN/sleep" <<'SLEEP_STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RATE_SLEEP_LOG"
+SLEEP_STUB
+chmod +x "$RATE_BIN/sleep"
 
 assert_usage() {
   assert_rc 2 "$1"
@@ -1371,6 +1384,50 @@ assert_line 'WARN PRE-PLAN PR #11: 2 files under crates/main/**' 'pre-plan match
 assert_line 'WARN PRE-PLAN PR #12: 0 files under crates/main/**' 'pre-plan zero count'
 ! grep -q '^pr diff 12 ' "$T/gh.log" || fail 'pre-plan skips names fetch when changedFiles is zero'
 ! grep -q 'git/trees/' "$T/gh.log" || fail 'pre-plan skips path existence probes'
+
+# The rate preflight is best-effort, runs before the first PR-list call, and
+# sleeps only for a low remaining core quota.
+reset_case
+rate_reset=$(($(date +%s) + 2))
+rate_hms=$(date -u -r "$rate_reset" '+%H:%M:%S' 2>/dev/null || date -u -d "@$rate_reset" '+%H:%M:%S')
+RATE_SLEEP_LOG="$T/rate-sleeps"
+export RATE_SLEEP_LOG GH_RATE_REMAINING=0 GH_RATE_RESET="$rate_reset"
+PATH="$RATE_BIN:$ORIGINAL_PATH" run_fg 77 --pre-plan 'crates/main/**'
+assert_rc 0 'low core quota still lets pre-plan proceed'
+assert_stderr "fence-grant: GitHub core API limit exhausted; waiting until $rate_hms for the reset" 'low core quota wait message'
+[ "$(cat "$RATE_SLEEP_LOG")" -ge 5 ] && [ "$(cat "$RATE_SLEEP_LOG")" -le 7 ] || fail "wait sleeps through reset plus five seconds: $(cat "$RATE_SLEEP_LOG")"
+[ "$(grep -n '^api rate_limit ' "$T/gh.log" | cut -d: -f1)" -lt "$(grep -n '^pr list ' "$T/gh.log" | cut -d: -f1)" ] || fail 'rate preflight precedes the PR list'
+unset GH_RATE_REMAINING GH_RATE_RESET
+
+reset_case
+RATE_SLEEP_LOG="$T/rate-sleeps"
+: >"$RATE_SLEEP_LOG"
+export RATE_SLEEP_LOG GH_RATE_REMAINING=4000 GH_RATE_RESET=0
+PATH="$RATE_BIN:$ORIGINAL_PATH" run_fg 77 --pre-plan 'crates/main/**'
+assert_rc 0 'high core quota still lets pre-plan proceed'
+assert_stderr '' 'high core quota does not print a wait message'
+[ ! -s "$RATE_SLEEP_LOG" ] || fail "high core quota does not sleep: $(cat "$RATE_SLEEP_LOG")"
+unset GH_RATE_REMAINING GH_RATE_RESET
+
+reset_case
+RATE_SLEEP_LOG="$T/rate-sleeps"
+: >"$RATE_SLEEP_LOG"
+export RATE_SLEEP_LOG GH_RATE_LIMIT_FAIL=1
+PATH="$RATE_BIN:$ORIGINAL_PATH" run_fg 77 --pre-plan 'crates/main/**'
+assert_rc 0 'rate-limit API failure still lets pre-plan proceed'
+assert_stderr '' 'rate-limit API failure is silent'
+[ ! -s "$RATE_SLEEP_LOG" ] || fail "rate-limit API failure does not sleep: $(cat "$RATE_SLEEP_LOG")"
+unset GH_RATE_LIMIT_FAIL
+
+reset_case
+RATE_SLEEP_LOG="$T/rate-sleeps"
+: >"$RATE_SLEEP_LOG"
+export RATE_SLEEP_LOG GH_RATE_LIMIT_BAD=1
+PATH="$RATE_BIN:$ORIGINAL_PATH" run_fg 77 --pre-plan 'crates/main/**'
+assert_rc 0 'malformed rate-limit response still lets pre-plan proceed'
+assert_stderr '' 'malformed rate-limit response is silent'
+[ ! -s "$RATE_SLEEP_LOG" ] || fail "malformed rate-limit response does not sleep: $(cat "$RATE_SLEEP_LOG")"
+unset GH_RATE_LIMIT_BAD
 
 # Compare diff paths with whitespace, renames, deletions and C-quoted UTF-8.
 reset_case
