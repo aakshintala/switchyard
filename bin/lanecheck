@@ -1885,8 +1885,10 @@ def ruling_comment_answers(ticket, report):
         if not isinstance(comment, dict):
             continue
         body = comment.get("body")
+        first_line = body.splitlines()[0] if isinstance(body, str) and body else ""
         if (not isinstance(body, str)
-                or not re.search(r"RULING-" + re.escape(ticket) + r"-\d+\b", body)):
+                or (not re.search(r"RULING-" + re.escape(ticket) + r"-\d+\b", body)
+                    and not first_line.startswith("grants:"))):
             continue
         if any(name in body for name in lane_reports):
             if report_name in body:
@@ -2801,11 +2803,22 @@ def state_epoch(value):
 
 def churn_ruling_count(ticket, settled_at):
     paths = set()
+    repo = state_values_for(state_path_for(ticket)).get("repo", "")
     for when, path, text in ruling_archives.get(ticket, []):
         if when < settled_at:
             continue
-        if re.search(r"\bRULING-" + re.escape(ticket) + r"-\d+\b",
-                     text + " " + os.path.basename(path)):
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        numbered = re.search(r"\bRULING-" + re.escape(ticket) + r"-\d+\b",
+                             text + " " + os.path.basename(path))
+        unnumbered = first_line.startswith("grants:") or bool(re.fullmatch(r"[0-9]+", first_line))
+        comment_url = re.fullmatch(
+            r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)#issuecomment-[0-9]+",
+            first_line)
+        if comment_url and comment_url.group(3) == ticket:
+            url_repo = comment_url.group(1) + "/" + comment_url.group(2)
+            unnumbered = unnumbered or url_repo == repo or (
+                "/" not in repo and url_repo.rsplit("/", 1)[-1] == repo)
+        if numbered or unnumbered:
             paths.add(path)
     return len(paths)
 

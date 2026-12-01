@@ -7,7 +7,7 @@ set -euo pipefail
 usage() {
   printf 'usage: tkt-plan <state> verify [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> grant-round --by <who> --comment <id> [--ruling <ruling comment id>]\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n' >&2
   printf '       tkt-plan <state> triaged --comment <id>\n' >&2
-  printf '       tkt-plan <state> rule-ok --by <flywheel|surveyor> --ruling <RULING-id> --comment <id>\n' >&2
+  printf '       tkt-plan <state> rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]\n' >&2
   printf '       tkt-plan <state> rule-questions --comment <id>\n' >&2
   exit 2
 }
@@ -212,7 +212,7 @@ round_limit_recovery_route() {
   local grant_route confirm_route rule_ok_route triaged_route route
   printf -v grant_route 'run tkt-plan %q grant-round --by %s --comment %s' "$state" '<who>' '<id>'
   printf -v confirm_route 'tkt-plan %q confirm --edits %s' "$state" '<file>'
-  printf -v rule_ok_route 'run tkt-plan %q rule-ok --by %s --ruling %s --comment %s' "$state" '<flywheel|surveyor>' '<RULING-id>' '<id>'
+  printf -v rule_ok_route 'run tkt-plan %q rule-ok --by %s --ruling %s [--comment %s]' "$state" '<flywheel|surveyor>' '<RULING-id|comment id or URL>' '<id>'
   printf -v triaged_route 'tkt-plan %q triaged --comment %s' "$state" '<id>'
   printf -v route 'if another fully specified confirm is authorized, %s, then %s; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, %s; after triage answers every open line, run %s' "$grant_route" "$confirm_route" "$rule_ok_route" "$triaged_route"
   printf '%s\n' "$route"
@@ -220,7 +220,11 @@ round_limit_recovery_route() {
 
 rule_ok_author_route() {
   local state="$1" who="$2" ruling="$3" route
-  printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q rule-ok --by %q --ruling %q --comment %s' "$state" "$who" "$ruling" '<new comment id>'
+  if [[ "$ruling" =~ ^[0-9]+$ ]]; then
+    printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q rule-ok --by %q --ruling %s' "$state" "$who" '<new comment id>'
+  else
+    printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q rule-ok --by %q --ruling %q --comment %s' "$state" "$who" "$ruling" '<new comment id>'
+  fi
   printf '%s\n' "$route"
 }
 
@@ -1107,7 +1111,7 @@ do_grant() {
 }
 
 do_rule_ok() {
-  who=""; ruling=""; comment=""
+  who=""; ruling=""; comment=""; ruling_is_comment=0
   while [ $# -gt 0 ]; do case "$1" in
     --by) [ $# -ge 2 ] || usage; who="$2"; shift 2;;
     --ruling) [ $# -ge 2 ] || usage; ruling="$2"; shift 2;;
@@ -1120,9 +1124,31 @@ do_rule_ok() {
   case "$ruling" in
     ""|*[[:space:]]*) emit "RULE-OK-REFUSED reason=ruling-id" 1 "--ruling must be a non-empty id without whitespace" ;;
   esac
-  case "$comment" in
-    ""|*[!0-9]*) emit "RULE-OK-REFUSED reason=comment-id" 1 "comment id must contain only digits" ;;
-  esac
+  if [[ "$ruling" =~ ^[0-9]+$ ]]; then
+    ruling_is_comment=1
+  elif [[ "$ruling" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)#issuecomment-([0-9]+)$ ]]; then
+    ruling_is_comment=1
+    ruling_url_repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+    ruling_url_issue="${BASH_REMATCH[3]}"
+    ruling="${BASH_REMATCH[4]}"
+    if { [ "$ruling_url_repo" != "$repo" ] \
+      && { [[ "$repo" == */* ]] || [ "${ruling_url_repo##*/}" != "$repo" ]; }; } \
+      || [ "$ruling_url_issue" != "$issue" ]; then
+      emit "RULE-OK-REFUSED reason=comment-issue" 1 "ruling URL is not on $repo#$issue"
+    fi
+  elif [[ "$ruling" == https://* ]]; then
+    emit "RULE-OK-REFUSED reason=ruling-id" 1 "--ruling URL must be a GitHub issue-comment URL"
+  fi
+  if [ "$ruling_is_comment" -eq 1 ]; then
+    if [ -n "$comment" ] && [ "$comment" != "$ruling" ]; then
+      emit "RULE-OK-REFUSED reason=comment-id" 1 "--comment must match the comment named by --ruling"
+    fi
+    comment="$ruling"
+  else
+    case "$comment" in
+      ""|*[!0-9]*) emit "RULE-OK-REFUSED reason=comment-id" 1 "comment id must contain only digits" ;;
+    esac
+  fi
 
   plan="$(t get plan 2>/dev/null || true)"
   [ -n "$plan" ] && [ -r "$plan" ] || emit "RULE-OK-REFUSED reason=plan" 1 "no readable plan is recorded in state $state"
@@ -1130,6 +1156,15 @@ do_rule_ok() {
   [ -n "$base" ] || emit "RULE-OK-REFUSED reason=plan" 1 "plan $plan has no Base line"
   plan_verdict_read "$tkt_state" "$state" "$plan" "$worktree"
   [ "$plan_verdict" != ok ] || emit "RULE-OK-REFUSED reason=already-ok" 1 "the current plan already has plan_verdict ok"
+  journal_path="${state%.state}.journal"
+  if [ -r "$journal_path" ] && awk -v comment="$comment" '
+    $2 == "tkt-plan" && $3 == "rule-ok" {
+      for (i = 4; i <= NF; i++) if ($i == "comment=" comment) found = 1
+    }
+    END { exit !found }
+  ' "$journal_path"; then
+    emit "RULE-OK-REFUSED reason=comment-reused" 1 "comment $comment has already backed a rule-ok verdict"
+  fi
 
   ferr="$(git -C "$worktree" fetch -q origin main 2>&1)" || emit "RULE-OK-REFUSED reason=stale-check" 1 "could not compare plan Files against origin/main" "$(head -n 1 <<<"$ferr")"
   if ! plan_stale_stat "$plan" "$base" "$worktree"; then
@@ -1146,7 +1181,11 @@ do_rule_ok() {
     case "$ruling_comment_failure" in
       fetch) emit "RULE-OK-REFUSED reason=comment-fetch" 1 "$(ruling_comment_fetch_detail "could not verify that comment $comment belongs to $repo#$issue")" ;;
       issue)
-        printf -v rule_ok_route 'post the ruling on %s, then rerun tkt-plan %q rule-ok --by %q --ruling %q --comment %s' "$repo#$issue" "$state" "$who" "$ruling" '<new comment id>'
+        if [ "$ruling_is_comment" -eq 1 ]; then
+          printf -v rule_ok_route 'post the ruling on %s, then rerun tkt-plan %q rule-ok --by %q --ruling %s' "$repo#$issue" "$state" "$who" '<new comment id>'
+        else
+          printf -v rule_ok_route 'post the ruling on %s, then rerun tkt-plan %q rule-ok --by %q --ruling %q --comment %s' "$repo#$issue" "$state" "$who" "$ruling" '<new comment id>'
+        fi
         emit "RULE-OK-REFUSED reason=comment-issue" 1 "comment $comment is not on $repo#$issue" "$rule_ok_route"
         ;;
       author)
@@ -1155,7 +1194,8 @@ do_rule_ok() {
       time) emit "RULE-OK-REFUSED reason=comment-time" 1 "comment $comment does not postdate the latest plan or stop verdict" ;;
     esac
   fi
-  if ! jq -e --arg ruling "$ruling" '.body | contains($ruling)' "$comment_json" >/dev/null 2>&1; then
+  if [ "$ruling_is_comment" -eq 0 ] \
+    && ! jq -e --arg ruling "$ruling" '.body | contains($ruling)' "$comment_json" >/dev/null 2>&1; then
     rm -f "$comment_json" "$comment_error"
     emit "RULE-OK-REFUSED reason=ruling-missing" 1 "comment $comment does not contain ruling id $ruling"
   fi

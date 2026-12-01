@@ -1348,6 +1348,28 @@ else
   fail "churn-ruling-threshold-alone (rc=$grc; $out)"
 fi
 
+r=$(newrun churn-unnumbered-rulings); churn_lane 1947 "$r"; churn_state "$r" 1947 500 1000
+mkdir -p "$r/rulings"
+for i in $(seq 1 15); do
+  path="$r/rulings/ruling-1947-comment-$i.md"
+  case $((i % 3)) in
+    0) printf 'grants: round 2\n' >"$path" ;;
+    1) printf '%s\n' "$((800000 + i))" >"$path" ;;
+    2) printf 'https://github.com/example/switchyard/issues/1947#issuecomment-%s\n' "$((800000 + i))" >"$path" ;;
+  esac
+  python3 - "$path" 1001 <<'PY'
+import os, sys
+stamp = int(sys.argv[2])
+os.utime(sys.argv[1], (stamp, stamp))
+PY
+done
+out=$(run_churn "$r"); grc=$?
+if [ "$grc" -eq 0 ] && printf '%s\n' "$out" | grep -Fqx 'CHURN 1947 fix=0 rulings=15 — hold after current step; flywheel and surveyor DECISION: finish, split or redo.'; then
+  ok churn-counts-unnumbered-ruling-archives
+else
+  fail "churn-counts-unnumbered-ruling-archives (rc=$grc; $out)"
+fi
+
 r=$(newrun churn-below); churn_lane 1945 "$r"; churn_state "$r" 1945 500 1000
 for i in $(seq 1 9); do churn_job "$r" 1945 "fix$i" "job-1945-$i" 1001; done
 churn_rulings "$r" 1945 14 1001
@@ -2091,6 +2113,18 @@ if [ "$grc" = 0 ] && printf '%s' "$out" | grep -q 'ASK-OPEN' \
   ok a-failed-comment-read-keeps-ask-open
 else
   fail "a-failed-comment-read-keeps-ask-open (rc=$grc; $out; $(cat "$T/gh.log"))"
+fi
+
+# An unnumbered grant answers the newest report.
+r=$(newrun H-grants); boxlane "$r" 4271 fiber-4271-build
+printf '[{"name":"fiber-4271-build","state":"working","status":"busy"}]' > "$T/cagents"
+rep "$r" 4271 'STATUS: BLOCKED on the current plan.'
+askopen_state "$r"; write_ruling_comment "$(old 5M)" 'grants: round 2'; : > "$T/gh.log"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1); grc=$?
+if [ "$grc" = 0 ] && ! printf '%s' "$out" | grep -q 'ASK-OPEN'; then
+  ok a-grants-comment-answers-the-ask
+else
+  fail "a-grants-comment-answers-the-ask (rc=$grc; $out)"
 fi
 
 # A comment that names one of the lane's reports answers only the reports it
