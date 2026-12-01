@@ -914,10 +914,25 @@ $digest" ;;
           hint_base=""
         fi
         push_only=0
+        pr_head="$(tkt get head 2>/dev/null || true)"
+        head_on_pr=0
+        if [ -n "${head_after:-}" ] && [ -n "$pr_head" ] \
+          && git -C "$worktree" merge-base --is-ancestor "$head_after" "$pr_head" 2>/dev/null; then
+          head_on_pr=1
+        fi
         case "$verdict" in
           "NO-COMMITS "*" gate=PASS"*) [ "$slot" = lane ] && push_only=1 ;;
         esac
-        if [ "$push_only" -eq 1 ] && plan_has_commits_beyond_base "$worktree" "${hint_base:-}"; then
+        if [ "$head_on_pr" -eq 0 ]; then
+          case "$slot" in
+            fix[1-9]*)
+              digest="hint: this job has finished with commits not on the PR head; keep job.$slot so tkt-fix can recover its chain. Recover with: tkt-fix $state --verify.
+$digest" ;;
+            *)
+              digest="hint: this job's head is not on the PR head; do not clear job.$slot. Keep the slot for recovery.
+$digest" ;;
+          esac
+        elif [ "$push_only" -eq 1 ] && plan_has_commits_beyond_base "$worktree" "${hint_base:-}"; then
           digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve; resume the push step with: tkt-job $state --slot $slot --resume $jobid --prompt <file> --gate-from-plan ($(plan_push_only_hint)); journal the reason and continue.
 $digest"
         else

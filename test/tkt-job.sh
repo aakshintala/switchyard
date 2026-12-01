@@ -855,6 +855,8 @@ grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "same-head BLOCKED exp
 setup_case same-head-NO-COMMITS-push-only
 reset_stub
 make_record stub-1 DONE 0 0 2 0
+jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
 printf 'Base: %s\n\n## Files\n\n- src/existing.c\n' "$H" >"$CDIR/plan.md"
 bash "$TKT_STATE" "$S" set plan "$CDIR/plan.md" || fail "push-only hint sets plan"
 bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "push-only hint sets job"
@@ -873,6 +875,8 @@ for kind in GATE-FAIL-with-commits BLOCKED-with-commits; do
   else
     make_record stub-1 BLOCKED none 0 2 0
   fi
+  jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+  mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
   printf 'Base: %s\n\n## Files\n\n- src/existing.c\n' "$H" >"$CDIR/plan.md"
   bash "$TKT_STATE" "$S" set plan "$CDIR/plan.md" || fail "$kind sets plan"
   bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "$kind sets job"
@@ -882,6 +886,21 @@ for kind in GATE-FAIL-with-commits BLOCKED-with-commits; do
   grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "$kind keeps slot-reset hint"
   ! grep -Fq 'prompt asks only for the push step' <<<"$OUT" || fail "$kind does not give push-only hint"
 done
+
+# A failed fix with commits ahead of the PR head must keep tkt-fix's chain_owned route.
+setup_case fix-unpushed-hint
+reset_stub
+make_record stub-1 DONE 1 1 2 0
+bash "$TKT_STATE" "$S" set job.fix1 stub-1 || fail "fix-unpushed sets slot"
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m unpushed-fix
+UNPUSHED_HEAD="$(git -C "$WT" rev-parse HEAD)"
+jq --arg h "$UNPUSHED_HEAD" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
+TKT_FIX_DISPATCH=1 run_job --slot fix1 --expect-commits
+[ "$RC" -eq 1 ] || fail "fix-unpushed exits with its failed gate (rc=$RC)"
+expect_verdict "TKT tkt-job GATE-FAIL rc=1 gatelog=* reused=stub-1* log=*" "fix-unpushed"
+grep -Fq "tkt-fix $S --verify" <<<"$OUT" || fail "fix-unpushed points at tkt-fix recovery"
+! grep -Fq "tkt-state $S set job.fix1 ''" <<<"$OUT" || fail "fix-unpushed does not suggest clearing its slot"
 
 # --- reused non-zero verdicts name stale heads and explain the next step ---
 for kind in ASK BLOCKED WALL-CAP JOB-ERROR GATE-FAIL CONCERNS NO-COMMITS; do
