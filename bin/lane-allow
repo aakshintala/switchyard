@@ -409,7 +409,13 @@ def issue_comment_body_allowed(cwd, args):
                 return False
         else:
             body = value
+        # A role signature: a line ending in, starting with, or labelling
+        # with a role parenthetical. A role named mid-sentence stays allowed.
         if re.search(r"(?m)^[*_. \t]*[^\n]*\((?:surveyor|flywheel)\)[*_. \t]*$", body):
+            return False
+        if re.search(r"(?m)^[*_ \t]*\((?:surveyor|flywheel)\)", body):
+            return False
+        if re.search(r"\((?:surveyor|flywheel)\)[*_ \t]*:", body):
             return False
         for line in body.splitlines():
             if line.startswith("refutes:") or re.match(r"^RULING-[0-9]+-[0-9]+", line):
