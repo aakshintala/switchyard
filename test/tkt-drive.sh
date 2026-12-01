@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for tkt-drive using fake tkt-* commands.
+# Tests for tkt-drive using fake tkt-* and file-claim commands.
 # Usage: bash test/tkt-drive.sh
 set -uo pipefail
 unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
@@ -15,6 +15,7 @@ export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin" PATH="$T/bin:$PATH" TKT_S
 export TEST_CALLS="$T/calls.log"
 export TEST_PLAN_VERDICT="$T/plan-verdict" TEST_POST_VERDICT="$T/post-verdict"
 export TEST_BUILD_VERDICT="$T/build-verdict" TEST_SHIP_VERDICT="$T/ship-verdict"
+export TEST_FILE_CLAIM_ROWS="$T/file-claim-rows" TEST_FILE_CLAIM_ERROR="$T/file-claim-error" TEST_FILE_CLAIM_RC="$T/file-claim-rc" TEST_FILE_CLAIM_CALLS="$T/file-claim-calls.log"
 export TEST_MERGE_CALLS="$T/merge-calls.log" TEST_STATE_HELPERS="$T/state-helpers.sh"
 
 cat >"$TEST_STATE_HELPERS" <<'EOF'
@@ -103,6 +104,20 @@ case "$verdict" in MERGED) exit 0 ;; *) exit 1 ;; esac
 EOF
 chmod +x "$T/bin/tkt-ship"
 
+cat >"$T/bin/file-claim" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+printf '%s\n' "$*" >>"$TEST_FILE_CLAIM_CALLS"
+if [ "$#" -ne 3 ] || [ "${1:-}" != list ] || [ "${2:-}" != --repo ] || [ "${3:-}" != acme/switchyard ]; then
+  echo "unexpected file-claim arguments: $*" >&2
+  exit 90
+fi
+cat "$TEST_FILE_CLAIM_ROWS"
+cat "$TEST_FILE_CLAIM_ERROR" >&2
+exit "$(cat "$TEST_FILE_CLAIM_RC")"
+EOF
+chmod +x "$T/bin/file-claim"
+
 
 # Guard the test against an accidental direct merge route.
 cat >"$T/bin/ship-pr" <<'EOF'
@@ -136,7 +151,9 @@ PLANEOF
   printf 'POSTED\n' >"$TEST_POST_VERDICT"
   printf 'BLOCKED\n' >"$TEST_BUILD_VERDICT"
   printf 'MERGED\n' >"$TEST_SHIP_VERDICT"
-  : >"$TEST_CALLS"; : >"$TEST_MERGE_CALLS"
+  printf '0\n' >"$TEST_FILE_CLAIM_RC"
+  : >"$TEST_FILE_CLAIM_ROWS"; : >"$TEST_FILE_CLAIM_ERROR"
+  : >"$TEST_CALLS"; : >"$TEST_MERGE_CALLS"; : >"$TEST_FILE_CLAIM_CALLS"
   export CASE_DIR STATE PLAN
 }
 
@@ -147,6 +164,15 @@ run_drive() {
 
 assert_no_merge() {
   [ ! -s "$TEST_MERGE_CALLS" ] || fail "merge command ran: $(cat "$TEST_MERGE_CALLS")"
+}
+
+assert_file_claim_calls() {
+  local expected="$1" line
+  [ -s "$TEST_FILE_CLAIM_CALLS" ] || fail 'file-claim list was not called'
+  while IFS= read -r line; do
+    [ "$line" = 'list --repo acme/switchyard' ] || fail "incorrect file-claim arguments: $line"
+  done <"$TEST_FILE_CLAIM_CALLS"
+  [ "$(wc -l <"$TEST_FILE_CLAIM_CALLS" | tr -d ' ')" -eq "$expected" ] || fail "expected $expected file-claim calls, got $(wc -l <"$TEST_FILE_CLAIM_CALLS" | tr -d ' ')"
 }
 
 # An empty job ID is not delegate context; normal driver behavior continues.
@@ -254,6 +280,41 @@ assert_prefix $'TKT tkt-build BLOCKED payload=unchanged\nbuild detail stays here
 [ "$(find "$T/inbox" -type f | wc -l | tr -d ' ')" -eq 0 ] || fail 'ordinary tkt-drive STOP does not send a stop report'
 assert_no_merge
 
+# A running sweep lane holds overlapping Files paths exclusively.
+reset_case sweep-hold
+printf 'src/read.txt\tsweep-88\tlane\t12\thost:/tmp/sweep-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "sweep claim should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'HELD src/read.txt by lane sweep-88' "$OUT" || fail "sweep hold line missing: $(cat "$OUT")"
+grep -Fxq 'TKT tkt-drive STOP tool=file-claim verdict=STOP' "$OUT" || fail "sweep claim STOP marker missing: $(cat "$OUT")"
+[ "$(grep -c '^tkt-plan|.* post$' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep hold continued to plan post'
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep hold continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
+# A fiber lane overlap is advisory, so the plan still reaches the build.
+reset_case fiber-overlap
+printf 'src/read.txt\tfiber-88\tlane\t12\thost:/tmp/fiber-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "fiber overlap should continue to fake BLOCKED (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+! grep -q '^HELD ' "$OUT" || fail "fiber claim stopped the plan: $(cat "$OUT")"
+assert_call_count '^tkt-plan|.*post$' 1
+assert_call_count '^tkt-build|' 1
+assert_file_claim_calls 2
+assert_no_merge
+
+# A failed claim listing stops closed and preserves its diagnostic.
+reset_case claim-list-fails
+printf 'file-claim: cannot list claims\n' >"$TEST_FILE_CLAIM_ERROR"
+printf '2\n' >"$TEST_FILE_CLAIM_RC"
+run_drive
+[ "$RC" -eq 2 ] || fail "failed file-claim list should stop with rc 2 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'TKT tkt-drive STOP tool=file-claim verdict=STOP' "$OUT" || fail "failed file-claim list STOP marker missing: $(cat "$OUT")"
+grep -Fxq 'file-claim: cannot list claims' "$ERR" || fail "failed file-claim list diagnostic missing: $(cat "$ERR")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'failed file-claim list continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
 # A plan Verifier's LINES report is advisory: post the plan and continue to the lane.
 reset_case plan-LINES
 printf 'LINES\n' >"$TEST_PLAN_VERDICT"
@@ -263,6 +324,7 @@ assert_prefix $'TKT tkt-build BLOCKED payload=unchanged\nbuild detail stays here
 assert_call_count '^tkt-plan|.*verify$' 1
 assert_call_count '^tkt-plan|.*post$' 1
 assert_call_count '^tkt-build|' 1
+assert_no_merge
 for verdict in QUESTIONS; do
   reset_case "plan-$verdict"
   printf '%s\n' "$verdict" >"$TEST_PLAN_VERDICT"

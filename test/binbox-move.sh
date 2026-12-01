@@ -68,11 +68,11 @@ if grep -Fq 'report PLANNED' "$pi_brief"; then
   echo 'FAIL pi brief still asks for a PLANNED report' >&2
   exit 1
 fi
-grep -F -- '~/.agents/bin/fence-grant 1476 --paths' "$pi_brief" >/dev/null || {
-  echo 'FAIL pi brief omits the self-grant command' >&2
+grep -F -- 'Stop and report only for #1474 `QUESTIONS` or a `sweep-*` hold (tkt-drive stops on one).' "$pi_brief" >/dev/null || {
+  echo 'FAIL pi brief omits the tkt-drive sweep-hold instruction' >&2
   exit 1
 }
-printf 'ok mkbrief-pi-self-grants-plan-files-without-admission-wait\n'
+printf 'ok mkbrief-pi-describes-sweep-hold-stop\n'
 
 mkdir -p "$T/run/inbox/read" "$T/run/rulings"
 printf 'STATUS: BLOCKED on fixture\n' > "$T/run/inbox/read/box-2465-20261109T120000Z-1-1.md"

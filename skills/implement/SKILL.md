@@ -101,7 +101,7 @@ Done when the lane brief is filled.
 
 ### 4. Lane
 
-A pi lane passes no bash `timeout` argument to the fence-grant/`tkt-drive` call, or to any long `tkt-*`, `file-claim` or `delegate watch` call: pi moves a command still running after 30 s to the background, and the lane waits on it with the `jobs` tool, as the pi template's "Long commands" line says.
+A pi lane passes no bash `timeout` argument to the `tkt-drive` call, or to any long `tkt-*`, `file-claim` or `delegate watch` call: pi moves a command still running after 30 s to the background, and the lane waits on it with the `jobs` tool, as the pi template's "Long commands" line says.
 
 **Stale-plan check.** A plan goes stale when `origin/main` changes a file it names. Before the one advisory Verifier round on a `needs-plan` ticket and before dispatching a lane, run `git diff --stat <the plan's Base line>...origin/main -- <every path under Files>` (three dots: only what `main` changed since the base, never a re-plan's own commits). Empty output means the plan is current, even when the SHAs differ: go on. Otherwise revise the tasks that touch the changed files against the current base and update the Base line; dispatch after the plan checks pass, with no additional Verifier or confirm round. A plan with no Base line takes its newest plan comment's `updatedAt`: `git log --oneline origin/main --since=<updatedAt> -- <every path under Files>`.
 

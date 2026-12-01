@@ -67,9 +67,8 @@ Briefs you send:
 - Plan phase: run preflight and planning only for a ticket with `needs-plan`; otherwise write the plan from the ticket. A needs-plan ticket gets one advisory Verifier round. Neither path runs builds.
 Phases: plan, build.
 
-- When the plan is settled, and before tkt-build or any lane job, run `~/.agents/bin/fence-grant __N__ --paths <comma-separated plan Files> [--reads <comma-separated Reads>]`. Grant every Files path whole, put read-only paths under `--reads`, and do not use `--dry`.
-- Stop and report only for #1474 `QUESTIONS`, a `sweep-*` hold, the grant cap, or fence-grant exit 3 or 4. An ordinary `OVERLAP` does not stop the lane.
-- Outside-plan paths need no plan or fence-grant update. `tkt-gate` records them in state for ship's diff check; list each with a one-line reason in the report. Ask first for the contract-change stop-list above.
+- Stop and report only for #1474 `QUESTIONS` or a `sweep-*` hold (tkt-drive stops on one).
+- Outside-plan paths need no plan update. `tkt-gate` records them in state for ship's diff check; list each with a one-line reason in the report. Ask first for the contract-change stop-list above.
 
 Preflight and plan:
 - `Flaky test:` and `Flaky tests:` tickets (owner ruling 2026-10-15, #1460 comment 6205839732): the ticket's repro is the plan on the short path: no planner, no Verifier, report "plan: skipped (short path)". "Cause: open" is deliberate: the repro test picks among the candidates. At most one review; CI checks the rest. Flakes in one crate share a lane.

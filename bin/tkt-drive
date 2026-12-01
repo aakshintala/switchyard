@@ -138,8 +138,34 @@ has_open_findings() {
   return 1
 }
 
+normalize_claim_path() {
+  local path="$1" previous
+  while :; do
+    previous="$path"
+    while [[ "$path" == ./* ]]; do path="${path#./}"; done
+    case "$path" in
+      */\*\*) path="${path%/\*\*}" ;;
+      */\*) path="${path%/\*}" ;;
+      */) path="${path%/}" ;;
+    esac
+    [ "$path" = "$previous" ] && break
+  done
+  printf '%s\n' "$path"
+}
+
+claim_paths_overlap() {
+  local requested="$1" held="$2"
+  [ -n "$requested" ] && [ -n "$held" ] || return 1
+  [ "$requested" = "$held" ] && return 0
+  case "$requested" in "$held"/*) return 0 ;; esac
+  case "$held" in "$requested"/*) return 0 ;; esac
+  return 1
+}
+
 validate_plan_files() {
   local plan="$1" all_paths="$tmp/all-paths" conflicts="$tmp/new-read-conflicts" conflict
+  local claims="$tmp/claim-list.out" claim_error="$tmp/claim-list.err" claim_rc=0
+  local claim_path claim_lane _ claim_normalized path path_normalized
   [ -r "$plan" ] || internal_stop "tkt-drive: cannot read plan: $plan"
   plan_files_pathspecs "$plan" all >"$all_paths"
   [ -s "$all_paths" ] || internal_stop "tkt-drive: plan Files section has no paths: $plan"
@@ -148,6 +174,23 @@ validate_plan_files() {
     conflict="$(head -n 1 "$conflicts")"
     internal_stop "tkt-drive: plan path is marked both read and new: $conflict"
   fi
+
+  "$bin_dir/file-claim" list --repo "$repo" >"$claims" 2>"$claim_error" || claim_rc=$?
+  if [ "$claim_rc" -ne 0 ]; then
+    stop_with_tool file-claim STOP "$claim_rc" "$claims" "$claim_error"
+  fi
+  while IFS=$'\t' read -r claim_path claim_lane _; do
+    case "$claim_lane" in sweep-*) ;; *) continue ;; esac
+    claim_normalized="$(normalize_claim_path "$claim_path")"
+    while IFS= read -r path; do
+      path_normalized="$(normalize_claim_path "$path")"
+      if claim_paths_overlap "$path_normalized" "$claim_normalized"; then
+        printf 'HELD %s by lane %s\n' "$path" "$claim_lane" >"$tmp/claim-held.out"
+        : >"$tmp/claim-held.err"
+        stop_with_tool file-claim STOP 1 "$tmp/claim-held.out" "$tmp/claim-held.err"
+      fi
+    done <"$all_paths"
+  done <"$claims"
 }
 
 issue="$(get issue)"
