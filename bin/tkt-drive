@@ -110,17 +110,6 @@ last_plan_verdict() {
        END { print word }' "$journal"
 }
 
-plan_grant_recorded() {
-  local journal="${state%.state}.journal" wanted="$1"
-  [ -r "$journal" ] || return 1
-  awk -v wanted="$wanted" '
-    $2 == "tkt-plan" && ($3 == "PLAN-OK" || $3 == "POSTED") { current=$3; granted=0 }
-    $2 == "tkt-drive" && $3 == "fence-grant" && $4 == "GRANT" \
-      && $5 == "trigger=tkt-plan" && $6 == current { granted=1 }
-    END { exit !(current == wanted && granted) }
-  ' "$journal"
-}
-
 owner_held() {
   local value
   value="$(get owner_held)"
@@ -149,48 +138,8 @@ has_open_findings() {
   return 1
 }
 
-add_overlap_context() {
-  local overlap_file="$1" run_dir="$2" issue="$3" current extra_source target
-  [ -s "$overlap_file" ] || return 0
-  [ -n "$run_dir" ] || return 1
-  mkdir -p "$run_dir" || return 1
-  current="$(get extra)"
-  extra_source="${current#@}"
-  target="$run_dir/fiber-$issue-tkt-drive-extra.md"
-  if [ -n "$extra_source" ]; then
-    [ -r "$extra_source" ] || {
-      echo "tkt-drive: cannot read existing extra input: $extra_source" >&2
-      return 1
-    }
-    cat "$extra_source" >"$tmp/extra.md" || return 1
-  else
-    : >"$tmp/extra.md"
-  fi
-
-  : >"$tmp/overlaps.new"
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    if ! grep -Fxq -- "$line" "$tmp/extra.md"; then printf '%s\n' "$line" >>"$tmp/overlaps.new"; fi
-  done <"$overlap_file"
-  if [ -s "$tmp/overlaps.new" ]; then
-    if grep -qxF '## Fence overlaps' "$tmp/extra.md"; then
-      printf '\n' >>"$tmp/extra.md"
-    else
-      [ ! -s "$tmp/extra.md" ] || printf '\n' >>"$tmp/extra.md"
-      printf '## Fence overlaps\n' >>"$tmp/extra.md"
-    fi
-    cat "$tmp/overlaps.new" >>"$tmp/extra.md"
-  fi
-  mv "$tmp/extra.md" "$target" || return 1
-  t set extra "$target" || return 1
-  t journal "tkt-drive overlap-input $target"
-}
-
-grant_plan() {
-  local issue="$1" plan="$2" repo="$3" run_dir="$4" part="$5"
-  local output="$tmp/grant.out" error="$tmp/grant.err" rc=0 paths reads newpaths path conflict
-  local all_paths="$tmp/all-paths" new_paths="$tmp/new-paths" conflicts="$tmp/new-read-conflicts"
-  local -a grant_args
+validate_plan_files() {
+  local plan="$1" all_paths="$tmp/all-paths" conflicts="$tmp/new-read-conflicts" conflict
   [ -r "$plan" ] || internal_stop "tkt-drive: cannot read plan: $plan"
   plan_files_pathspecs "$plan" all >"$all_paths"
   [ -s "$all_paths" ] || internal_stop "tkt-drive: plan Files section has no paths: $plan"
@@ -199,54 +148,6 @@ grant_plan() {
     conflict="$(head -n 1 "$conflicts")"
     internal_stop "tkt-drive: plan path is marked both read and new: $conflict"
   fi
-  plan_files_pathspecs "$plan" new >"$tmp/new-marked-paths"
-  : >"$new_paths"
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    case "$path" in
-      */\*\*|*/\*|*/)
-        while [ "${path#./}" != "$path" ]; do path="${path#./}"; done
-        case "$path" in
-          */\*\*) path="${path%/\*\*}" ;;
-          */\*) path="${path%/\*}" ;;
-          */) path="${path%/}" ;;
-        esac ;;
-    esac
-    printf '%s\n' "$path" >>"$new_paths"
-  done <"$tmp/new-marked-paths"
-  paths="$(paste -sd, "$all_paths")"
-  newpaths="$(paste -sd, "$new_paths")"
-  # Keep every Files path in --paths for grant scope; only explicit (new)
-  # write marks bypass fence-grant's main-tree existence check.
-  # shellcheck disable=SC2154
-  reads="$(awk -v mode=entries "$_plan_files_awk" "$plan" | awk -F '\t' '$2 == "read" { print $1 }' | paste -sd, -)"
-  grant_args=("$issue" --repo "$repo" --paths "$paths")
-  [ -z "$newpaths" ] || grant_args+=(--new "$newpaths")
-  [ -z "$reads" ] || grant_args+=(--reads "$reads")
-  case "$part" in
-    ''|1) ;;
-    *[!0-9]*) internal_stop "tkt-drive: invalid state part: $part" ;;
-    *) grant_args+=(--part "$part") ;;
-  esac
-
-  t journal "tkt-drive step=fence-grant trigger=$trigger"
-  FW_RUN="$run_dir" "$bin_dir/fence-grant" "${grant_args[@]}" >"$output" 2>"$error" || rc=$?
-  if grep -Eq '^HELD .*sweep-[^[:space:]]*|^HELD .* by file-claim grant cap' "$output"; then
-    [ "$rc" -ne 0 ] || rc=1
-    stop_with_tool fence-grant STOP "$rc" "$output" "$error"
-  fi
-  case "$rc" in
-    3|4) stop_with_tool fence-grant STOP "$rc" "$output" "$error" ;;
-    0) ;;
-    *) stop_with_tool fence-grant STOP "$rc" "$output" "$error" ;;
-  esac
-  [ ! -s "$error" ] || cat "$error" >&2
-  grep '^OVERLAP ' "$output" >"$tmp/overlaps" || :
-  if [ -s "$tmp/overlaps" ]; then
-    add_overlap_context "$tmp/overlaps" "$run_dir" "$issue" || \
-      internal_stop 'tkt-drive: cannot add fence overlaps to the lane brief input'
-  fi
-  t journal "tkt-drive fence-grant GRANT trigger=$trigger"
 }
 
 issue="$(get issue)"
@@ -269,9 +170,8 @@ if prior="$(last_tool_verdict)" && [ -n "$prior" ]; then
   prior_tool="${prior%% *}"
   prior_word="${prior#* }"
   if [ "$prior_tool" = tkt-plan ] \
-    && { [ "$prior_word" = PLAN-OK ] || [ "$prior_word" = POSTED ]; } \
-    && ! plan_grant_recorded "$prior_word"; then
-    grant_plan "$issue" "$plan" "$repo" "$run_dir" "$(get part)"
+    && { [ "$prior_word" = PLAN-OK ] || [ "$prior_word" = POSTED ]; }; then
+    validate_plan_files "$plan"
   fi
 fi
 
@@ -347,7 +247,7 @@ while :; do
   if [ "$verdict" = PLAN-OK ] || [ "$verdict" = POSTED ]; then
     [ "$tool" = tkt-plan ] || stop_with_tool "$tool" "$verdict" "$rc" "$output" "$error"
     trigger="$tool $verdict"
-    grant_plan "$issue" "$plan" "$repo" "$run_dir" "$(get part)"
+    validate_plan_files "$plan"
   else
     trigger="$tool $verdict"
   fi

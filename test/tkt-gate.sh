@@ -418,76 +418,20 @@ run_gate --expect-head 0000000000000000000000000000000000000000
 expect_verdict "TKT tkt-gate TIP * log=*" "expect TIP"
 grep -q "0000000000000000000000000000000000000000" <<<"$OUT" || fail "expect TIP names the expected sha"
 
-# --- PASS: a matching fence-grant Paths entry covers a changed file ---
-setup_case fence-grant-pass
+# --- Files alone cover planned changes; an unplanned path stays outside-plan ---
+setup_case files-only-no-grant
 write_plan
-cat >"$FW_RUN/fiber-517-fence-grant-1.md" <<'EOF'
-Ticket: 517
-Paths:
-- evil.txt
-
-Reads:
-- read-only.txt
-EOF
-commit_file evil.txt "granted change"
+commit_file base.txt "planned change"
+commit_file evil.txt "outside-plan change"
 push_branch
+[ ! -e "$FW_RUN/fiber-517-fence-grant-1.md" ] || fail "files-only case unexpectedly has a grant file"
 run_gate
-[ "$RC" -eq 0 ] || fail "matching fence-grant Paths passes (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-gate PASS head=* log=*" "matching fence-grant Paths"
-[ -f "$T/gate-ran" ] || fail "matching fence-grant Paths runs the gate"
-
-# --- PASS: an extensionless granted file (bin/<script>) is covered ---
-setup_case fence-grant-extensionless
-write_plan
-cat >"$FW_RUN/fiber-517-fence-grant-1.md" <<'EOF'
-Ticket: 517
-Paths:
-- Makefile
-EOF
-commit_file Makefile "granted extensionless change"
-push_branch
-run_gate
-[ "$RC" -eq 0 ] || fail "extensionless fence-grant path passes (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-gate PASS head=* log=*" "extensionless fence-grant path"
-
-# --- OUTSIDE-PLAN: a grant file for another ticket does not cover this change ---
-setup_case fence-grant-other-ticket
-write_plan
-cat >"$FW_RUN/fiber-518-fence-grant-1.md" <<'EOF'
-Ticket: 518
-Paths:
-- evil.txt
-EOF
-commit_file evil.txt "other ticket grant"
-push_branch
-run_gate
-[ "$RC" -eq 0 ] || fail "other-ticket fence-grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-gate PASS head=* log=*" "other-ticket fence-grant"
-grep -qx "OUTSIDE-PLAN n=1" <<<"$OUT" || fail "other-ticket grant reports outside-plan path"
-grep -qx "evil.txt" <<<"$OUT" || fail "other-ticket fence-grant reports evil.txt"
-[ "$(bash "$TKT_STATE" "$S" list outside_plan)" = evil.txt ] || fail "other-ticket path is recorded in state"
-[ -f "$T/gate-ran" ] || fail "other-ticket fence-grant runs the gate"
-
-# --- OUTSIDE-PLAN: a path listed only under a grant's Reads is not covered ---
-setup_case fence-grant-reads
-write_plan
-cat >"$FW_RUN/fiber-517-fence-grant-1.md" <<'EOF'
-Ticket: 517
-Paths:
-- another.txt
-
-Reads:
-- evil.txt
-EOF
-commit_file evil.txt "read-only change"
-push_branch
-run_gate
-[ "$RC" -eq 0 ] || fail "Reads-only fence-grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-gate PASS head=* log=*" "Reads-only fence-grant"
-grep -qx "OUTSIDE-PLAN n=1" <<<"$OUT" || fail "Reads-only grant reports outside-plan path"
-grep -qx "evil.txt" <<<"$OUT" || fail "Reads-only fence-grant reports evil.txt"
-[ "$(bash "$TKT_STATE" "$S" list outside_plan)" = evil.txt ] || fail "Reads-only path is recorded in state"
-[ -f "$T/gate-ran" ] || fail "Reads-only fence-grant runs the gate"
+[ "$RC" -eq 0 ] || fail "Files without a grant file passes in-Files changes (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-gate PASS head=* log=*" "Files-only coverage"
+grep -qx "OUTSIDE-PLAN n=1" <<<"$OUT" || fail "Files-only coverage counts the outside path"
+grep -qx "evil.txt" <<<"$OUT" || fail "Files-only coverage lists the outside path"
+[ "$(bash "$TKT_STATE" "$S" list outside_plan)" = evil.txt ] || fail "Files-only coverage records the outside path"
+[ -f "$T/gate-ran" ] || fail "Files-only coverage runs the gate"
 
 # --- OUTSIDE-PLAN: an uncovered file is reported and the gate runs ---
 setup_case fence
