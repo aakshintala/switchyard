@@ -517,6 +517,17 @@ assert_first_verdict FIX-OK 'two-hop adoption'
 grep -Fq "tkt-verify ADOPT FIX-OK head=$HEAD since=$MIDDLE comment=521" "${S%.state}.journal" \
   || fail "two-hop adoption did not journal the HEAD comment and its since"
 
+# review-pr reports the first FIX-OK hop after --since, not necessarily HEAD.
+setup_two_hop_adoption adopt-two-hop-middle-refusal
+write_review_comment 529 "$MIDDLE_PID" "$MIDDLE" "$OLD" 'FIX-OK middle hop repaired'
+append_review_comment 530 "$HEAD_PID" "$HEAD" "$MIDDLE" 'FIX-OK head repaired'
+printf '%s\n' "$MIDDLE" >"$REFUSAL_HEAD"
+run_verify
+[ "$RC" = 0 ] || fail "middle-refusal two-hop FIX-OK adoption exited $RC: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-OK 'middle-refusal two-hop adoption'
+grep -Fq "tkt-verify ADOPT FIX-OK head=$HEAD since=$MIDDLE comment=530" "${S%.state}.journal" \
+  || fail "middle-refusal two-hop adoption did not journal the HEAD comment and its since"
+
 # A missing base link and a non-FIX-OK hop break the chain.
 setup_two_hop_adoption adopt-broken-chain
 bad_since='0000000000000000000000000000000000000001'
@@ -573,7 +584,15 @@ setup_case adopt-head-mismatch
 printf 'behind\n' >"$T/vermode"
 write_review_comment 501 "$(git -C "$WT" diff "origin/main...$OLD" | git patch-id --stable | awk '{print $1}')" "$OLD" "$OLD" 'FIX-OK all repaired'
 printf '%s\n' "$OLD" >"$REFUSAL_HEAD"
-expect_adoption_refused head-mismatch 'header head'
+expect_adoption_refused head-mismatch 'since-base gap'
+
+setup_case adopt-non-ancestor-refusal
+printf 'behind\n' >"$T/vermode"
+actual_pid="$(git -C "$WT" diff "origin/main...$HEAD" | git patch-id --stable | awk '{print $1}')"
+write_review_comment 532 "$actual_pid" "$HEAD" "$OLD" 'FIX-OK all repaired'
+unrelated_head="$(git -C "$WT" commit-tree "$(git -C "$WT" rev-parse "$HEAD^{tree}")" -m 'test: unrelated root')"
+printf '%s\n' "$unrelated_head" >"$REFUSAL_HEAD"
+expect_adoption_refused non-ancestor-refusal 'header head'
 
 setup_case adopt-patch-mismatch
 printf 'behind\n' >"$T/vermode"
