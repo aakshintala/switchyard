@@ -607,9 +607,12 @@ reset_case
 # EOF on a pipe (#2194). The stubs record a pipe stdin; the caller's is a pipe.
 reset_case
 (
+  PATH="$HOST_SIM_BIN:$ORIGINAL_PATH"
+  TEST_HOSTNAME=mac.local
   TEST_UNAME=Darwin
+  SSH_OUT="$BOX_PROBE_OUTPUT"
   STDIN_PROBE=1
-  export TEST_HOSTNAME TEST_UNAME STDIN_PROBE
+  export PATH TEST_HOSTNAME TEST_UNAME SSH_OUT STDIN_PROBE
   : >"$T/stdin-pipe.log"
   printf 'x\n' | bash "$FG" 2037 --paths docs/tui.md --host mac --dry >"$T/out" 2>"$T/err" || fail "piped-stdin probe failed: $(cat "$T/out") $(cat "$T/err")"
   grep -qF 'WOULD-GRANT docs/tui.md' "$T/out" || fail 'piped-stdin probe gave no grant result'
