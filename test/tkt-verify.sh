@@ -326,7 +326,7 @@ run_ruling_refutes_reviewed_all() {
   history="$(read_state findings_history)"
   [ -n "$history" ] && [ -r "$history" ] || fail "ruling-refutes-reviewed-all did not write findings history"
   grep -Fq 'P1 src/main.sh:1 — initial finding' "$history" || fail "ruling-refutes-reviewed-all omitted current findings from history"
-  grep -Fq 'P3 src/old.sh:3 — posted finding [tkt-history: raised=review round 0; status=open; unverified=' "$history" || fail "ruling-refutes-reviewed-all did not write unverified history"
+  grep -F 'P3 src/old.sh:3 — posted finding [tkt-history: raised=review round 0; status=open; unverified=' "$history" | grep -Fq 'fix round 1]' || fail "ruling-refutes-reviewed-all did not label its unverified round: $(cat "$history")"
 }
 
 run_ruling_refutes_reviewed_partial() {

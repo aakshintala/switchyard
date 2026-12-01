@@ -334,8 +334,8 @@ reset_stub
 cp "$S" "$CDIR/before.state"
 run_job --slot fix1 --template "$T/tmpl-basic.md" --model test-model
 [ "$RC" -eq 2 ] || fail "unmarked fix1 exits 2 (rc=$RC)"
-grep -Fq "tkt-fix $S (--verify|--no-verify) --findings <file>" "$CDIR/stderr.txt" || fail "fix1 refusal names the tkt-fix findings route"
-grep -Fq "tkt-fix $S (--verify|--no-verify) --resume <job id> --prompt <file>" "$CDIR/stderr.txt" || fail "fix1 refusal names both tkt-fix resume modes"
+grep -Fq "tkt-fix $S --verify --findings <file>" "$CDIR/stderr.txt" || fail "fix1 refusal names the tkt-fix findings route"
+grep -Fq "tkt-fix $S --verify --resume <job id> --prompt <file>" "$CDIR/stderr.txt" || fail "fix1 refusal names the tkt-fix resume route"
 grep -Fq "tkt-state $S set job.fix1 ''" "$CDIR/stderr.txt" || fail "fix1 refusal names the job slot clear"
 grep -Fq "tkt-state $S set job.fix1.prompt ''" "$CDIR/stderr.txt" || fail "fix1 refusal names the prompt slot clear"
 ! grep -q '^TKT tkt-job ' "$CDIR/stderr.txt" || fail "fix1 refusal uses plain stderr, not a verdict tag"
@@ -1013,7 +1013,7 @@ export TKT_FIX_DISPATCH=1
 run_job --slot fix1 --template "$T/tmpl-basic.md" --model test-model
 unset TKT_FIX_DISPATCH
 [ "$RC" -eq 1 ] || fail "fix-slot ERROR exits 1 (rc=$RC)"
-grep -Fq "Continue it with: tkt-fix $S (--verify|--no-verify) --resume stub-1 --prompt <file>" <<<"$OUT" || fail "fix-slot ERROR hint routes through tkt-fix with both modes"
+grep -Fq "Continue it with: tkt-fix $S --verify --resume stub-1 --prompt <file>" <<<"$OUT" || fail "fix-slot ERROR hint routes through tkt-fix --verify"
 ! grep -Fq "Continue it with: tkt-job $S --slot fix1" <<<"$OUT" || fail "fix-slot ERROR hint does not suggest direct tkt-job resume"
 
 # --- fix-slot ASK resumes route through tkt-fix, while clear hint stays valid --
@@ -1030,7 +1030,7 @@ run_job --slot fix1 --expect-commits
 unset TKT_FIX_DISPATCH
 [ "$RC" -eq 1 ] || fail "fix-slot ASK exits 1 (rc=$RC)"
 expect_verdict "TKT tkt-job ASK id=stub-1 reused=stub-1 stale-head=$H now=$now log=*" "fix-slot ASK"
-grep -Fq "Answer with: tkt-fix $S (--verify|--no-verify) --resume stub-1 --prompt <file>" <<<"$OUT" || fail "fix-slot ASK hint routes through tkt-fix with both modes"
+grep -Fq "Answer with: tkt-fix $S --verify --resume stub-1 --prompt <file>" <<<"$OUT" || fail "fix-slot ASK hint routes through tkt-fix --verify"
 ! grep -Fq "Answer with: tkt-job $S --slot fix1" <<<"$OUT" || fail "fix-slot ASK hint does not suggest direct tkt-job resume"
 
 setup_case fix-reused-clear-hint

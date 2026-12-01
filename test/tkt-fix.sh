@@ -587,7 +587,7 @@ prepare_round_two_resume() {
 run_collect_fix_needs_context() {
   setup_case collect-fix-needs-context
   printf ask >"$T/jobmode"
-  run_rc=0; out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" || run_rc=$?
+  run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
   [ "$run_rc" = 1 ] || fail "NEEDS_CONTEXT fix job exited $run_rc, want 1: $out $(cat "$T/stderr")"
   grep -q '^TKT tkt-fix ASK id=j1' <<<"$out" || fail "NEEDS_CONTEXT fix job did not return ASK: $out"
   [ "$(bash "$TKT_STATE" "$S" get job.fix1)" = j1 ] || fail "NEEDS_CONTEXT job was not recorded in fix1"
@@ -1136,15 +1136,6 @@ expect_ruling_refused ruling-bad-id bad-id abc
 ! grep -q '^gh|api ' "$T/calls.log" || fail "ruling-bad-id fetched a non-numeric comment id: $(cat "$T/calls.log")"
 fi
 
-if want ruling-needs-verify; then
-setup_case ruling-needs-verify
-write_ruling_comment 99 'refutes: P1 base.txt:1'
-run_rc=0; out="$(bash "$TKT" "$S" --no-verify --ruling 99 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = 2 ] || fail "ruling-needs-verify exited $run_rc, want 2: $out $(cat "$T/stderr")"
-grep -Fq 'TKT tkt-fix RULING-REFUSED reason=refutes-need-verify comment=99' <<<"$out" || fail "ruling-needs-verify did not refuse refutes without verification: $out"
-! grep -q '^job|' "$T/calls.log" || fail "ruling-needs-verify dispatched a fix job"
-fi
-
 if want prompt-ruling-text; then
 setup_case prompt-ruling-text
 printf 'P1 fix.txt:1 — a\nP2 fix.txt:2 — b\nrefuted: owner ruled\nP3 fix.txt:3 — c refuted: owner ruled\n' >"$CDIR/findings.md"
@@ -1244,20 +1235,6 @@ grep -Fq 'P1 finding raised in round 1' "$input" || fail "round 2 verify input l
 grep -Fq 'status=closed in fix round 1' "$input" || fail "round 2 verify input lost round 0's closure round"
 grep -Fq 'Earlier fix rounds in this diff: 1' "$input" || fail "round 2 verify input does not state earlier-round coverage"
 
-setup_case history-unverified
-out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" || fail "history no-verify exited $?"
-history="$(bash "$TKT_STATE" "$S" get findings_history)"
-round_findings="$(bash "$TKT_STATE" "$S" get fix_round.1.findings)"
-round_head="$(bash "$TKT_STATE" "$S" get fix_round.1.head)"
-round_start="$(bash "$TKT_STATE" "$S" get fix_round.1.start)"
-[ "$round_start" = "$OLD" ] || fail "no-verify round start was not recorded"
-[ -r "$round_findings" ] || fail "no-verify round findings were not recorded"
-[ "$round_head" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "no-verify round head was not recorded"
-grep -Fq 'raised=raised in review round 0' "$history" || fail "no-verify history lost round 0 finding label"
-grep -Fq 'unverified=fix round 1' "$history" || fail "no-verify history did not label its round"
-printf 'history-two' >"$T/vermode"
-out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "verify after no-verify exited $?"
-grep -Fq 'unverified=fix round 1' "$T/verify-input-1.md" || fail "verify after no-verify lost the unverified round label"
 fi
 
 if want findings-overwrite-repair; then
@@ -2107,7 +2084,7 @@ Synthetic fix prompt.
 __EXTRA__
 EOF
   printf 'handoff' >"$T/jobmode"
-  run_rc=0; out="$(bash "$TKT" "$S" --no-verify --no-body 2>"$T/stderr")" || run_rc=$?
+  run_rc=0; out="$(bash "$TKT" "$S" --verify --no-body 2>"$T/stderr")" || run_rc=$?
   [ "$run_rc" -eq 0 ] || fail "no-body-dispatch exited $run_rc: $out $(cat "$T/stderr")"
   grep -Fq 'Do not run `gh pr edit`.' "$T/job-prompt.md" || fail "locked dispatch lost the gh pr edit prohibition"
   ! grep -Fq 'PR body' "$T/job-prompt.md" || fail "--no-body prompt still mentions the PR body"
@@ -2120,7 +2097,7 @@ if want no-body-resume; then
   setup_case no-body-resume
   bash "$TKT_STATE" "$S" set body.locked 1 >/dev/null
   printf 'Resume context.\n' >"$CDIR/prompt.md"
-  out="$(bash "$TKT" "$S" --no-verify --resume j9 --prompt "$CDIR/prompt.md" 2>"$T/stderr")" \
+  out="$(bash "$TKT" "$S" --verify --resume j9 --prompt "$CDIR/prompt.md" 2>"$T/stderr")" \
     || fail "no-body-resume exited $?: $(cat "$T/stderr")"
   grep -Fq 'Do not run `gh pr edit`.' "$T/job-prompt.md" || fail "locked resume lost the gh pr edit prohibition"
   ! grep -Fq 'PR body' "$T/job-prompt.md" || fail "legacy body.locked changed the prompt"
@@ -2141,7 +2118,7 @@ EOF
   printf 'write-body-anyway' >"$T/jobmode"
   body_file="$CDIR/run/switchyard-529-fix-round-1-pr-body.md"
   printf '%s' "$body_file" >"$T/write-body-file"
-  out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" \
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" \
     || fail "legacy body.locked state exited $?: $(cat "$T/stderr")"
   [ -s "$body_file" ] || fail "fix job fixture did not create its unrequested body file"
   ! grep -Fq 'PR body' "$T/job-prompt.md" || fail "legacy lock prompted on PR-body behavior"
@@ -2159,7 +2136,7 @@ if want no-body-collect; then
   cp "$body_file" "$T/body-file-before"
   printf '%s' "$body_file" >"$T/write-body-file"
   : >"$T/calls.log"
-  out="$(bash "$TKT" "$S" --no-verify --collect-fix j1 --no-body 2>"$T/stderr")" \
+  out="$(bash "$TKT" "$S" --verify --collect-fix j1 --no-body 2>"$T/stderr")" \
     || fail "no-body-collect exited $?: $(cat "$T/stderr")"
   cmp -s "$body_file" "$T/body-file-before" || fail "collect changed the existing PR-body file"
   ! grep -q '^gh|pr edit ' "$T/calls.log" || fail "collect published a PR body"
@@ -2178,13 +2155,18 @@ Synthetic fix prompt.
 __EXTRA__
 EOF
   printf 'handoff' >"$T/jobmode"
-  out="$(bash "$TKT" "$S" --no-verify --no-body 2>"$T/stderr")" \
-    || fail "no-body-noop initial run exited $?: $(cat "$T/stderr")"
+  printf 'incomplete' >"$T/vermode"
+  body_file="$CDIR/run/switchyard-529-fix-round-1-pr-body.md"
+  printf '%s' "$body_file" >"$T/write-body-file"
+  run_rc=0; out="$(bash "$TKT" "$S" --verify --no-body 2>"$T/stderr")" || run_rc=$?
+  [ "$run_rc" -eq 1 ] || fail "no-body-noop initial verification exited $run_rc, want FIX-INCOMPLETE: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+  head -n 1 <<<"$out" | grep -Fq 'TKT tkt-fix FIX-INCOMPLETE round=1' || fail "no-body-noop initial verify did not preserve a finding: $out"
   [ "$(bash "$TKT_STATE" "$S" get body.locked 2>/dev/null || true)" = '' ] \
     || fail "initial --no-body changed state"
   bash "$TKT_STATE" "$S" set body.locked 1 >/dev/null
   printf 'write-body-anyway' >"$T/jobmode"
-  out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" \
+  printf 'ok' >"$T/vermode"
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" \
     || fail "legacy body.locked follow-up exited $?: $(cat "$T/stderr")"
   [ -s "$body_file" ] || fail "follow-up fix job fixture did not write its unrequested body file"
   ! grep -Fq 'PR body' "$T/job-prompt.md" || fail "legacy body.locked changed later prompt"
@@ -2201,13 +2183,6 @@ out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "stop-list breach exite
 rc=$?; [ "$rc" = "1" ] || fail "stop-list breach exited $rc, want 1"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix STOP-LIST n=1" || fail "bad verdict: $(head -n 1 <<<"$out")"
 grep -Fq 'docs/outside.md — contract change: ask first' <<<"$out" || fail "stop-list path and reason missing from digest: $out"
-
-# 5. No-verify closes the round and records the findings file.
-setup_case noverify
-out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" || fail "no-verify exited $?"
-head -n 1 <<<"$out" | grep -q "TKT tkt-fix PUSHED unverified" || fail "bad verdict: $(head -n 1 <<<"$out")"
-[ "$(bash "$TKT_STATE" "$S" get unverified)" = "$CDIR/findings.md" ] || fail "unverified not set"
-grep -q "review-pr|" "$T/calls.log" && fail "review-pr ran under --no-verify"
 
 # 6. A fix job ASK passes through; nothing downstream runs.
 setup_case ask
@@ -2944,9 +2919,8 @@ rc=$?; [ "$rc" = "3" ] || fail "recover exited $rc, want 3"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix RECOVER" || fail "bad verdict: $(head -n 1 <<<"$out")"
 grep -q "job=j1" <<<"$out" || fail "job id missing from RECOVER digest"
 grep -q "slot=fix1" <<<"$out" || fail "slot missing from RECOVER digest"
-recovery="tkt-fix $(printf '%q' "$S") [--verify|--no-verify] --collect-fix $(printf '%q' j1)"
+recovery="tkt-fix $(printf '%q' "$S") --verify --collect-fix $(printf '%q' j1)"
 grep -Fq "recovery: $recovery" <<<"$out" || fail "RECOVER omitted collect-fix recovery command: $out"
-grep -Fq 'choose --verify or --no-verify to match the mode used for this round' <<<"$out" || fail "RECOVER did not tell the caller to choose the original verify mode: $out"
 grep -q "job|" "$T/calls.log" && fail "fix job dispatched on RECOVER"
 [ "$(git -C "$WT" rev-parse "origin/tkt-529")" = "$OLD" ] || fail "recover pushed"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "head moved on RECOVER"
@@ -2957,7 +2931,7 @@ for stale_status in RUNNING DONE; do
   write_job_record j1 "$OLD" "$OLD" "" "$stale_status"
   bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
   bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=fix1 id=j1' >/dev/null
-  out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" && fail "$stale_status stale slot exited 0"
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "$stale_status stale slot exited 0"
   rc=$?; [ "$rc" = "3" ] || fail "$stale_status stale slot exited $rc, want RECOVER"
   head -n 1 <<<"$out" | grep -q 'TKT tkt-fix RECOVER' || fail "$stale_status stale slot did not keep RECOVER: $out"
   [ "$(bash "$TKT_STATE" "$S" get job.fix1)" = j1 ] || fail "$stale_status stale slot was cleared"
@@ -2968,7 +2942,7 @@ setup_case recover-hand-set
 write_job_record j1 "$OLD" "$OLD" "" DONE
 bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
 bash "$TKT_STATE" "$S" journal 'tkt-job DONE id=j1' >/dev/null
-out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" && fail "hand-set stale slot exited 0"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "hand-set stale slot exited 0"
 rc=$?; [ "$rc" = "3" ] || fail "hand-set stale slot exited $rc, want RECOVER"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix RECOVER' || fail "hand-set stale slot did not keep RECOVER: $out"
 [ "$(bash "$TKT_STATE" "$S" get job.fix1)" = j1 ] || fail "hand-set stale slot was cleared"
@@ -2979,9 +2953,9 @@ write_job_record j1 "$OLD" "$OLD" "" DONE
 bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
 bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=fix1 id=j1' >/dev/null
 bash "$TKT_STATE" "$S" journal 'tkt-job DONE id=j1' >/dev/null
-out="$(bash "$TKT" "$S" --no-verify 2>"$T/stderr")" \
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" \
   || fail "collected stale slot did not continue (rc=$?): $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PUSHED unverified' || fail "collected stale slot did not proceed through fix: $out"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "collected stale slot did not proceed through fix: $out"
 ! grep -q 'TKT tkt-fix RECOVER' <<<"$out" || fail "collected stale slot kept RECOVER: $out"
 grep -q 'tkt-fix slot fix1 cleared job=j1: collected result on PR head' "$CDIR/tkt.journal" || fail "collected stale slot clear is journaled"
 grep -q '^job|' "$T/calls.log" || fail "collected stale slot dispatched the next fix"
@@ -3152,18 +3126,6 @@ grep -Fq 'P1 heading from review' "$T/verify-input-1.md" || fail "collect-fix ve
 ! grep -Fq 'P1 state-only decoy' "$T/verify-input-1.md" || fail "collect-fix used state findings instead of the dispatch's recorded findings"
 grep -Fq 'refuted: recorded ruling' "$T/verify-input-1.md" || fail "collect-fix did not apply the refutes ruling to the recorded finding"
 ! grep -q 'tkt-fix gate PASS ' "${S%.state}.journal" || fail "collect-fix credited a report-only gate PASS without a passing record gateResult"
-
-# An empty recorded findings file is valid input when recollecting a dispatch.
-setup_case collect-fix-empty-findings
-run_wrapper_death empty-findings
-empty_round_findings="$CDIR/empty-round-findings.md"
-printf 'no open findings\n' >"$empty_round_findings"
-bash "$TKT_STATE" "$S" set fix_round.1.findings "$empty_round_findings" >/dev/null
-! grep -qE '^P[123] ' "$empty_round_findings" || fail "empty collect fixture has finding rows"
-: >"$T/calls.log"
-out="$(bash "$TKT" "$S" --no-verify --collect-fix j1 2>"$T/stderr")" || fail "collect with empty recorded findings exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PUSHED unverified' || fail "collect with empty recorded findings did not finish without verification: $out"
-! grep -q 'FINDINGS-EMPTY' <<<"$out" || fail "collect with empty recorded findings hit FINDINGS-EMPTY: $out"
 
 # Collect refuses missing or unreadable findings recorded for the dispatched slot.
 setup_case collect-fix-missing-findings
@@ -4455,11 +4417,14 @@ NEW="$(git -C "$WT" rev-parse HEAD)"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "since-matching bad verdict: $(head -n 1 <<<"$out")"
 grep -F -q -- "--since $OLD" "$T/calls.log" || fail "since-matching did not pass --since $OLD: $(cat "$T/calls.log")"
 
-# --since is only valid for a verifying fix round.
-setup_case since-noverify
-out="$(bash "$TKT" "$S" --no-verify --since "$OLD" 2>"$T/stderr")" && fail "since-noverify exited 0"
-rc=$?; [ "$rc" = "2" ] || fail "since-noverify exited $rc, want 2"
-grep -F -q 'usage: tkt-fix ' "$T/stderr" || fail "since-noverify did not report usage: $(cat "$T/stderr")"
+# A removed --no-verify flag is an argument error.
+setup_case removed-flag-usage
+run_rc=0; bash "$TKT" "$S" --no-verify >"$T/removed-flag.out" 2>"$T/stderr" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "removed --no-verify exited $run_rc, want usage exit 2"
+grep -Fq 'usage: tkt-fix ' "$T/stderr" || fail "removed --no-verify did not print usage: $(cat "$T/stderr")"
+run_rc=0; bash "$TKT" "$S" --collect-fix j1 >"$T/missing-verify.out" 2>"$T/stderr" || run_rc=$?
+[ "$run_rc" -eq 2 ] || fail "--collect-fix without --verify exited $run_rc, want usage exit 2"
+grep -Fq 'usage: tkt-fix ' "$T/stderr" || fail "--collect-fix without --verify did not print usage: $(cat "$T/stderr")"
 
 # Reject an unresolvable commit before dispatching a fix job.
 setup_case since-invalid
@@ -4791,17 +4756,6 @@ expect_fix_grant_refused legacy-stale stale 940
 write_ruling_comment 941 'grants: round 3' 529 OWNER '2026-11-13T00:00:01Z'
 out="$(bash "$TKT" "$S" --verify --ruling 941 2>"$T/stderr")" || fail "roundgrant-legacy fresh comment exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-legacy fresh comment did not pass: $out"
-fi
-
-# --no-verify can run a grant but cannot consume a refutation-only ruling.
-if want roundgrant-noverify; then
-setup_case roundgrant-noverify
-bash "$TKT_STATE" "$S" set round 2 >/dev/null
-write_ruling_comment 942 'grants: round 3'
-out="$(bash "$TKT" "$S" --no-verify --ruling 942 2>"$T/stderr")" || fail "roundgrant-noverify grant exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PUSHED unverified' || fail "roundgrant-noverify grant did not dispatch: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-noverify grant did not count round 3"
-[ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-noverify grant was not recorded"
 fi
 
 # Gate-credit fixtures exercise the real tkt-fix flow; the job stub writes a

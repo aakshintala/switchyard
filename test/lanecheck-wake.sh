@@ -562,8 +562,8 @@ lane "$r" 4177 fiber-4177 sid-4177
 printf 'repo=example/fiber\nissue=4177\nfixopen=1\njob.fix1=job-4177\n' >"$r/fiber-4177.state"
 set_session sid-4177 4177 turn-reparented completed 5000000
 set_logs turn-reparented 4900000 5000000 'STATUS: PENDING fix job'
-printf '90 1 01:00:00 delegate __supervise\n100 90 00:30 muse serve\n101 1 00:12 /bin/sh -c tkt-fix %s/fiber-4177.state --no-verify\n' "$r" >"$T/box-procs"
-printf '/bin/sh -c tkt-fix %s/fiber-4177.state --no-verify\n' "$r" >"$T/pending"
+printf '90 1 01:00:00 delegate __supervise\n100 90 00:30 muse serve\n101 1 00:12 /bin/sh -c tkt-fix %s/fiber-4177.state --verify\n' "$r" >"$T/box-procs"
+printf '/bin/sh -c tkt-fix %s/fiber-4177.state --verify\n' "$r" >"$T/pending"
 : >"$T/send-commands"
 : >"$T/sent-messages"
 : >"$T/last-send"

@@ -2,7 +2,7 @@
 # tkt-fix: one review-loop fix round; slot fix<max(round,fixslot)+1> keeps
 # rounds apart: tkt-job re-prints a terminal slot's digest.
 # A lane blocked before its PR resumes with tkt-job --resume <job.lane>; the resumed lane must finish its brief's push step (which opens the PR) before tkt-build --from gate. When no lane ran, use tkt-build --from lane.
-# Usage: tkt-fix <state> (--verify [--since <sha>] | --no-verify) [--check] [--collect-fix <job id>] [--findings <file>]
+# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id>) [--check] [--findings <file>]
 #   [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>]
 #   [--fix-model <id>] [--verify-model <id>] [--collect-verify <job id>] [--no-body]
 #   --prompt appends orchestrator context to a fresh fix job; --resume requires --prompt except for adoption below.
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-fix <state> (--verify [--since <sha>] | --no-verify | --collect-verify <job id> | --verify [--since <sha>] --collect-fix <job id> | --no-verify --collect-fix <job id>) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
+  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id>) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
   echo "  --collect-fix <job id> recollects the stored job in the open fix slot and continues the normal round; it does not dispatch another job." >&2
   echo "  A BLOCKED passed-gate complete tree can be adopted after its hand commit is pushed; --verify --resume does not resume it." >&2
   echo "  An abnormal end (ASK, BLOCKED, ERROR, STALLED, CANCELLED) closes the slot without a round." >&2
@@ -27,12 +27,11 @@ usage() {
 
 [ $# -ge 2 ] || usage
 state="$1"; shift
-verify=0; noverify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
+verify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
 ruling_requested=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --verify) verify=1; shift ;;
-    --no-verify) noverify=1; shift ;;
     --check) check_mode=1; shift ;;
     --no-body) shift ;;
     --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; shift 2 ;;
@@ -48,18 +47,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -n "$collect_verify_job" ]; then
-  [ -z "$collect_fix_job" ] && [ "$verify" -eq 0 ] && [ "$noverify" -eq 0 ] && [ -z "$findings" ] \
+  [ -z "$collect_fix_job" ] && [ "$verify" -eq 0 ] && [ -z "$findings" ] \
     && [ "${#ruling_requested[@]}" -eq 0 ] && [ -z "$since" ] \
     && [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] \
     && [ -z "$verifymodel" ] || usage
 elif [ -n "$collect_fix_job" ]; then
   [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] && [ -z "$findings" ] || usage
-  [ "$verify" -ne "$noverify" ] || usage
-  [ -z "$since" ] || [ "$verify" -eq 1 ] || usage
+  [ "$verify" -eq 1 ] || usage
 else
-  [ "$verify" -ne "$noverify" ] || usage
-  [ -z "$since" ] || [ "$verify" -eq 1 ] || usage
-  [ -z "$resume" ] || [ -n "$prompt" ] || [ "$verify" -eq 1 ] || usage
+  [ "$verify" -eq 1 ] || usage
 fi
 
 script_path="$0"
@@ -625,7 +621,6 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
       ' "$ruling_json" >/dev/null 2>&1; then
         ruling_refuse issue "$ruling_id"
       fi
-      [ "$noverify" -eq 0 ] || ruling_refuse refutes-need-verify "$ruling_id"
     fi
     if [ -s "$ruling_grants_file" ]; then
       if [ -n "$collect_fix_job" ]; then
@@ -841,9 +836,8 @@ if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" 
     job=""
   fi
   if [ -n "$job" ]; then
-    recovery_cmd="tkt-fix $(printf '%q' "$state") [--verify|--no-verify] --collect-fix $(printf '%q' "$job")"
-    emit "RECOVER" 3 "job=$job" "slot=$slot" "recovery: $recovery_cmd" \
-      "choose --verify or --no-verify to match the mode used for this round"
+    recovery_cmd="tkt-fix $(printf '%q' "$state") --verify --collect-fix $(printf '%q' "$job")"
+    emit "RECOVER" 3 "job=$job" "slot=$slot" "recovery: $recovery_cmd"
   fi
 fi
 [ -n "$findings" ] || findings="$(t get findings 2>/dev/null)" || { echo "tkt-fix: missing key: findings (no --findings and no state findings)" >&2; exit 2; }
@@ -1249,11 +1243,8 @@ if [ "$recover_unpushed" -eq 1 ]; then
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK gate and push recovered commits for $slot" 0; fi
   # Recovery replaces this run's dispatch, so a --resume on it never runs.
   if [ -n "$resume" ]; then
-    rerun_mode="--no-verify"
-    if [ "$verify" -eq 1 ]; then
-      rerun_mode="--verify"
-      [ -z "$since" ] || rerun_mode="$rerun_mode --since $(printf '%q' "$since")"
-    fi
+    rerun_mode="--verify"
+    [ -z "$since" ] || rerun_mode="$rerun_mode --since $(printf '%q' "$since")"
     printf 'tkt-fix: warning: --resume %s was not run: this run pushes the unpushed commits of closed slot %s instead; to deliver it, rerun: tkt-fix %s %s --resume %s --prompt <file>\n' \
       "$resume" "$slot" "$(printf '%q' "$state")" "$rerun_mode" "$(printf '%q' "$resume")" >&2
   fi
@@ -1520,7 +1511,7 @@ if [ "$recover_unpushed" -ne 1 ] && [ "$gate_retry_credited" -ne 1 ]; then
   fi
 fi
 
-# A successful gate counts the round even when verification is disabled.
+# A successful gate counts the round before scoped verification.
 round=$((round + 1)); t set round "$round"; stamp_verdict_at t; close_slot "$knum"
 
 # Digest lines after the verdict: the CI notes, and the concerns file the
@@ -1530,11 +1521,6 @@ if [ -n "$gate_retry_note" ]; then notes+=("$gate_retry_note"); fi
 if [ -n "$ci_note" ]; then notes+=("$ci_note"); fi
 if [ -n "$concerns_file" ]; then notes+=("concerns=$concerns_file"); fi
 if [ "$no_commits" -eq 1 ]; then notes+=("no commits"); fi
-if [ "$noverify" -eq 1 ]; then
-  write_findings_history unverified
-  t set unverified "$findings"
-  emit "PUSHED unverified" 0 "head=$new_head" "round=$round" ${notes[@]+"${notes[@]}"}
-fi
 if [ -z "$verifymodel" ]; then
   if tkt_get_model emit model.verify t get model.verify; then verifymodel="$MODEL_VALUE"; else
     echo "tkt-fix: missing key: model.verify (no --verify-model and no state model.verify)" >&2
