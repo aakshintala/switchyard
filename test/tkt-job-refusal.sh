@@ -30,7 +30,7 @@ fail() {
 # Each row runs the same way, so a new tkt-* tool needs only a row here.
 CASES=(
   "tkt-drive|$STATE"
-  "tkt-fix|$STATE|--no-verify"
+  "tkt-fix|$STATE|--verify"
   "tkt-job|$STATE|--slot|lane|--brief|$T/brief.md"
   "tkt-build|$STATE"
   "tkt-plan|$STATE|verify"

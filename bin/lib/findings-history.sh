@@ -1,4 +1,4 @@
-# findings-history: preserve finding origins, closures and unverified rounds.
+# findings-history: preserve finding origins, closures and historical unverified metadata.
 # Source after namebase.sh; callers provide state, run, namebase, part_suffix,
 # findings, history_file, knum and t().
 
@@ -88,9 +88,6 @@ write_findings_history() {
       found=0
       for row in "${verify_open[@]+${verify_open[@]}}"; do [ "$row" = "$base" ] && found=1 && break; done
       [ "$found" -eq 1 ] || history_status[$i]="closed in fix round $knum"
-    elif [ "$action" = unverified ] && [ "$status" = open ]; then
-      case ",$unverified," in *",fix round $knum,"*) ;; *) unverified="${unverified:+$unverified,}fix round $knum";; esac
-      history_unverified[$i]="$unverified"
     fi
   done
   if [ "$action" = verified ]; then
