@@ -5,10 +5,7 @@ set -euo pipefail
 # limit; the exemption is derived from recorded state below.
 
 usage() {
-  printf 'usage: tkt-plan <state> verify [--check] [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> grant-round --by <who> --comment <id> [--ruling <ruling comment id>]\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n' >&2
-  printf '       tkt-plan <state> triaged --comment <id>\n' >&2
-  printf '       tkt-plan <state> rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]\n' >&2
-  printf '       tkt-plan <state> rule-questions --comment <id>\n' >&2
+  printf 'usage: tkt-plan <state> verify [--check] [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n' >&2
   exit 2
 }
 
@@ -31,10 +28,6 @@ namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-plan: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
-ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
-if [ ! -r "$ruling_comment_lib" ]; then echo "tkt-plan: cannot read shared lib: $ruling_comment_lib" >&2; exit 2; fi
-# shellcheck disable=SC1090
-. "$ruling_comment_lib"
 tokens_lib="$script_dir/lib/plan-tokens.sh"
 if [ ! -r "$tokens_lib" ]; then echo "tkt-plan: cannot read shared lib: $tokens_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -101,31 +94,6 @@ load_plan() {
   base="$(base_of "$plan")"
 }
 
-plan_without_rulings() {
-  awk '
-    /^## Rulings[[:space:]]*$/ { in_rulings=1; next }
-    /^## / && in_rulings { in_rulings=0 }
-    !in_rulings { print }
-  ' "$1"
-}
-
-plan_protected_sections() {
-  awk '
-    /^## (Files|Gate|Tasks)([[:space:]]|$)/ { in_protected=1; print; next }
-    /^## / { in_protected=0 }
-    in_protected { print }
-  ' "$1"
-}
-
-plan_rulings_section() {
-  awk '
-    /^## Rulings[[:space:]]*$/ { in_rulings=1; found=1 }
-    /^## / && in_rulings && $0 !~ /^## Rulings[[:space:]]*$/ { in_rulings=0 }
-    in_rulings { print }
-    END { if (!found) exit 1 }
-  ' "$1"
-}
-
 plan_open_questions() {
   awk '
     /^## Open questions[[:space:]]*$/ { in_questions=1; next }
@@ -144,25 +112,6 @@ plan_open_questions() {
       if (answer != "" && answer !~ /^(nothing|none|n\/a|no|-)$/) print line
     }
   ' "$1"
-}
-
-# Normalizes ruling lines on stdin for matching: drops fence lines, a diff +/- marker,
-# a list marker and surrounding space; prints only non-empty lines. Plan and comment share it.
-normalize_ruling_lines() {
-  awk '
-    {
-      line=$0
-      sub(/^[[:space:]]+/, "", line)
-      sub(/[[:space:]]+$/, "", line)
-      if (line ~ /^(```|~~~)/) next
-      sub(/^[-+]/, "", line)
-      sub(/^[[:space:]]+/, "", line)
-      sub(/^([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)/, "", line)
-      sub(/^[[:space:]]+/, "", line)
-      sub(/[[:space:]]+$/, "", line)
-      if (length(line)) print line
-    }
-  '
 }
 
 # gate.script, when set, is the gate script every Gate line must run; plan-gate gets it as --script.
@@ -214,54 +163,9 @@ open_lines() {
 }
 
 round_limit_recovery_route() {
-  local grant_route confirm_route rule_ok_route triaged_route route
-  printf -v grant_route 'run tkt-plan %q grant-round --by %s --comment %s' "$state" '<who>' '<id>'
-  printf -v confirm_route 'tkt-plan %q confirm --edits %s' "$state" '<file>'
-  printf -v rule_ok_route 'run tkt-plan %q rule-ok --by %s --ruling %s [--comment %s]' "$state" '<flywheel|surveyor>' '<RULING-id|comment id or URL>' '<id>'
-  printf -v triaged_route 'tkt-plan %q triaged --comment %s' "$state" '<id>'
-  printf -v route 'if another fully specified confirm is authorized, %s, then %s; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, %s; after triage answers every open line, run %s' "$grant_route" "$confirm_route" "$rule_ok_route" "$triaged_route"
+  local route
+  printf -v route 'the Verifier budget is spent and its LINES are advisory: run tkt-plan %q post, or tkt-plan %q confirm --edits %s with edits newer than the last confirm' "$state" "$state" '<file>'
   printf '%s\n' "$route"
-}
-
-rule_ok_author_route() {
-  local state="$1" who="$2" ruling="$3" route
-  if [[ "$ruling" =~ ^[0-9]+$ ]]; then
-    printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q rule-ok --by %q --ruling %s' "$state" "$who" '<new comment id>'
-  else
-    printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q rule-ok --by %q --ruling %q --comment %s' "$state" "$who" "$ruling" '<new comment id>'
-  fi
-  printf '%s\n' "$route"
-}
-
-triaged_author_route() {
-  local state="$1" route
-  printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q triaged --comment %s' "$state" '<new comment id>'
-  printf '%s\n' "$route"
-}
-
-rule_questions_author_route() {
-  local state="$1" route
-  printf -v route 'post the answer from an owner, member or collaborator account, then rerun tkt-plan %q rule-questions --comment %s' "$state" '<new comment id>'
-  printf '%s\n' "$route"
-}
-
-triaged_snapshot_unavailable_route() {
-  local state="$1" route
-  printf -v route 'the saved plan snapshot is unavailable; run one Verifier pass: tkt-plan %q verify' "$state"
-  printf '%s\n' "$route"
-}
-
-triaged_lines_snapshot_missing_route() {
-  local state="$1" route
-  printf -v route 'the LINES verdict has no saved plan snapshot; run one Verifier pass: tkt-plan %q verify' "$state"
-  printf '%s\n' "$route"
-}
-
-grant_pending() {
-  local granted_by granted_used
-  granted_by="$(t get granted_by 2>/dev/null || true)"
-  granted_used="$(t get granted_used 2>/dev/null || true)"
-  [ -n "$granted_by" ] && [ -z "$granted_used" ]
 }
 
 vmodel() {
@@ -321,11 +225,9 @@ runjob() {
 }
 
 # A verify refusal that judges the plan (STALE, PLAN-CHECK) or reaches a job
-# clears the verdict. ROUND-LIMIT is a budget refusal and keeps it: a verify
-# after a granted confirm must not blank that confirm's PLAN-OK (#1491).
+# clears the verdict. ROUND-LIMIT is a budget refusal and keeps it.
 clear_verdict() {
-  t set plan_verdict ""; t set plan_verdict_base ""; t set plan_verdict_hash ""; t set plan_triage_comment ""
-  t set plan_verdict_by ""; t set plan_verdict_ruling ""; t set plan_verdict_comment ""
+  t set plan_verdict ""; t set plan_verdict_base ""; t set plan_verdict_hash ""
 }
 
 # Collect the plan's Files paths and compare them with origin/main. Callers own
@@ -527,7 +429,7 @@ classify_reanchor() {
   [ "$reanchor_has_citations" -eq 1 ] || return 0
   old_hash="$(t get verified_plan_hash 2>/dev/null || true)"
   old_verdict="$(t get plan_verdict 2>/dev/null || true)"
-  case "$old_verdict" in ok|triaged) ;; *) return 0 ;; esac
+  case "$old_verdict" in ok) ;; *) return 0 ;; esac
   [ -n "$old_hash" ] || return 0
   if old_body_hash="$(plan_object_body_hash "$old_hash" 2>/dev/null)" &&
      new_body_hash="$(plan_body_hash "$plan" 2>/dev/null)" &&
@@ -637,47 +539,6 @@ clear_unresolved_snapshot() {
   t set unresolved_plan_lines ""
 }
 
-# Fetch, issue-check and freshness-check a ruling comment. Callers map the
-# failure kind to their own stable verdict tags and reasons.
-check_ruling_comment() {
-  local comment_id="$1" comment_json="$2" comment_error="$3"
-  local stop_verdict_at plan_verdict_at ruling_after_verdict_at
-  ruling_comment_failure=""
-  if ! fetch_issue_comment "$comment_id" "$comment_json" "$comment_error"; then
-    return 1
-  fi
-  stop_verdict_at="$(t get plan_stop_verdict_at 2>/dev/null || true)"
-  plan_verdict_at="$(t get plan_verdict_at 2>/dev/null || true)"
-  ruling_after_verdict_at="$stop_verdict_at"
-  if [ -n "$plan_verdict_at" ] && { [ -z "$ruling_after_verdict_at" ] || [[ "$plan_verdict_at" > "$ruling_after_verdict_at" ]]; }; then
-    ruling_after_verdict_at="$plan_verdict_at"
-  fi
-  if [ -z "$ruling_after_verdict_at" ] || ! jq -e --arg verdict_at "$ruling_after_verdict_at" '
-    (.created_at | type == "string") and (.created_at > $verdict_at)
-  ' "$comment_json" >/dev/null 2>&1; then
-    rm -f "$comment_json" "$comment_error"
-    ruling_comment_failure=time
-    return 1
-  fi
-  return 0
-}
-
-record_plan_stop_verdict() {
-  local kind="$1" stop_hash existing_hash existing_at
-  stop_hash="$(git -C "$worktree" hash-object "$plan" 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
-  stop_hash="$kind:$base:$stop_hash"
-  existing_hash="$(t get plan_stop_verdict_key 2>/dev/null || true)"
-  existing_at="$(t get plan_stop_verdict_at 2>/dev/null || true)"
-  [ "$check_mode" -eq 1 ] && return 0
-  # ROUND-LIMIT reports a stop that already happened: keep any recorded time,
-  # so a ruling posted after the LINES stop stays newer than it.
-  if [ "$kind" = round-limit ] && [ -n "$existing_at" ]; then return 0; fi
-  if [ "$existing_hash" != "$stop_hash" ] || [ -z "$existing_at" ]; then
-    t set plan_stop_verdict_key "$stop_hash"
-    t set plan_stop_verdict_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  fi
-}
-
 do_verify() {
   extra=""; model=""
   while [ $# -gt 0 ]; do case "$1" in
@@ -763,23 +624,11 @@ do_verify() {
   fi
   questions="$(plan_open_questions "$plan")"
   if [ -n "$questions" ]; then
-    question_hash="$(printf '%s\n' "$questions" | git -C "$worktree" hash-object --stdin 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
-    recorded_hash="$(t get plan_questions_hash 2>/dev/null || true)"
-    recorded_comment="$(t get plan_questions_comment 2>/dev/null || true)"
-    if [ -z "$recorded_comment" ] || [ "$recorded_hash" != "$question_hash" ]; then
-      printf -v questions_route 'record one ticket comment answering every question with: tkt-plan %q rule-questions --comment %s, then rerun verify' "$state" '<id>'
-      if [ "$check_mode" -eq 1 ]; then emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"; fi
-      clear_verdict
-      plan_verdict_write "$tkt_state" "$state" questions "$base" "$plan" "$worktree"
-      # Keep the first verdict time for an unchanged question list, so a rerun
-      # verify does not push it past an answer already posted.
-      if [ "$(t get plan_questions_verdict_hash 2>/dev/null || true)" != "$question_hash" ] \
-        || [ -z "$(t get plan_questions_verdict_at 2>/dev/null || true)" ]; then
-        t set plan_questions_verdict_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-        t set plan_questions_verdict_hash "$question_hash"
-      fi
-      emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"
-    fi
+    printf -v questions_route 'resolve the open questions in %q, then rerun: tkt-plan %q verify' "$plan" "$state"
+    if [ "$check_mode" -eq 1 ]; then emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"; fi
+    clear_verdict
+    plan_verdict_write "$tkt_state" "$state" questions "$base" "$plan" "$worktree"
+    emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"
   fi
   round="$(ronum)"
   classify_reanchor
@@ -789,8 +638,6 @@ do_verify() {
     verified_plan_hash="$(git -C "$worktree" hash-object "$plan" 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
     t set verified_base "$base"
     t set verified_plan_hash "$verified_plan_hash"
-    t set plan_stop_verdict_key ""
-    t set plan_stop_verdict_at ""
     t set build_stale_recovery_base ""
     t set build_stale_recovery_plan_hash ""
     emit "REANCHORED base=$base" 0 "cited symbol bodies and signatures are unchanged; no Verifier round spent"
@@ -831,8 +678,6 @@ do_verify() {
   fi
   # A recorded Base change that touched no plan File leaves an accepted,
   # unchanged plan valid: record PLAN OK at the new Base without a round (#1712).
-  # A triaged verdict counts as accepted here, as it does for REANCHORED (#1609):
-  # both mean the plan passed and may be built.
   if [ "$drift" -eq 0 ] && [ "$unresolved_fix" -eq 0 ] && [ -n "$vbase" ] && [ "$vbase" != "$base" ] \
     && git -C "$worktree" merge-base --is-ancestor "$vbase" "$base" 2>/dev/null; then
     nodrift_files=()
@@ -842,7 +687,7 @@ do_verify() {
     if [ "${#nodrift_files[@]}" -gt 0 ] && [ -n "$prior_plan_hash" ] \
       && nodrift_stat="$(git -C "$worktree" diff --stat "$vbase...$base" -- "${nodrift_files[@]}" 2>/dev/null)" \
       && [ -z "$nodrift_stat" ] \
-      && { [ "$prior_verdict" = ok ] || [ "$prior_verdict" = triaged ]; } \
+      && [ "$prior_verdict" = ok ] \
       && prior_body_hash="$(plan_object_body_hash "$prior_plan_hash" 2>/dev/null)" \
       && current_body_hash="$(plan_body_hash "$plan" 2>/dev/null)" \
       && [ "$prior_body_hash" = "$current_body_hash" ]; then
@@ -851,8 +696,6 @@ do_verify() {
       verified_plan_hash="$(git -C "$worktree" hash-object "$plan" 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
       t set verified_base "$base"
       t set verified_plan_hash "$verified_plan_hash"
-      t set plan_stop_verdict_key ""
-      t set plan_stop_verdict_at ""
       t set build_stale_recovery_base ""
       t set build_stale_recovery_plan_hash ""
       emit "PLAN-OK drift=none" 0 "the recorded Base change touched no plan File and the accepted plan is unchanged; no Verifier round spent"
@@ -860,20 +703,10 @@ do_verify() {
   fi
   if [ "$drift" -eq 0 ] && [ "$unresolved_fix" -eq 0 ]; then
     if [ -n "$(t get confirmed_for 2>/dev/null || true)" ]; then
-      if grant_pending; then
-        granted_by="$(t get granted_by 2>/dev/null || true)"
-        granted_comment="$(t get granted_comment 2>/dev/null || true)"
-        record_plan_stop_verdict round-limit
-        printf -v confirm_route 'a grant is pending (%s:%s); verify does not consume it: run tkt-plan %q confirm --edits %s' "$granted_by" "$granted_comment" "$state" '<file>'
-        emit "ROUND-LIMIT round=$round confirm=done" 1 "$confirm_route" "$(open_lines)"
-      fi
-      record_plan_stop_verdict round-limit
       emit "ROUND-LIMIT round=$round confirm=done" 1 "$(round_limit_recovery_route)" "$(open_lines)"
     fi
     [ "$round" -lt 2 ] || {
-      record_plan_stop_verdict round-limit
-      printf -v round_limit_route 'two Verifier rounds ran with no confirm; run tkt-plan %q confirm --edits %s, or after triage answers every open line run tkt-plan %q triaged --comment %s' "$state" '<file>' "$state" '<id>'
-      emit "ROUND-LIMIT round=$round" 1 "$round_limit_route" "$(open_lines)"
+      emit "ROUND-LIMIT round=$round" 1 "$(round_limit_recovery_route)" "$(open_lines)"
     }
   fi
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch Verifier round $((round + 1))" 0; fi
@@ -924,12 +757,6 @@ do_verify() {
   if [ "$drift" -eq 0 ] && [ "$unresolved_fix" -eq 0 ]; then
     t set verifier_round "$((round + 1))"
   fi
-  if [ "$REC" -eq 1 ]; then
-    record_plan_stop_verdict lines
-  else
-    t set plan_stop_verdict_key ""
-    t set plan_stop_verdict_at ""
-  fi
   t set build_stale_recovery_base ""
   t set build_stale_recovery_plan_hash ""
   t set last_report "$rep"
@@ -967,24 +794,19 @@ do_confirm() {
     fi
   fi
   confirmed_for="$(t get confirmed_for 2>/dev/null || true)"
-  granted=0
   confirm_limited=0
   reconfirm_free=0
   if [ -n "$confirmed_for" ]; then
-    if grant_pending; then
-      granted=1
+    reconfirm_used="$(t get confirm_reconfirm_used 2>/dev/null || true)"
+    last_confirm_report="$(t get last_confirm_report 2>/dev/null || true)"
+    if [ -z "$last_confirm_report" ]; then
+      last_confirm_report="$(t get last_report 2>/dev/null || true)"
+      case "$last_confirm_report" in *-confirm-out*.md) ;; *) last_confirm_report="";; esac
+    fi
+    if [ "$reconfirm_used" != 1 ] && [ -n "$latest_edits" ] && [ -n "$last_confirm_report" ] && [ -f "$last_confirm_report" ] && [ "$latest_edits" -nt "$last_confirm_report" ]; then
+      reconfirm_free=1
     else
-      reconfirm_used="$(t get confirm_reconfirm_used 2>/dev/null || true)"
-      last_confirm_report="$(t get last_confirm_report 2>/dev/null || true)"
-      if [ -z "$last_confirm_report" ]; then
-        last_confirm_report="$(t get last_report 2>/dev/null || true)"
-        case "$last_confirm_report" in *-confirm-out*.md) ;; *) last_confirm_report="";; esac
-      fi
-      if [ "$reconfirm_used" != 1 ] && [ -n "$latest_edits" ] && [ -n "$last_confirm_report" ] && [ -f "$last_confirm_report" ] && [ "$latest_edits" -nt "$last_confirm_report" ]; then
-        reconfirm_free=1
-      else
-        confirm_limited=1
-      fi
+      confirm_limited=1
     fi
   fi
   pc_out="$("$plancheck" "$plan" --base "$base" --cwd "$worktree" 2>"$tmp")" && prc=0 || prc=$?
@@ -1012,417 +834,24 @@ do_confirm() {
   xfile="$run/$namebase-confirm-extra.md"
   # Confirm has no --extra flag: the state extra, if any, follows the ticket text.
   ticket_extra "$xfile" "$(t get extra 2>/dev/null || true)"
-  if [ "$granted" -eq 1 ]; then
-    t set job.confirm ""
-  else
-    confirm_job="$(t get job.confirm 2>/dev/null || true)"
-    if [ -n "$confirm_job" ]; then
-      confirm_record="$(bash "$script_dir/job-record" "$confirm_job" 2>/dev/null || true)"
-      if [ -n "$confirm_record" ]; then
-        confirm_status="$(jq -r '.result.status // .status // ""' "$confirm_record" 2>/dev/null || true)"
-        if [ -n "$confirm_status" ] && [ "$confirm_status" != RUNNING ]; then
-          t set job.confirm ""
-        fi
+  confirm_job="$(t get job.confirm 2>/dev/null || true)"
+  if [ -n "$confirm_job" ]; then
+    confirm_record="$(bash "$script_dir/job-record" "$confirm_job" 2>/dev/null || true)"
+    if [ -n "$confirm_record" ]; then
+      confirm_status="$(jq -r '.result.status // .status // ""' "$confirm_record" 2>/dev/null || true)"
+      if [ -n "$confirm_status" ] && [ "$confirm_status" != RUNNING ]; then
+        t set job.confirm ""
       fi
     fi
   fi
   runjob confirm "$cbrief" "$rep" PLAN="$plan" BASE="$base" EDITS="@$edits" EXTRA="@$xfile" --model "$cmodel"
   if [ "$REC" -eq 0 ]; then verdict=ok; else verdict=lines; fi
   plan_verdict_write "$tkt_state" "$state" "$verdict" "$base" "$plan" "$worktree"
-  t set plan_triage_comment ""
-  if [ "$granted" -eq 1 ]; then t set granted_used 1; fi
   if [ "$reconfirm_free" -eq 1 ]; then t set confirm_reconfirm_used 1; fi
   t set last_report "$rep"
   t set last_confirm_report "$rep"
   t set confirmed_for "$(ronum)"
   emit "$RV" "$REC" "staleness-check: $staleness_check" "$(head -n "$REPORT_LINES" "$rep")"
-}
-
-# Set grant_route: post the grant (and ruling) on the ticket, then rerun
-# grant-round. The arguments are the --comment and --ruling values to print:
-# the literal id to retry a fetch, or a placeholder for an id that can never pass.
-grant_set_route() {
-  local rerun post="the grant as a comment"
-  printf -v rerun 'tkt-plan %q grant-round --by %q --comment %s' "$state" "$who" "$1"
-  if [ -n "$ruling" ]; then
-    rerun="$rerun --ruling $2"
-    post="the grant and ruling as comments"
-  fi
-  grant_route="post $post on $repo#$issue from an owner, member or collaborator, then rerun: $rerun"
-}
-
-do_grant() {
-  who=""; comment=""; ruling=""; via=""
-  while [ $# -gt 0 ]; do case "$1" in
-    --by) [ $# -ge 2 ] || usage; who="$2"; shift 2;;
-    --comment) [ $# -ge 2 ] || usage; comment="$2"; shift 2;;
-    --ruling) [ $# -ge 2 ] && [ -n "$2" ] || usage; ruling="$2"; via="ruling"; shift 2;;
-    *) usage;; esac; done
-  [ -n "$who" ] && [ -n "$comment" ] || usage
-  case "$who$comment$ruling" in *[[:space:]]*) usage;; esac
-  confirmed_for="$(t get confirmed_for 2>/dev/null || true)"
-  if [ -z "$confirmed_for" ]; then
-    printf -v confirm_route 'tkt-plan: no limit reached: the confirm round is still open; rerun: tkt-plan %q confirm --edits %s' "$state" '<file>'
-    echo "$confirm_route" >&2
-    exit 2
-  fi
-  granted_by="$(t get granted_by 2>/dev/null || true)"
-  granted_used="$(t get granted_used 2>/dev/null || true)"
-  if [ -n "$granted_by" ] && [ -z "$granted_used" ]; then
-    pending_comment="$(t get granted_comment 2>/dev/null || true)"
-    echo "tkt-plan: grant already pending: $granted_by:$pending_comment" >&2
-    exit 2
-  fi
-  if [ -n "$granted_by" ] && [ -z "$ruling" ]; then
-    recorded_comment="$(t get granted_comment 2>/dev/null || true)"
-    echo "tkt-plan: grant already recorded: $granted_by:$recorded_comment: a later grant needs a ruling: use --ruling <ruling comment id>" >&2
-    exit 2
-  fi
-  if [ -n "$ruling" ] && t list grant 2>/dev/null | awk -v wanted="ruling=$ruling" '{ for (i = 1; i <= NF; i++) if ($i == wanted) found = 1 } END { exit !found }'; then
-    printf -v grant_comment_arg '%q' "$comment"
-    grant_set_route "$grant_comment_arg" '<new comment id>'
-    emit "GRANT-REFUSED reason=ruling-reused" 1 "ruling $ruling has already backed a grant" "$grant_route"
-  fi
-  grant_count="$(t list grant 2>/dev/null | grep -c . || true)"
-  case "$grant_count" in ''|*[!0-9]*) grant_count=0;; esac
-  case "$confirmed_for" in ''|*[!0-9]*) confirmed_for=0;; esac
-  grant_round=$((confirmed_for + grant_count + 1))
-
-  grant_comment_json="$tmp.grant-comment.json"
-  grant_comment_error="$tmp.grant-comment-error"
-  grant_ruling_json="$tmp.grant-ruling.json"
-  grant_ruling_error="$tmp.grant-ruling-error"
-  printf -v grant_comment_arg '%q' "$comment"
-  if [ -n "$ruling" ]; then
-    case "$ruling" in
-      *[!0-9]*)
-        grant_set_route "$grant_comment_arg" '<ruling comment id>'
-        emit "GRANT-REFUSED reason=ruling-id" 1 "grant-round --ruling takes the ruling comment's numeric id (for example --ruling 6879037718)" "$grant_route"
-        ;;
-    esac
-  fi
-  printf -v grant_ruling_arg '%q' "$ruling"
-  # After ruling-reused and ruling-id, so an identical rerun keeps ruling-reused
-  # and the route carries a quoted, numeric ruling id.
-  if t list grant 2>/dev/null | awk -v wanted="comment=$comment" '{ for (i = 1; i <= NF; i++) if ($i == wanted) found = 1 } END { exit !found }'; then
-    grant_set_route '<new comment id>' "$grant_ruling_arg"
-    emit "GRANT-REFUSED reason=comment-reused" 1 "comment $comment has already backed a grant" "$grant_route"
-  fi
-  grant_set_route "$grant_comment_arg" "$grant_ruling_arg"
-  if ! fetch_issue_comment "$comment" "$grant_comment_json" "$grant_comment_error"; then
-    case "$ruling_comment_failure" in
-      fetch) grant_failure_reason=comment-fetch; grant_failure_detail="$(ruling_comment_fetch_detail "could not verify that comment $comment belongs to $repo#$issue")" ;;
-      issue) grant_failure_reason=comment-issue; grant_failure_detail="comment $comment is not on $repo#$issue"; grant_set_route '<new comment id>' "$grant_ruling_arg" ;;
-      author) grant_failure_reason=comment-author; grant_failure_detail="comment $comment is not from a repository owner, member or collaborator"; grant_set_route '<new comment id>' "$grant_ruling_arg" ;;
-      *) grant_failure_reason=comment-fetch; grant_failure_detail="could not verify that comment $comment belongs to $repo#$issue" ;;
-    esac
-    rm -f "$grant_comment_json" "$grant_comment_error" "$grant_ruling_json" "$grant_ruling_error"
-    emit "GRANT-REFUSED reason=$grant_failure_reason" 1 "$grant_failure_detail" "$grant_route"
-  fi
-  if [ -n "$ruling" ] && ! check_ruling_comment "$ruling" "$grant_ruling_json" "$grant_ruling_error"; then
-    case "$ruling_comment_failure" in
-      fetch) grant_failure_reason=ruling-fetch; grant_failure_detail="$(ruling_comment_fetch_detail "could not verify ruling comment $ruling belongs to $repo#$issue")" ;;
-      issue) grant_failure_reason=ruling-issue; grant_failure_detail="ruling comment $ruling is not on $repo#$issue"; grant_set_route "$grant_comment_arg" '<new comment id>' ;;
-      author) grant_failure_reason=ruling-author; grant_failure_detail="ruling comment $ruling is not from a repository owner, member or collaborator"; grant_set_route "$grant_comment_arg" '<new comment id>' ;;
-      time)
-        rm -f "$grant_comment_json" "$grant_comment_error" "$grant_ruling_json" "$grant_ruling_error"
-        emit "GRANT-REFUSED reason=comment-time" 1 "ruling comment $ruling does not postdate the latest plan or stop verdict"
-        ;;
-      *) grant_failure_reason=ruling-fetch; grant_failure_detail="could not verify ruling comment $ruling belongs to $repo#$issue" ;;
-    esac
-    rm -f "$grant_comment_json" "$grant_comment_error" "$grant_ruling_json" "$grant_ruling_error"
-    emit "GRANT-REFUSED reason=$grant_failure_reason" 1 "$grant_failure_detail" "$grant_route"
-  fi
-  rm -f "$grant_comment_json" "$grant_comment_error" "$grant_ruling_json" "$grant_ruling_error"
-
-  t set granted_by "$who"
-  t set granted_comment "$comment"
-  t set granted_used ""
-  t add grant "round=$grant_round by=$who via=$via comment=$comment ruling=$ruling"
-  printf -v grant_next_route 'next: tkt-plan %q confirm --edits %s' "$state" '<file>'
-  emit "SET grant=$who:$comment" 0 "$grant_next_route"
-}
-
-do_rule_ok() {
-  who=""; ruling=""; comment=""; ruling_is_comment=0
-  while [ $# -gt 0 ]; do case "$1" in
-    --by) [ $# -ge 2 ] || usage; who="$2"; shift 2;;
-    --ruling) [ $# -ge 2 ] || usage; ruling="$2"; shift 2;;
-    --comment) [ $# -ge 2 ] || usage; comment="$2"; shift 2;;
-    *) usage;; esac; done
-  case "$who" in
-    flywheel|surveyor) ;;
-    *) emit "RULE-OK-REFUSED reason=steward" 1 "--by must be flywheel or surveyor" ;;
-  esac
-  case "$ruling" in
-    ""|*[[:space:]]*) emit "RULE-OK-REFUSED reason=ruling-id" 1 "--ruling must be a non-empty id without whitespace" ;;
-  esac
-  if [[ "$ruling" =~ ^[0-9]+$ ]]; then
-    ruling_is_comment=1
-  elif [[ "$ruling" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)#issuecomment-([0-9]+)$ ]]; then
-    ruling_is_comment=1
-    ruling_url_repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-    ruling_url_issue="${BASH_REMATCH[3]}"
-    ruling="${BASH_REMATCH[4]}"
-    if { [ "$ruling_url_repo" != "$repo" ] \
-      && { [[ "$repo" == */* ]] || [ "${ruling_url_repo##*/}" != "$repo" ]; }; } \
-      || [ "$ruling_url_issue" != "$issue" ]; then
-      emit "RULE-OK-REFUSED reason=comment-issue" 1 "ruling URL is not on $repo#$issue"
-    fi
-  elif [[ "$ruling" == https://* ]]; then
-    emit "RULE-OK-REFUSED reason=ruling-id" 1 "--ruling URL must be a GitHub issue-comment URL"
-  fi
-  if [ "$ruling_is_comment" -eq 1 ]; then
-    if [ -n "$comment" ] && [ "$comment" != "$ruling" ]; then
-      emit "RULE-OK-REFUSED reason=comment-id" 1 "--comment must match the comment named by --ruling"
-    fi
-    comment="$ruling"
-  else
-    case "$comment" in
-      ""|*[!0-9]*) emit "RULE-OK-REFUSED reason=comment-id" 1 "comment id must contain only digits" ;;
-    esac
-  fi
-
-  plan="$(t get plan 2>/dev/null || true)"
-  [ -n "$plan" ] && [ -r "$plan" ] || emit "RULE-OK-REFUSED reason=plan" 1 "no readable plan is recorded in state $state"
-  base="$(plan_base "$plan")"
-  [ -n "$base" ] || emit "RULE-OK-REFUSED reason=plan" 1 "plan $plan has no Base line"
-  plan_verdict_read "$tkt_state" "$state" "$plan" "$worktree"
-  [ "$plan_verdict" != ok ] || emit "RULE-OK-REFUSED reason=already-ok" 1 "the current plan already has plan_verdict ok"
-  journal_path="${state%.state}.journal"
-  if [ -r "$journal_path" ] && awk -v comment="$comment" '
-    $2 == "tkt-plan" && $3 == "rule-ok" {
-      for (i = 4; i <= NF; i++) if ($i == "comment=" comment) found = 1
-    }
-    END { exit !found }
-  ' "$journal_path"; then
-    emit "RULE-OK-REFUSED reason=comment-reused" 1 "comment $comment has already backed a rule-ok verdict"
-  fi
-
-  ferr="$(git -C "$worktree" fetch -q origin main 2>&1)" || emit "RULE-OK-REFUSED reason=stale-check" 1 "could not compare plan Files against origin/main" "$(head -n 1 <<<"$ferr")"
-  if ! plan_stale_stat "$plan" "$base" "$worktree"; then
-    emit "RULE-OK-REFUSED reason=stale-check" 1 "could not compare plan Files against origin/main" "$(head -n 1 "$tmp" 2>/dev/null || true)"
-  fi
-  if [ -n "$plan_stale_stat_output" ]; then
-    printf -v stale_route "run implement's stale-plan check, revise the plan, then tkt-plan %q set %q, then rerun: tkt-plan %q rule-ok --by %q --ruling %q --comment %q" "$state" "$plan" "$state" "$who" "$ruling" "$comment"
-    emit "RULE-OK-REFUSED reason=stale" 1 "$plan_stale_stat_output" "$stale_route"
-  fi
-
-  comment_json="$tmp.rule-ok-comment.json"
-  comment_error="$tmp.rule-ok-comment-error"
-  if ! check_ruling_comment "$comment" "$comment_json" "$comment_error"; then
-    case "$ruling_comment_failure" in
-      fetch) emit "RULE-OK-REFUSED reason=comment-fetch" 1 "$(ruling_comment_fetch_detail "could not verify that comment $comment belongs to $repo#$issue")" ;;
-      issue)
-        if [ "$ruling_is_comment" -eq 1 ]; then
-          printf -v rule_ok_route 'post the ruling on %s, then rerun tkt-plan %q rule-ok --by %q --ruling %s' "$repo#$issue" "$state" "$who" '<new comment id>'
-        else
-          printf -v rule_ok_route 'post the ruling on %s, then rerun tkt-plan %q rule-ok --by %q --ruling %q --comment %s' "$repo#$issue" "$state" "$who" "$ruling" '<new comment id>'
-        fi
-        emit "RULE-OK-REFUSED reason=comment-issue" 1 "comment $comment is not on $repo#$issue" "$rule_ok_route"
-        ;;
-      author)
-        emit "RULE-OK-REFUSED reason=ruling-author" 1 "comment $comment is not from a repository owner, member or collaborator" "$(rule_ok_author_route "$state" "$who" "$ruling")"
-        ;;
-      time) emit "RULE-OK-REFUSED reason=comment-time" 1 "comment $comment does not postdate the latest plan or stop verdict" ;;
-    esac
-  fi
-  if [ "$ruling_is_comment" -eq 0 ] \
-    && ! jq -e --arg ruling "$ruling" '.body | contains($ruling)' "$comment_json" >/dev/null 2>&1; then
-    rm -f "$comment_json" "$comment_error"
-    emit "RULE-OK-REFUSED reason=ruling-missing" 1 "comment $comment does not contain ruling id $ruling"
-  fi
-  rm -f "$comment_json" "$comment_error"
-
-  plan_verdict_write "$tkt_state" "$state" ok "$base" "$plan" "$worktree"
-  t set plan_verdict_by "$who"
-  t set plan_verdict_ruling "$ruling"
-  t set plan_verdict_comment "$comment"
-  t journal "tkt-plan rule-ok by=$who ruling=$ruling comment=$comment"
-  printf -v rule_ok_next 'next: tkt-build %q' "$state"
-  emit "RULE-OK by=$who ruling=$ruling comment=$comment" 0 "$rule_ok_next"
-}
-
-do_triaged() {
-  comment=""
-  while [ $# -gt 0 ]; do case "$1" in
-    --comment) [ $# -ge 2 ] || usage; comment="$2"; shift 2;;
-    *) usage;; esac; done
-  case "$comment" in
-    ""|*[!0-9]*) echo "tkt-plan: comment id must contain only digits" >&2; exit 2;;
-  esac
-  load_plan
-  comment_json="$tmp.triaged-comment.json"
-  comment_error="$tmp.triaged-comment-error"
-  if ! check_ruling_comment "$comment" "$comment_json" "$comment_error"; then
-    case "$ruling_comment_failure" in
-      fetch) emit "TRIAGED-REFUSED reason=ruling-source issue=$issue" 1 "$(ruling_comment_fetch_detail "could not verify that comment $comment belongs to $repo#$issue")" ;;
-      issue)
-        printf -v triaged_route 'post the ruling on %s, then rerun tkt-plan %q triaged --comment %s' "$repo#$issue" "$state" '<new comment id>'
-        emit "TRIAGED-REFUSED reason=ruling-source issue=$issue" 1 "comment $comment is not on $repo#$issue" "$triaged_route"
-        ;;
-      author)
-        emit "TRIAGED-REFUSED reason=ruling-author issue=$issue" 1 "comment $comment is not from a repository owner, member or collaborator" "$(triaged_author_route "$state")"
-        ;;
-      time) emit "TRIAGED-REFUSED reason=ruling-stale" 1 "comment $comment does not postdate the latest plan verdict" ;;
-    esac
-  fi
-  round="$(ronum)"
-  stored_verdict="$(t get plan_verdict 2>/dev/null || true)"
-  stored_hash="$(t get plan_verdict_hash 2>/dev/null || true)"
-  stored_base="$(t get plan_verdict_base 2>/dev/null || true)"
-  current_hash="$(git -C "$worktree" hash-object "$plan" 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
-  confirmed_for="$(t get confirmed_for 2>/dev/null || true)"
-  ruling_revision=0
-  accepted_diff=""
-
-  if [ "$stored_verdict" = lines ] && [ -z "$stored_hash" ]; then
-    emit "TRIAGED-REFUSED reason=snapshot-missing" 1 "$(triaged_lines_snapshot_missing_route "$state")"
-  fi
-  if [ -n "$stored_hash" ] && [ "$stored_hash" != "$current_hash" ]; then
-    case "$stored_hash" in
-      *[!0123456789abcdefABCDEF]*)
-        emit "TRIAGED-REFUSED reason=snapshot-missing" 1 "$(triaged_snapshot_unavailable_route "$state")"
-        ;;
-    esac
-    snapshot_file="$tmp.snapshot"
-    before_rest="$tmp.before-rest"
-    after_rest="$tmp.after-rest"
-    before_rulings="$tmp.before-rulings"
-    after_rulings="$tmp.after-rulings"
-    raw_diff="$tmp.diff"
-    outside_diff="$tmp.outside-diff"
-    comment_body="$tmp.comment-body"
-    normalized_comment="$tmp.comment-normalized"
-    if ! git -C "$worktree" cat-file blob "$stored_hash" >"$snapshot_file" 2>/dev/null; then
-      rm -f "$snapshot_file"
-      emit "TRIAGED-REFUSED reason=snapshot-missing" 1 "$(triaged_snapshot_unavailable_route "$state")"
-    fi
-    plan_without_rulings "$snapshot_file" >"$before_rest" || exit 2
-    plan_without_rulings "$plan" >"$after_rest" || exit 2
-    after_has_rulings=0
-    if plan_rulings_section "$snapshot_file" >"$before_rulings"; then :; fi
-    if plan_rulings_section "$plan" >"$after_rulings"; then after_has_rulings=1; fi
-    diff_rc=0
-    if diff -u "$snapshot_file" "$plan" >"$raw_diff"; then :; else diff_rc=$?; fi
-    [ "$diff_rc" -le 1 ] || { rm -f "$snapshot_file" "$before_rest" "$after_rest" "$before_rulings" "$after_rulings" "$raw_diff"; exit 2; }
-    diff_file="$(mktemp "$run/$namebase-ruling-diff.XXXXXX")" || exit 2
-    {
-      printf 'Plan diff after verdict %s (stored Base %s; current Base %s).\n' "$stored_hash" "${stored_base:-none}" "$base"
-      printf '%s\n' "--- plan at verdict $stored_hash" "+++ current plan $plan"
-      tail -n +3 "$raw_diff"
-    } >"$diff_file" || { rm -f "$snapshot_file" "$before_rest" "$after_rest" "$before_rulings" "$after_rulings" "$raw_diff" "$diff_file"; exit 2; }
-
-    if [ "$stored_base" = "$base" ] && [ "$after_has_rulings" -eq 1 ] && cmp -s "$before_rest" "$after_rest" && ! cmp -s "$before_rulings" "$after_rulings"; then
-      ruling_revision=1
-    elif [ "$stored_base" = "$base" ] && ! cmp -s "$before_rest" "$after_rest"; then
-      # Any edit within Files, Gate or Tasks still needs a Verifier, even if quoted.
-      protected_section_changed=0
-      if ! cmp -s <(plan_protected_sections "$snapshot_file") <(plan_protected_sections "$plan"); then
-        protected_section_changed=1
-      fi
-      diff_rc=0
-      if diff -u "$before_rest" "$after_rest" >"$outside_diff"; then :; else diff_rc=$?; fi
-      [ "$diff_rc" -le 1 ] || { rm -f "$snapshot_file" "$before_rest" "$after_rest" "$before_rulings" "$after_rulings" "$raw_diff" "$outside_diff" "$diff_file"; exit 2; }
-      jq -r '.body' "$comment_json" >"$comment_body" || { rm -f "$snapshot_file" "$before_rest" "$after_rest" "$before_rulings" "$after_rulings" "$raw_diff" "$outside_diff" "$comment_json" "$comment_body" "$comment_error" "$diff_file"; exit 2; }
-      normalize_ruling_lines <"$comment_body" >"$normalized_comment"
-      first_unmatched=""
-      while IFS= read -r changed_line; do
-        normalized_line="$(printf '%s\n' "$changed_line" | normalize_ruling_lines)"
-        [ -n "$normalized_line" ] || continue
-        if ! grep -Fqx -- "$normalized_line" "$normalized_comment"; then
-          first_unmatched="$changed_line"
-          break
-        fi
-      done < <(awk 'NR <= 2 && /^(---|\+\+\+)/ { next } /^[+-]/ { print substr($0, 2) }' "$outside_diff")
-      if [ -z "$first_unmatched" ] && [ "$protected_section_changed" -eq 0 ]; then
-        ruling_revision=1
-        accepted_diff="$diff_file"
-      fi
-    fi
-    if [ "$ruling_revision" -ne 1 ]; then
-      if [ "$round" -ge 2 ] || [ -n "$confirmed_for" ]; then
-        printf -v repair_command 'run tkt-plan %q grant-round --by %s --comment %s, then tkt-plan %q confirm --edits %q' "$state" '<who>' '<id>' "$state" "$diff_file"
-        repair_line="$repair_command"
-      else
-        printf -v verify_command 'tkt-plan %q verify --extra %q' "$state" "$diff_file"
-        repair_line="run one scoped Verifier pass: $verify_command"
-      fi
-      refusal_details=("$repair_line" "EXTRA diff: $diff_file")
-      [ -z "${first_unmatched:-}" ] || refusal_details+=("first unmatched line: $first_unmatched")
-      rm -f "$snapshot_file" "$before_rest" "$after_rest" "$before_rulings" "$after_rulings" "$raw_diff" "$outside_diff" "$comment_json" "$comment_body" "$normalized_comment" "$comment_error"
-      emit "TRIAGED-REFUSED reason=plan-changed" 1 "${refusal_details[@]}"
-    fi
-    rm -f "$snapshot_file" "$before_rest" "$after_rest" "$before_rulings" "$after_rulings" "$raw_diff" "$outside_diff" "$comment_json" "$comment_body" "$normalized_comment" "$comment_error"
-  fi
-
-  if [ -z "$confirmed_for" ] && [ "$round" -lt 2 ]; then
-    if [ "$ruling_revision" -eq 1 ]; then
-      case "$stored_verdict" in lines|ok) ;; *) emit "TRIAGED-REFUSED reason=rounds-open" 1;; esac
-    else
-      plan_verdict_read "$tkt_state" "$state" "$plan" "$worktree"
-      [ "$plan_verdict" = lines ] || emit "TRIAGED-REFUSED reason=rounds-open" 1
-    fi
-  fi
-  plan_verdict_write "$tkt_state" "$state" triaged "$base" "$plan" "$worktree"
-  t set plan_triage_comment "$comment"
-  [ -z "$accepted_diff" ] || emit "SET triaged=$comment plan-diff=$accepted_diff" 0
-  emit "SET triaged=$comment" 0
-}
-
-do_rule_questions() {
-  comment=""
-  while [ $# -gt 0 ]; do case "$1" in
-    --comment) [ $# -ge 2 ] || usage; comment="$2"; shift 2;;
-    *) usage;; esac; done
-  case "$comment" in
-    ""|*[!0-9]*) echo "tkt-plan: comment id must contain only digits" >&2; exit 2;;
-  esac
-  load_plan
-  questions="$(plan_open_questions "$plan")"
-  [ -n "$questions" ] || emit "QUESTIONS-REFUSED reason=none" 1 "the plan has no open questions"
-  comment_json="$tmp.rule-questions-comment.json"
-  comment_error="$tmp.rule-questions-comment-error"
-  if ! fetch_issue_comment "$comment" "$comment_json" "$comment_error"; then
-    case "$ruling_comment_failure" in
-      fetch)
-        emit "QUESTIONS-REFUSED reason=comment" 1 "$(ruling_comment_fetch_detail "could not read ruling comment $comment")"
-        ;;
-      issue)
-        printf -v questions_route 'post the answer on %s, then rerun tkt-plan %q rule-questions --comment %s' "$repo#$issue" "$state" '<new comment id>'
-        emit "QUESTIONS-REFUSED reason=comment" 1 "comment $comment is empty or does not belong to $repo#$issue" "$questions_route"
-        ;;
-      author)
-        emit "QUESTIONS-REFUSED reason=ruling-author" 1 "comment $comment is not from a repository owner, member or collaborator" "$(rule_questions_author_route "$state")"
-        ;;
-    esac
-  fi
-  if ! jq -e '
-    type == "object" and (.body | type == "string") and (.body | test("[^[:space:]]"))
-      and (.created_at | type == "string")
-  ' "$comment_json" >/dev/null 2>&1; then
-    rm -f "$comment_json" "$comment_error"
-    emit "QUESTIONS-REFUSED reason=comment" 1 "comment $comment is empty or does not belong to $repo#$issue"
-  fi
-  question_verdict_at="$(t get plan_questions_verdict_at 2>/dev/null || true)"
-  if [ -z "$question_verdict_at" ]; then
-    rm -f "$comment_json" "$comment_error"
-    printf -v questions_route 'run tkt-plan %q verify first; it records the QUESTIONS verdict without dispatching a Verifier, then post the answer' "$state"
-    emit "QUESTIONS-REFUSED reason=no-questions-verdict" 1 "no QUESTIONS verdict is recorded for the current plan" "$questions_route"
-  fi
-  if ! jq -e --arg verdict_at "$question_verdict_at" '
-    .created_at > $verdict_at
-  ' "$comment_json" >/dev/null 2>&1; then
-    rm -f "$comment_json" "$comment_error"
-    emit "QUESTIONS-REFUSED reason=comment-time" 1 "comment $comment predates the QUESTIONS verdict"
-  fi
-  question_hash="$(printf '%s\n' "$questions" | git -C "$worktree" hash-object --stdin 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
-  rm -f "$comment_json" "$comment_error"
-  plan_verdict_write "$tkt_state" "$state" questions "$base" "$plan" "$worktree"
-  t set plan_questions_comment "$comment"
-  t set plan_questions_hash "$question_hash"
-  printf -v questions_next_route 'next: tkt-plan %q verify' "$state"
-  emit "QUESTIONS-RECORDED comment=$comment" 0 "$questions_next_route"
 }
 
 do_post() {
@@ -1496,9 +925,7 @@ do_set() {
   # fresh budget from tkt-start --part <n>, not from a new path.
   if [ "$old_plan" != "$plan" ]; then
     clear_verdict
-    t set plan_stop_verdict_key ""; t set plan_stop_verdict_at ""
     t set build_stale_recovery_base ""; t set build_stale_recovery_plan_hash ""
-    t set plan_questions_comment ""; t set plan_questions_hash ""; t set plan_questions_verdict_at ""; t set plan_questions_verdict_hash ""
     t set verified_base ""; t set verified_plan_hash ""
     t set pack_plan_hash ""; t set last_report ""
     for s in verifier-r1 verifier-r2 confirm lane fix1 fix2 fix3; do t set "job.$s" ""; done
@@ -1527,14 +954,11 @@ do_replan() {
   # Job slots and findings first, round last: a half-done replan leaves
   # round non-empty and tkt-build refuses loudly instead of reusing a stale slot.
   # The verdict triple is the one plan-specific record tkt-build needs; the
-  # verifier snapshot, pack hash and triage comment are not part of PLAN-OK.
+  # verifier snapshot and pack hash are not part of PLAN-OK.
   t set verified_plan_hash ""
   t set pack_plan_hash ""
-  t set plan_stop_verdict_key ""
-  t set plan_stop_verdict_at ""
   t set build_stale_recovery_base ""
   t set build_stale_recovery_plan_hash ""
-  t set plan_triage_comment ""
   t set job.lane ""
   t set job.fix1 ""
   t set job.fix2 ""
@@ -1548,4 +972,4 @@ do_replan() {
 }
 
 case "$sub" in
-  verify) do_verify "$@";; confirm) do_confirm "$@";; grant-round) do_grant "$@";; rule-ok) do_rule_ok "$@";; triaged) do_triaged "$@";; rule-questions) do_rule_questions "$@";; post) do_post "$@";; set) do_set "$@";; replan) do_replan "$@";; *) usage;; esac
+  verify) do_verify "$@";; confirm) do_confirm "$@";; post) do_post "$@";; set) do_set "$@";; replan) do_replan "$@";; *) usage;; esac

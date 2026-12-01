@@ -51,7 +51,7 @@ case "$sub" in
   *) echo "unexpected tkt-plan subcommand: $sub" >&2; exit 2 ;;
 esac
 case "$verdict" in
-  SET) state_set "$state" plan_verdict triaged ;;
+  SET) state_set "$state" plan_verdict skipped ;;
   PLAN-OK) state_set "$state" plan_verdict ok ;;
   LINES) state_set "$state" plan_verdict lines ;;
   STALE) state_set "$state" plan_verdict stale ;;

@@ -308,7 +308,7 @@ while :; do
     *)
       plan_verdict="$(get plan_verdict)"
       case "$plan_verdict" in
-        ok|triaged|skipped|lines)
+        ok|skipped|lines)
           if plan_posted; then
             tool=tkt-build
           else

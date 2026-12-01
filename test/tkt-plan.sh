@@ -221,15 +221,7 @@ set -uo pipefail
 printf 'gh|%s\n' "\$*" >>"$T/gh.log"
 if [ "\${1:-}" = api ]; then
   case "\${2:-}" in
-    repos/*/issues/comments/*)
-      if [ -f "$T/api-fail" ]; then echo 'gh: simulated ruling comment fetch failure' >&2; exit 1; fi
-      comment_file="$T/comment-\${2##*/}.json"
-      if [ -f "\$comment_file" ]; then cat "\$comment_file"; exit 0; fi
-      [ -f "$T/comment.json" ] || exit 1
-      cat "$T/comment.json"
-      exit 0
-      ;;
-    *) echo "gh stub: unexpected API endpoint \${2:-}" >&2; exit 2 ;;
+   *) echo "gh stub: unexpected API endpoint \${2:-}" >&2; exit 2 ;;
   esac
 fi
 mode="\$(cat "$T/ghmode")"
@@ -312,8 +304,6 @@ setup_case() {
     printf 'plan=%s\n' "$CDIR/plan.md"
     printf 'model.verifier=%s\n' test-model
   } >"$S"
-  rm -f "$T"/comment-*.json "$T/api-fail" "$T/hash-object-fail"
-  set_ruling_comment 'Valid OWNER grant comment.'
 }
 
 # Point the case plan at the current HEAD, so the stale check passes.
@@ -349,16 +339,6 @@ expect_verdict() {
 
 state_get() { bash "$TKT_STATE" "$S" get "$1" 2>/dev/null || true; }
 
-set_ruling_comment() {
-  local body="$1" created_at="${2:-2099-01-01T00:00:00Z}" comment_issue="${3:-518}" author_association="${4:-OWNER}" comment_file="${5:-$T/comment.json}"
-  jq -n --arg body "$body" --arg url "https://api.github.com/repos/switchyard/issues/$comment_issue" --arg created_at "$created_at" --arg author_association "$author_association" '{body:$body,author_association:$author_association,issue_url:$url,created_at:$created_at}' >"$comment_file"
-}
-
-seed_triaged_stop() {
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2000-01-01T00:00:00Z || fail "seed prior triaged stop timestamp"
-  set_ruling_comment 'Ruling for the open line.'
-}
-
 expect_plan_verdict() {
   [ "$(state_get plan_verdict)" = "$1" ] || fail "$3: plan_verdict is [$(state_get plan_verdict)], expected [$1]"
   [ "$(state_get plan_verdict_base)" = "$2" ] || fail "$3: plan_verdict_base is [$(state_get plan_verdict_base)], expected [$2]"
@@ -375,56 +355,6 @@ expect_current_plan_verdict_hash() {
 : >"$T/stub.log"
 
 if [ -z "${TKT_PLAN_TEST_ONLY:-}" ]; then
-setup_case questions-fetch-failure
-rebase_plan
-cat >>"$CDIR/plan.md" <<'EOF'
-
-## Open questions
-
-1. Which documented fallback applies?
-EOF
-: >"$T/api-fail"
-run_plan rule-questions --comment 654320
-rm -f "$T/api-fail"
-[ "$RC" -eq 1 ] || fail "rule-questions fetch failure exits 1 (rc=$RC)"
-expect_verdict "TKT tkt-plan QUESTIONS-REFUSED reason=comment log=*" "rule-questions fetch failure"
-grep -Fq 'could not read ruling comment 654320: gh: simulated ruling comment fetch failure' <<<"$OUT" || fail "rule-questions fetch refusal prints the first gh stderr line"
-
-setup_case questions-hash-object-failure
-rebase_plan
-cat >>"$CDIR/plan.md" <<'EOF'
-
-## Open questions
-
-1. Which documented fallback applies?
-EOF
-run_plan verify
-[ "$RC" -eq 1 ] || fail "hash-object-failure records the QUESTIONS verdict"
-set_ruling_comment 'Use the documented fallback.' '2099-01-01T00:00:00Z'
-: >"$T/hash-object-fail"
-run_plan rule-questions --comment 654321
-rm -f "$T/hash-object-fail"
-[ "$RC" -eq 2 ] || fail "rule-questions hash-object failure exits 2 (rc=$RC)"
-[ -z "$(find "$T/tmp" -type f -name 'tkt-plan.*' -print -quit)" ] || fail "tkt-plan EXIT trap removes its suffixed temporary files"
-
-# --- open planner questions with no recorded QUESTIONS verdict get the verify route ---
-setup_case questions-no-verdict
-rebase_plan
-cat >>"$CDIR/plan.md" <<'EOF'
-
-## Open questions
-
-1. Which documented fallback applies?
-EOF
-[ -z "$(state_get plan_questions_verdict_at)" ] || fail "questions-no-verdict starts without a QUESTIONS timestamp"
-set_ruling_comment 'Use the documented fallback.'
-run_plan rule-questions --comment 654322
-[ "$RC" -eq 1 ] || fail "rule-questions without a QUESTIONS verdict exits 1 (rc=$RC)"
-expect_verdict "TKT tkt-plan QUESTIONS-REFUSED reason=no-questions-verdict log=*" "missing QUESTIONS verdict"
-grep -Fq 'no QUESTIONS verdict is recorded for the current plan' <<<"$OUT" || fail "missing QUESTIONS verdict explains that no verdict is recorded for the current plan"
-grep -Fq "run tkt-plan $S verify first; it records the QUESTIONS verdict without dispatching a Verifier, then post the answer" <<<"$OUT" || fail "missing QUESTIONS verdict prints the verify-first route"
-
-# --- open planner questions stop before a Verifier until one ruling is recorded ---
 setup_case questions-stop
 rebase_plan
 cat >>"$CDIR/plan.md" <<'EOF'
@@ -440,45 +370,25 @@ run_plan verify
 expect_verdict "TKT tkt-plan QUESTIONS log=*" "open questions stop"
 grep -Fq 'Which fallback applies when the primary path is missing?' <<<"$OUT" || fail "QUESTIONS prints the first question"
 grep -Fq 'Should the planner resume automatically after a plan-check failure?' <<<"$OUT" || fail "QUESTIONS prints the second question"
+grep -Fq "resolve the open questions in $CDIR/plan.md" <<<"$OUT" || fail "QUESTIONS routes the reader to resolve questions in the plan"
+grep -Fq "then rerun: tkt-plan $S verify" <<<"$OUT" || fail "QUESTIONS prints the verify route"
 expect_plan_verdict questions "$(cat "$CDIR/base")" "open questions stop"
-[ -n "$(state_get plan_questions_verdict_at)" ] || fail "QUESTIONS records its verdict timestamp"
 [ -z "$(state_get verifier_round)" ] || fail "QUESTIONS does not spend a Verifier round"
 [ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 0 ] || fail "QUESTIONS starts no Verifier"
-first_verdict_at="$(state_get plan_questions_verdict_at)"
-sleep 1
-run_plan verify
-[ "$RC" -eq 1 ] || fail "rerun verify with open questions stops again (rc=$RC)"
-[ "$(state_get plan_questions_verdict_at)" = "$first_verdict_at" ] || fail "rerun verify keeps the first QUESTIONS verdict time"
 
-jq -n --arg body 'Use the documented fallback when the primary path is missing. Resume the planner once after a plan-check failure.' --arg url 'https://api.github.com/repos/switchyard/issues/518' --arg created_at '2000-01-01T00:00:00Z' '{body:$body,author_association:"OWNER",issue_url:$url,created_at:$created_at}' >"$T/comment.json"
-run_plan rule-questions --comment 654321
-[ "$RC" -eq 1 ] || fail "ruling comment before the QUESTIONS verdict is refused (rc=$RC)"
-expect_verdict "TKT tkt-plan QUESTIONS-REFUSED reason=comment-time log=*" "reject pre-verdict ruling comment"
-[ -z "$(state_get plan_questions_comment)" ] || fail "pre-verdict comment is not recorded as a ruling"
-for assoc in NONE CONTRIBUTOR; do
-  set_ruling_comment 'Use the documented fallback when the primary path is missing. Resume the planner once after a plan-check failure.' '2099-01-01T00:00:00Z' 518 "$assoc"
-  run_plan rule-questions --comment 654321
-  [ "$RC" -eq 1 ] || fail "$assoc author ruling comment is refused (rc=$RC)"
-  expect_verdict "TKT tkt-plan QUESTIONS-REFUSED reason=ruling-author log=*" "reject $assoc author ruling comment"
-  grep -Fq "post the answer from an owner, member or collaborator account, then rerun tkt-plan $S rule-questions --comment <new comment id>" <<<"$OUT" || fail "$assoc author refusal prints the rule-questions route with the new comment placeholder"
-  [ -z "$(state_get plan_questions_comment)" ] || fail "$assoc author comment is not recorded as a ruling"
-  [ -z "$(state_get plan_questions_hash)" ] || fail "$assoc author comment does not record a question hash"
-done
-set_ruling_comment 'Use the documented fallback when the primary path is missing. Resume the planner once after a plan-check failure.' '2099-01-01T00:00:00Z' 519
-run_plan rule-questions --comment 654321
-[ "$RC" -eq 1 ] || fail "rule-questions refuses an answer from another issue"
-expect_verdict "TKT tkt-plan QUESTIONS-REFUSED reason=comment log=*" "rule-questions issue refusal"
-grep -Fq "post the answer on switchyard#518, then rerun tkt-plan $S rule-questions --comment <new comment id>" <<<"$OUT" || fail "rule-questions issue refusal prints its route with the new comment placeholder"
-jq -n --arg body 'Use the documented fallback when the primary path is missing. Resume the planner once after a plan-check failure.' --arg url 'https://api.github.com/repos/switchyard/issues/518' --arg created_at '2099-01-01T00:00:00Z' '{body:$body,author_association:"OWNER",issue_url:$url,created_at:$created_at}' >"$T/comment.json"
-run_plan rule-questions --comment 654321
-[ "$RC" -eq 0 ] || fail "record ruling for all questions (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan QUESTIONS-RECORDED comment=654321 log=*" "record ruling for all questions"
-[ "$(state_get plan_questions_comment)" = 654321 ] || fail "the ruling comment id is recorded"
+awk '
+  /^## Open questions[[:space:]]*$/ { in_questions=1; next }
+  /^## / && in_questions { in_questions=0 }
+  !in_questions { print }
+' "$CDIR/plan.md" >"$CDIR/plan.tmp" || fail "remove resolved questions"
+mv "$CDIR/plan.tmp" "$CDIR/plan.md" || fail "save resolved questions"
+printf '\n## Open questions\n\nnone\n' >>"$CDIR/plan.md"
 run_plan verify
-[ "$RC" -eq 0 ] || fail "verify continues after ruling (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "verify continues after ruling"
-[ "$(state_get verifier_round)" = 1 ] || fail "verify after ruling runs the first Verifier round"
-[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 1 ] || fail "verify after ruling starts one Verifier"
+[ "$RC" -eq 0 ] || fail "verify continues after questions are resolved in the plan (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "verify after resolving questions in plan"
+[ "$(state_get verifier_round)" = 1 ] || fail "verify after resolving questions runs the first Verifier round"
+[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 1 ] || fail "verify after resolving questions starts one Verifier"
+: >"$T/stub.log"
 
 # An empty questions section and a section containing only `none` both pass through.
 setup_case questions-empty
@@ -491,7 +401,7 @@ EOF
 run_plan verify
 [ "$RC" -eq 0 ] || fail "empty questions section continues verify (rc=$RC)"
 expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "empty questions section"
-[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 2 ] || fail "empty questions section starts Verifier"
+[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 1 ] || fail "empty questions section starts Verifier"
 
 setup_case questions-none
 rebase_plan
@@ -699,58 +609,6 @@ run_plan confirm --edits "$CDIR/edits.md"
 [ "$RC" -eq 0 ] || fail "confirm after PLAN-CHECK exits 0 (rc=$RC)"
 [ "$(grep -c '^job|' "$T/stub.log" || true)" -eq "$((jobs_before + 1))" ] || fail "confirm after PLAN-CHECK runs a job"
 [ "$(bash "$TKT_STATE" "$S" get confirmed_for)" = "2" ] || fail "confirm after PLAN-CHECK records the round"
-
-setup_case confirm-plan-check-grant
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 2 || fail "confirm-plan-check-grant seed round"
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "confirm-plan-check-grant seed confirm"
-bash "$TKT_STATE" "$S" set granted_by switchyard || fail "confirm-plan-check-grant seed author"
-bash "$TKT_STATE" "$S" set granted_comment 1234 || fail "confirm-plan-check-grant seed comment"
-printf 'ok' >"$T/mode"
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-printf 'lines' >"$T/pcmode"
-jobs_before="$(grep -c '^job|' "$T/stub.log" || true)"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 1 ] || fail "granted confirm PLAN-CHECK exits 1"
-expect_verdict "TKT tkt-plan PLAN-CHECK report_lines=2 log=*" "granted confirm PLAN-CHECK"
-[ "$(grep -c '^job|' "$T/stub.log" || true)" = "$jobs_before" ] || fail "granted confirm PLAN-CHECK starts no job"
-[ "$(bash "$TKT_STATE" "$S" get confirmed_for)" = "2" ] || fail "granted confirm PLAN-CHECK preserves the prior confirm"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "granted confirm PLAN-CHECK leaves the grant pending"
-printf 'ok' >"$T/pcmode"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "granted confirm after PLAN-CHECK exits 0 (rc=$RC)"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "granted confirm after PLAN-CHECK uses the grant"
-: >"$T/stub.log"
-
-# --- a refused verify keeps the verdict a granted confirm wrote (#1491) ---
-# fiber #4234: ROUND-LIMIT, granted confirm PLAN-OK, a later grant, verify
-# ROUND-LIMIT again, then post failed verdict=none: the refused verify had
-# blanked the verdict on entry before it refused.
-setup_case post-after-granted-confirm
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 2 || fail "post-after-granted-confirm seed round"
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "post-after-granted-confirm seed confirm"
-bash "$TKT_STATE" "$S" set granted_by flywheel || fail "post-after-granted-confirm seed author"
-bash "$TKT_STATE" "$S" set granted_comment 111 || fail "post-after-granted-confirm seed comment"
-printf 'ok' >"$T/mode"
-run_plan verify
-expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "post-after-granted-confirm first verify"
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-run_plan confirm --edits "$CDIR/edits.md"
-expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "post-after-granted-confirm confirm"
-expect_plan_verdict ok "$(cat "$CDIR/base")" "post-after-granted-confirm confirm verdict"
-run_plan grant-round --by flywheel --comment 222 --ruling 222
-expect_verdict "TKT tkt-plan SET grant=flywheel:222 log=*" "post-after-granted-confirm grant"
-jobs_before="$(grep -c '^job|' "$T/stub.log" || true)"
-run_plan verify
-expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "post-after-granted-confirm second verify"
-[ "$(grep -c '^job|' "$T/stub.log" || true)" = "$jobs_before" ] || fail "post-after-granted-confirm ROUND-LIMIT starts no job"
-expect_plan_verdict ok "$(cat "$CDIR/base")" "post-after-granted-confirm ROUND-LIMIT keeps the verdict"
-expect_current_plan_verdict_hash "post-after-granted-confirm ROUND-LIMIT keeps the hash"
-run_plan post
-[ "$RC" -eq 0 ] || fail "post-after-granted-confirm post exits 0 (rc=$RC): $(first_line)"
-expect_verdict "TKT tkt-plan POSTED urls=* log=*" "post-after-granted-confirm post"
-: >"$T/stub.log"
 
 # --- tkt-job brief-lint refusals keep their status through tkt-plan verify ---
 setup_case brief-lint
@@ -1005,313 +863,6 @@ run_plan verify
 [ "$RC" -eq 1 ] || fail "round-confirm-ok verify limit exits 1"
 grep -qx 'none' <<<"$OUT" || fail "latest PLAN OK confirm report replaces prior lines"
 
-# --- a grant records one extra confirm round and validates its inputs ---
-setup_case grant-valid
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-valid seed confirm"
-run_plan grant-round --by switchyard --comment 1234
-[ "$RC" -eq 0 ] || fail "valid grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan SET grant=switchyard:1234 log=*" "valid grant"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard" ] || fail "valid grant records the author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "1234" ] || fail "valid grant records the comment"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "valid grant starts unused"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "plain grant has no owner approval"
-
-grant_refusal_setup() {
-  local label="$1" with_prior_grant="${2:-no}"
-  setup_case "$label"
-  rebase_plan
-  bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "$label seed confirm"
-  if [ "$with_prior_grant" = yes ]; then
-    bash "$TKT_STATE" "$S" set granted_by previous || fail "$label seed existing grant author"
-    bash "$TKT_STATE" "$S" set granted_comment previous-comment || fail "$label seed existing grant comment"
-    bash "$TKT_STATE" "$S" set granted_used 1 || fail "$label seed consumed grant"
-    bash "$TKT_STATE" "$S" add grant 'round=2 by=previous via= comment=previous-comment ruling=' || fail "$label seed grant list"
-  fi
-  grant_before_by="$(state_get granted_by)"
-  grant_before_comment="$(state_get granted_comment)"
-  grant_before_list="$(bash "$TKT_STATE" "$S" list grant)"
-}
-
-grant_refusal_expect() {
-  local label="$1" reason="$2" failed_detail="$3" route="$4"
-  [ "$RC" -eq 1 ] || fail "$label refuses invalid comment (rc=$RC): $OUT"
-  expect_verdict "TKT tkt-plan GRANT-REFUSED reason=$reason log=*" "$label"
-  grep -Fq "$failed_detail" <<<"$OUT" || fail "$label names the failed id: $OUT"
-  [ -z "$route" ] || grep -Fq "$route" <<<"$OUT" || fail "$label prints a runnable route: $OUT"
-  [ "$(state_get granted_by)" = "$grant_before_by" ] || fail "$label changes granted_by"
-  [ "$(state_get granted_comment)" = "$grant_before_comment" ] || fail "$label changes granted_comment"
-  [ "$(bash "$TKT_STATE" "$S" list grant)" = "$grant_before_list" ] || fail "$label changes the grant list"
-}
-
-# A grant comment must be fetched, belong to this issue and have an authorized author.
-grant_refusal_setup grant-missing-comment
-rm -f "$T/comment.json"
-run_plan grant-round --by switchyard --comment 9001
-grant_refusal_expect 'grant-missing-comment' comment-fetch 'could not verify that comment 9001' "post the grant as a comment on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment 9001"
-
-grant_refusal_setup grant-fetch-failure
-: >"$T/api-fail"
-run_plan grant-round --by switchyard --comment 9001
-rm -f "$T/api-fail"
-grant_refusal_expect 'grant-fetch-failure' comment-fetch 'could not verify that comment 9001 belongs to switchyard#518: gh: simulated ruling comment fetch failure' "post the grant as a comment on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment 9001"
-
-grant_refusal_setup grant-comment-other-issue
-set_ruling_comment 'Grant this extra confirm round.' 2099-01-01T00:00:00Z 519
-run_plan grant-round --by switchyard --comment 9001
-grant_refusal_expect 'grant-comment-other-issue' comment-issue 'comment 9001 is not on switchyard#518' "post the grant as a comment on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment <new comment id>"
-
-grant_refusal_setup grant-comment-author-none
-set_ruling_comment 'Grant this extra confirm round.' 2099-01-01T00:00:00Z 518 NONE
-run_plan grant-round --by switchyard --comment 9001
-grant_refusal_expect 'grant-comment-author-none' comment-author 'comment 9001 is not from a repository owner' "post the grant as a comment on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment <new comment id>"
-
-grant_refusal_setup grant-ruling-author-none yes
-set_ruling_comment 'Grant this extra confirm round.'
-set_ruling_comment 'The ruling comment is not from a trusted author.' 2099-01-01T00:00:00Z 518 NONE "$T/comment-9002.json"
-run_plan grant-round --by switchyard --comment 9001 --ruling 9002
-grant_refusal_expect 'grant-ruling-author-none' ruling-author 'ruling comment 9002 is not from a repository owner' "post the grant and ruling as comments on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment 9001 --ruling <new comment id>"
-
-grant_refusal_setup grant-ruling-other-issue yes
-set_ruling_comment 'The ruling comment is on another issue.' 2099-01-01T00:00:00Z 519 NONE "$T/comment-9002.json"
-run_plan grant-round --by switchyard --comment 9001 --ruling 9002
-grant_refusal_expect 'grant-ruling-other-issue' ruling-issue 'ruling comment 9002 is not on switchyard#518' "post the grant and ruling as comments on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment 9001 --ruling <new comment id>"
-
-grant_refusal_setup grant-ruling-before-verdict yes
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "grant-ruling-before-verdict seed plan verdict time"
-bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2010-01-01T00:00:00Z || fail "grant-ruling-before-verdict seed stop verdict time"
-set_ruling_comment 'A ruling comment posted at the stop verdict time.' 2010-01-01T00:00:00Z 518 OWNER "$T/comment-9002.json"
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment 9001 --ruling 9002
-grant_refusal_expect 'grant-ruling-before-verdict' comment-time 'ruling comment 9002 does not postdate the latest plan or stop verdict' ''
-! grep -Fq 'then rerun:' <<<"$OUT" || fail "grant-ruling-before-verdict uses the same route as rule-ok"
-
-# A comment already recorded in a grant cannot be reused, even with a new ruling.
-grant_refusal_setup grant-comment-reused
-bash "$TKT_STATE" "$S" add grant 'round=2 by=previous via= comment=9001 ruling=' || fail "grant-comment-reused seed grant list"
-grant_before_by="$(state_get granted_by)"
-grant_before_comment="$(state_get granted_comment)"
-grant_before_list="$(bash "$TKT_STATE" "$S" list grant)"
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment 9001 --ruling 9002
-grant_refusal_expect 'grant-comment-reused' comment-reused 'comment 9001 has already backed a grant' "post the grant and ruling as comments on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment <new comment id> --ruling 9002"
-[ ! -s "$T/gh.log" ] || fail "grant-comment-reused checks the reused id before fetching comments"
-
-# A shared prefix is not a reused comment id.
-setup_case grant-comment-prefix
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-comment-prefix seed confirm"
-bash "$TKT_STATE" "$S" add grant 'round=2 by=previous via= comment=12 ruling=' || fail "grant-comment-prefix seed grant list"
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment 123
-[ "$RC" -eq 0 ] || fail "grant-comment-prefix accepts comment 123 after comment 12 (rc=$RC): $OUT"
-expect_verdict "TKT tkt-plan SET grant=switchyard:123 log=*" "grant-comment-prefix"
-[ -s "$T/gh.log" ] || fail "grant-comment-prefix fetches the distinct comment id"
-
-# A ruling comment posted after the latest stop verdict is accepted.
-setup_case grant-ruling-after-verdict
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-ruling-after-verdict seed confirm"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "grant-ruling-after-verdict seed plan verdict time"
-bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2010-01-01T00:00:00Z || fail "grant-ruling-after-verdict seed stop verdict time"
-set_ruling_comment 'Fresh ruling comment.' 2011-01-01T00:00:00Z 518 OWNER "$T/comment-9002.json"
-run_plan grant-round --by switchyard --comment 9001 --ruling 9002
-[ "$RC" -eq 0 ] || fail "grant-ruling-after-verdict accepts a fresh ruling comment (rc=$RC): $OUT"
-expect_verdict "TKT tkt-plan SET grant=switchyard:9001 log=*" "grant-ruling-after-verdict"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = 9001 ] || fail "grant-ruling-after-verdict records the grant comment"
-
-setup_case grant-invalid
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-invalid seed confirm"
-bash "$TKT_STATE" "$S" set granted_by "" || fail "grant-invalid seed empty grant"
-grant_usage_case() {
-  local label="$1"
-  shift
-  run_plan grant-round "$@"
-  [ "$RC" -eq 2 ] || fail "$label exits 2 (rc=$RC)"
-  grep -q '^usage: tkt-plan' "$CDIR/stderr.txt" || fail "$label prints usage"
-  [ -z "$(bash "$TKT_STATE" "$S" get granted_by 2>/dev/null || true)" ] || fail "$label leaves granted_by unchanged"
-}
-grant_usage_case 'missing --by' --comment 1234
-grant_usage_case 'missing --comment' --by switchyard
-grant_usage_case 'empty --by' --by '' --comment 1234
-grant_usage_case 'empty --comment' --by switchyard --comment ''
-grant_usage_case 'space in --by' --by 'a b' --comment 1234
-grant_usage_case 'space in --comment' --by switchyard --comment 'x y'
-grant_usage_case 'tab in --comment' --by switchyard --comment $'x\ty'
-grant_usage_case 'empty --ruling' --by switchyard --comment 1234 --ruling ''
-grant_usage_case 'missing --ruling value' --by switchyard --comment 1234 --ruling
-grant_usage_case 'unknown flag' --by switchyard --comment 1234 --other
-grant_usage_case 'stray argument' --by switchyard --comment 1234 extra
-
-setup_case grant-pending
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-pending seed confirm"
-bash "$TKT_STATE" "$S" set granted_by switchyard || fail "grant-pending seed grant author"
-bash "$TKT_STATE" "$S" set granted_comment 1234 || fail "grant-pending seed grant comment"
-run_plan grant-round --by switchyard --comment 5678
-[ "$RC" -eq 2 ] || fail "second pending grant exits 2"
-grep -q 'switchyard:1234' "$CDIR/stderr.txt" || fail "pending grant error names the existing grant"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard" ] || fail "pending grant keeps the first author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "1234" ] || fail "pending grant keeps the first comment"
-
-# --- grant-round rejects a ruling name before attempting to fetch it ---
-setup_case grant-non-numeric-ruling
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-non-numeric-ruling seed confirm"
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment 9001 --ruling RULING-4685-3
-[ "$RC" -eq 1 ] || fail "grant-non-numeric-ruling refuses the rule-ok ruling name (rc=$RC): $OUT"
-expect_verdict "TKT tkt-plan GRANT-REFUSED reason=ruling-id log=*" "grant-non-numeric-ruling"
-grep -Fq "grant-round --ruling takes the ruling comment's numeric id (for example --ruling 6879037718)" <<<"$OUT" || fail "grant-non-numeric-ruling explains the numeric comment id: $OUT"
-grep -Fq "then rerun: tkt-plan $S grant-round --by switchyard --comment 9001 --ruling <ruling comment id>" <<<"$OUT" || fail "grant-non-numeric-ruling prints the ruling comment id placeholder: $OUT"
-! grep -Fq "then rerun: tkt-plan $S grant-round --by switchyard --comment 9001 --ruling RULING-4685-3" <<<"$OUT" || fail "grant-non-numeric-ruling does not repeat the refused value: $OUT"
-[ ! -s "$T/gh.log" ] || fail "grant-non-numeric-ruling makes no gh call"
-
-setup_case grant-second-used
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-second-used seed confirm"
-bash "$TKT_STATE" "$S" set granted_by old-grant || fail "grant-second-used seed old grant author"
-bash "$TKT_STATE" "$S" set granted_comment 99 || fail "grant-second-used seed old grant comment"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "grant-second-used seed used"
-run_plan grant-round --by switchyard --comment 5678
-[ "$RC" -eq 2 ] || fail "second used grant exits 2 (rc=$RC)"
-grep -q 'old-grant:99' "$CDIR/stderr.txt" || fail "used grant refusal names the existing grant"
-grep -Fq 'a later grant needs a ruling: use --ruling <ruling comment id>' "$CDIR/stderr.txt" || fail "used grant refusal names the ruling comment id"
-grep -qi 'owner' "$CDIR/stderr.txt" && fail "used grant refusal has no owner wording: $(cat "$CDIR/stderr.txt")"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "old-grant" ] || fail "used grant refusal keeps the first author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "99" ] || fail "used grant refusal keeps the first comment"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "used grant refusal keeps used state"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "used grant refusal leaves owner empty"
-
-setup_case grant-ruling
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-ruling seed confirm"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "grant-ruling seed plan verdict time"
-bash "$TKT_STATE" "$S" set granted_by 'old:by' || fail "grant-ruling seed old grant author"
-bash "$TKT_STATE" "$S" set granted_comment 'x:y' || fail "grant-ruling seed old grant comment"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "grant-ruling seed used"
-run_plan grant-round --by 'switchyard:bot' --comment 'abc:def' --ruling 1001
-[ "$RC" -eq 0 ] || fail "ruling grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan SET grant=switchyard:bot:abc:def log=*" "ruling grant"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard:bot" ] || fail "ruling grant records the author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "abc:def" ] || fail "ruling grant records the comment"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "ruling grant writes no granted_owner"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "ruling grant starts unused"
-bash "$TKT_STATE" "$S" list grant | grep -q 'round=3 by=switchyard:bot.*comment=abc:def.*ruling=1001' || fail "ruling grant records round, grantor and comment"
-bash "$TKT_STATE" "$S" list grant | grep -q 'via=ruling' || fail "ruling grant records the ruling flag"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "ruling consume the grant"
-run_plan grant-round --by later --comment later
-[ "$RC" -eq 2 ] || fail "third grant without a ruling exits 2"
-grep -q 'switchyard:bot' "$CDIR/stderr.txt" || fail "third grant refusal names the latest author"
-grep -q 'abc:def' "$CDIR/stderr.txt" || fail "third grant refusal names the latest comment"
-grep -Fq 'a later grant needs a ruling: use --ruling <ruling comment id>' "$CDIR/stderr.txt" || fail "third grant refusal names the ruling comment id"
-grep -qi 'owner' "$CDIR/stderr.txt" && fail "third grant refusal has no owner wording: $(cat "$CDIR/stderr.txt")"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "third grant refusal writes no granted_owner"
-
-setup_case grant-first-ruling
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-first-ruling seed confirm"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "grant-first-ruling seed plan verdict time"
-run_plan grant-round --by switchyard --comment first --ruling 2002
-[ "$RC" -eq 0 ] || fail "first ruling grant exits 0 (rc=$RC)"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "first grant writes no granted_owner"
-bash "$TKT_STATE" "$S" list grant | grep -q 'via=ruling.*ruling=2002' || fail "first grant records the ruling flag"
-
-# --- a used ruling id cannot authorize another grant, but a shared prefix can ---
-setup_case grant-ruling-reused
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-ruling-reused seed confirm"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "grant-ruling-reused seed plan verdict time"
-run_plan grant-round --by switchyard --comment first --ruling 21
-[ "$RC" -eq 0 ] || fail "grant-ruling-reused first grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "grant-ruling-reused consume first grant"
-run_plan grant-round --by switchyard --comment second --ruling 2
-[ "$RC" -eq 0 ] || fail "grant-ruling-reused allows a distinct id sharing a prefix (rc=$RC): $(cat "$CDIR/stderr.txt")"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "grant-ruling-reused consume second grant"
-cp "$S" "$CDIR/state.before-first-ruling-reuse"
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment third --ruling 21
-[ "$RC" -eq 1 ] || fail "grant-ruling-reused refuses a later grant that reuses the first grant's ruling id (rc=$RC): $OUT"
-expect_verdict "TKT tkt-plan GRANT-REFUSED reason=ruling-reused log=*" "grant-ruling-reused first id"
-cmp -s "$CDIR/state.before-first-ruling-reuse" "$S" || fail "grant-ruling-reused first-id reuse writes no state"
-[ ! -s "$T/gh.log" ] || fail "grant-ruling-reused first-id reuse makes no gh call"
-cp "$S" "$CDIR/state.before-reused-ruling"
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment third --ruling 2
-[ "$RC" -eq 1 ] || fail "grant-ruling-reused refuses the second grant with the same ruling id (rc=$RC): $OUT"
-expect_verdict "TKT tkt-plan GRANT-REFUSED reason=ruling-reused log=*" "grant-ruling-reused"
-grep -Fq 'ruling 2 has already backed a grant' <<<"$OUT" || fail "grant-ruling-reused explains the reused ruling id: $OUT"
-grep -Fq "post the grant and ruling as comments on switchyard#518 from an owner, member or collaborator, then rerun: tkt-plan $S grant-round --by switchyard --comment third --ruling <new comment id>" <<<"$OUT" || fail "grant-ruling-reused prints the replacement route: $OUT"
-cmp -s "$CDIR/state.before-reused-ruling" "$S" || fail "grant-ruling-reused writes no state"
-[ ! -s "$T/gh.log" ] || fail "grant-ruling-reused checks the reused id before fetching comments"
-# An identical rerun (comment and ruling both recorded) still refuses with ruling-reused.
-: >"$T/gh.log"
-run_plan grant-round --by switchyard --comment first --ruling 21
-[ "$RC" -eq 1 ] || fail "grant-ruling-reused refuses an identical rerun (rc=$RC): $OUT"
-expect_verdict "TKT tkt-plan GRANT-REFUSED reason=ruling-reused log=*" "grant-ruling-reused identical rerun"
-cmp -s "$CDIR/state.before-reused-ruling" "$S" || fail "grant-ruling-reused identical rerun writes no state"
-[ ! -s "$T/gh.log" ] || fail "grant-ruling-reused identical rerun makes no gh call"
-
-# --- a second and a third grant with --ruling each re-arm the pending grant ---
-setup_case grant-ruling-repeat
-rebase_plan
-printf 'ok' >"$T/mode"
-run_plan verify
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat verify 1 exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-run_plan verify
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat verify 2 exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat initial confirm exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-run_plan grant-round --by fly --comment c1
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat first grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-[ "$(bash "$TKT_STATE" "$S" list grant 2>/dev/null | grep -c .)" = "1" ] || fail "grant-ruling-repeat first grant leaves one record"
-bash "$TKT_STATE" "$S" list grant | grep -q 'round=3 by=fly.*comment=c1' || fail "grant-ruling-repeat first record carries round, grantor and comment"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat first granted confirm exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-run_plan grant-round --by fly --comment c2 --ruling 2002
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat second grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan SET grant=fly:c2 log=*" "grant-ruling-repeat second grant"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "grant-ruling-repeat second grant re-arms the pending grant"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "grant-ruling-repeat second grant writes no granted_owner"
-[ "$(bash "$TKT_STATE" "$S" list grant 2>/dev/null | grep -c .)" = "2" ] || fail "grant-ruling-repeat second grant leaves two records"
-bash "$TKT_STATE" "$S" list grant | grep -q 'round=4 by=fly.*comment=c2.*ruling=2002' || fail "grant-ruling-repeat second record carries round, grantor and comment"
-bash "$TKT_STATE" "$S" list grant | grep -q 'via=ruling' || fail "grant-ruling-repeat second record names the ruling flag"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat second granted confirm exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-run_plan grant-round --by fly --comment c3 --ruling 2003
-[ "$RC" -eq 0 ] || fail "grant-ruling-repeat third grant exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "grant-ruling-repeat third grant re-arms the pending grant"
-[ "$(bash "$TKT_STATE" "$S" list grant 2>/dev/null | grep -c .)" = "3" ] || fail "grant-ruling-repeat three grants leave three records"
-bash "$TKT_STATE" "$S" list grant | grep -q 'round=5 by=fly.*comment=c3.*ruling=2003' || fail "grant-ruling-repeat third record carries round, grantor and comment"
-rounds="$(bash "$TKT_STATE" "$S" list grant 2>/dev/null | sed -n 's/^round=\([0-9]*\).*/\1/p')"
-[ "$rounds" = "$(printf '3\n4\n5')" ] || fail "grant-ruling-repeat records three distinct, increasing round numbers: [$rounds]"
-
-# --- --ruling on a second grant works and records the same way ---
-setup_case grant-second-ruling
-rebase_plan
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-second-ruling seed confirm"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "grant-second-ruling seed plan verdict time"
-bash "$TKT_STATE" "$S" set granted_by fly || fail "grant-second-ruling seed grant author"
-bash "$TKT_STATE" "$S" set granted_comment c1 || fail "grant-second-ruling seed grant comment"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "grant-second-ruling seed used"
-run_plan grant-round --by fly --comment c2 --ruling 3002
-[ "$RC" -eq 0 ] || fail "grant-second-ruling exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan SET grant=fly:c2 log=*" "grant-second-ruling"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "grant-second-ruling re-arms the pending grant"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_owner 2>/dev/null || true)" ] || fail "grant-second-ruling writes no granted_owner"
-bash "$TKT_STATE" "$S" list grant | grep -q 'round=3 by=fly.*comment=c2.*ruling=3002' || fail "grant-second-ruling record carries round, grantor and comment"
-bash "$TKT_STATE" "$S" list grant | grep -q 'via=ruling' || fail "grant-second-ruling record names the ruling flag"
-
-setup_case grant-before-confirm
-rebase_plan
-bash "$TKT_STATE" "$S" set granted_by "" || fail "grant-before-confirm seed empty grant"
-run_plan grant-round --by switchyard --comment 1234
-[ "$RC" -eq 2 ] || fail "grant before confirm exits 2"
-grep -Fq "tkt-plan: no limit reached: the confirm round is still open; rerun: tkt-plan $S confirm --edits <file>" "$CDIR/stderr.txt" || fail "grant before confirm explains how to rerun confirm"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_by 2>/dev/null || true)" ] || fail "grant before confirm leaves grant state unchanged"
-
 # --- a terminal BLOCKED confirm is dispatched again; a live one is watched ---
 setup_case confirm-blocked-rerun
 rebase_plan
@@ -1346,203 +897,6 @@ run_plan confirm --edits "$CDIR/edits.md"
 [ "$(grep -c '^confirm-dispatch$' "$T/stub.log" || true)" = "$dispatches_before" ] || fail "confirm-running-job does not dispatch again"
 [ "$(grep -c '^confirm-watch|j-running$' "$T/stub.log" || true)" -eq 1 ] || fail "confirm-running-job watches the stored job"
 [ "$(state_get job.confirm)" = "j-running" ] || fail "confirm-running-job retains the stored job"
-
-# --- a granted confirm bypasses only the confirm block, once ---
-setup_case grant-extra
-rebase_plan
-printf 'ok' >"$T/mode"
-run_plan verify
-[ "$RC" -eq 0 ] || fail "grant-extra verify 1 exits 0"
-run_plan verify
-[ "$RC" -eq 0 ] || fail "grant-extra verify 2 exits 0"
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "grant-extra initial confirm exits 0"
-jobs_before="$(grep -c '^job|' "$T/stub.log")"
-run_plan verify
-[ "$RC" -eq 1 ] || fail "grant-extra verify before grant exits 1"
-expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "verify before grant"
-grep -Fq "if another fully specified confirm is authorized, run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits <file>; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, run tkt-plan $S rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]; after triage answers every open line, run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "verify ROUND-LIMIT names the grant, steward ruling and triaged paths"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 1 ] || fail "grant-extra confirm before grant exits 1"
-expect_verdict "TKT tkt-plan ROUND-LIMIT confirm=done log=*" "confirm before grant"
-grep -Fq "if another fully specified confirm is authorized, run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits <file>; after a non-converging confirm, escalate to a flywheel or surveyor steward and, once its ruling comment is posted, run tkt-plan $S rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]; after triage answers every open line, run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "confirm ROUND-LIMIT names the grant, steward ruling and triaged paths"
-[ "$(grep -c '^job|' "$T/stub.log")" = "$jobs_before" ] || fail "limits before grant start no job"
-run_plan grant-round --by switchyard --comment 1234
-[ "$RC" -eq 0 ] || fail "grant-extra grant exits 0"
-grep -Fq "next: tkt-plan $S confirm --edits <file>" <<<"$OUT" || fail "grant success names confirm as the next command"
-run_plan verify
-[ "$RC" -eq 1 ] || fail "pending grant does not unlock verify"
-expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "verify with pending grant"
-grep -Fq "a grant is pending (switchyard:1234); verify does not consume it: run tkt-plan $S confirm --edits <file>" <<<"$OUT" || fail "verify with pending grant points at confirm without consuming the grant"
-! grep -Fq "if no grant is recorded" <<<"$OUT" || fail "verify with pending grant does not suggest recording another grant"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "verify does not consume the pending grant"
-[ "$(grep -c '^job|' "$T/stub.log")" = "$jobs_before" ] || fail "verify with pending grant starts no job"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "granted confirm exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "granted confirm consumes the grant"
-[ "$(grep -c '^job|' "$T/stub.log")" = "$((jobs_before + 1))" ] || fail "granted confirm dispatches exactly one job"
-grep -q '^job|slot=confirm|' "$T/stub.log" || fail "granted confirm uses the confirm slot"
-run_plan verify
-[ "$RC" -eq 1 ] || fail "verify after granted confirm exits 1"
-expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "verify after granted confirm"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 1 ] || fail "confirm after granted confirm exits 1"
-expect_verdict "TKT tkt-plan ROUND-LIMIT confirm=done log=*" "confirm after granted confirm"
-[ "$(grep -c '^job|' "$T/stub.log")" = "$((jobs_before + 1))" ] || fail "limits after granted confirm start no job"
-
-# --- triaged records a plan verdict only after confirm or exhausted rounds ---
-setup_case triaged-before-round-limit
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 1 || fail "triaged-before-round-limit seed round"
-seed_triaged_stop
-run_plan triaged --comment 123456
-[ "$RC" -eq 1 ] || fail "triaged before the confirm round or round limit exits 1"
-expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=rounds-open log=*" "triaged before round limit"
-[ -z "$(state_get plan_triage_comment)" ] || fail "triaged refusal does not record a comment"
-
-# A ruling may close the findings already judged on the unchanged plan text.
-setup_case triaged-lines-before-round-limit
-rebase_plan
-base_now="$(cat "$CDIR/base")"
-bash "$TKT_STATE" "$S" set verifier_round 1 || fail "triaged-lines-before-round-limit seed round"
-bash "$TKT_STATE" "$S" set plan_verdict lines || fail "triaged-lines-before-round-limit seed LINES"
-bash "$TKT_STATE" "$S" set plan_verdict_base "$base_now" || fail "triaged-lines-before-round-limit seed base"
-bash "$TKT_STATE" "$S" set plan_verdict_hash "$(git hash-object "$CDIR/plan.md")" || fail "triaged-lines-before-round-limit seed hash"
-seed_triaged_stop
-run_plan triaged --comment 123457
-[ "$RC" -eq 0 ] || fail "triaged current LINES verdict before round limit exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_plan_verdict triaged "$base_now" "triaged current LINES verdict before round limit"
-[ "$(state_get plan_verdict_hash)" = "$(git hash-object "$CDIR/plan.md")" ] || fail "triaged stores current plan hash"
-[ "$(state_get plan_triage_comment)" = 123457 ] || fail "triaged current LINES verdict records the comment id"
-
-# --- a ruling-only plan edit closes LINES and permits posting without another round ---
-setup_case ruling-only-post
-rebase_plan
-base_now="$(cat "$CDIR/base")"
-printf 'Base: %s\n\n## Rulings\n\n- Open line: use the default behavior.\n\n## Files\n\n- `f.txt`\n\n## Gate\n\n`true`\n' "$base_now" >"$CDIR/plan.md"
-printf 'lines' >"$T/mode"
-run_plan verify
-[ "$RC" -eq 1 ] || fail "ruling-only-post records a LINES verdict (rc=$RC)"
-expect_plan_verdict lines "$base_now" "ruling-only-post LINES verdict"
-awk '{ if ($0 == "- Open line: use the default behavior.") print "- Ruling comment 654321 settles the open line."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-set_ruling_comment 'Use the default behavior.'
-run_plan triaged --comment 654321
-[ "$RC" -eq 0 ] || fail "ruling-only-post accepts a Rulings-only edit (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
-expect_plan_verdict triaged "$base_now" "ruling-only-post settled verdict"
-[ "$(state_get plan_triage_comment)" = 654321 ] || fail "ruling-only-post records the ruling comment id"
-[ "$(state_get verifier_round)" = 1 ] || fail "ruling-only-post does not spend a Verifier round"
-run_plan post
-[ "$RC" -eq 0 ] || fail "ruling-only-post posts without another Verifier round (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan POSTED urls=* log=*" "ruling-only-post"
-
-# --- non-Rulings plan edits refuse triage and expose a scoped Verifier EXTRA ---
-setup_case ruling-files-change
-rebase_plan
-base_now="$(cat "$CDIR/base")"
-printf 'Base: %s\n\n## Rulings\n\n- Open line: use the default behavior.\n\n## Files\n\n- `f.txt`\n\n## Gate\n\n`true`\n' "$base_now" >"$CDIR/plan.md"
-printf 'lines' >"$T/mode"
-run_plan verify
-[ "$RC" -eq 1 ] || fail "ruling-files-change records a LINES verdict"
-original_verdict_hash="$(state_get plan_verdict_hash)"
-awk '{ if ($0 == "- `f.txt`") print "- `g.txt`"; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-set_ruling_comment 'The Files path changed.'
-run_plan triaged --comment 654322
-[ "$RC" -eq 1 ] || fail "ruling-files-change refuses a Files edit (rc=$RC)"
-expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "ruling-files-change"
-diff_file="$(sed -n 's/^EXTRA diff: //p' <<<"$OUT")"
-[ -n "$diff_file" ] && [ -r "$diff_file" ] || fail "ruling-files-change exposes its scoped diff file"
-grep -Fq "verify --extra $diff_file" <<<"$OUT" || fail "ruling-files-change names one scoped Verifier pass with the diff in EXTRA"
-grep -Fq -- '-- `f.txt`' "$diff_file" && grep -Fq -- '+- `g.txt`' "$diff_file" || fail "ruling-files-change diff names the changed Files entry"
-[ "$(state_get plan_verdict)" = lines ] || fail "ruling-files-change does not record a passing verdict"
-[ "$(state_get plan_verdict_hash)" = "$original_verdict_hash" ] || fail "ruling-files-change preserves the original verdict hash"
-[ -z "$(state_get plan_triage_comment)" ] || fail "ruling-files-change does not record the ruling comment"
-
-# A used confirm round is an alternate eligibility path, even before round 2.
-setup_case triaged-after-confirm
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 1 || fail "triaged-after-confirm seed round"
-bash "$TKT_STATE" "$S" set confirmed_for 1 || fail "triaged-after-confirm seed confirm"
-seed_triaged_stop
-run_plan triaged --comment 234567
-[ "$RC" -eq 0 ] || fail "triaged after confirm exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_plan_verdict triaged "$(cat "$CDIR/base")" "triaged after confirm"
-[ "$(state_get plan_triage_comment)" = 234567 ] || fail "triaged after confirm records the comment id"
-
-# Exhausting both Verifier rounds lets triage answer open lines without another round.
-setup_case triaged-post
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 2 || fail "triaged-post seed rounds"
-seed_triaged_stop
-run_plan triaged --comment 345678
-[ "$RC" -eq 0 ] || fail "triaged after round limit exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_plan_verdict triaged "$(cat "$CDIR/base")" "triaged after round limit"
-[ "$(state_get plan_triage_comment)" = 345678 ] || fail "triaged records the numeric comment id"
-run_plan post
-[ "$RC" -eq 0 ] || fail "triaged verdict permits post (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-plan POSTED urls=* log=*" "triaged verdict permits post"
-
-setup_case triaged-invalid-comment
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 2 || fail "triaged-invalid-comment seed rounds"
-run_plan triaged --comment 12x
-[ "$RC" -eq 2 ] || fail "triaged rejects a non-numeric comment id"
-grep -Fq 'tkt-plan: comment id must contain only digits' "$CDIR/stderr.txt" || fail "triaged invalid comment explains the numeric requirement"
-
-# A stale triaged Verifier result does not lock posting.
-setup_case triaged-stale
-rebase_plan
-bash "$TKT_STATE" "$S" set verifier_round 2 || fail "triaged-stale seed rounds"
-seed_triaged_stop
-run_plan triaged --comment 456789
-[ "$RC" -eq 0 ] || fail "triaged-stale records its verdict"
-bash "$TKT_STATE" "$S" set plan_verdict_base "$(git -C "$WT" rev-parse HEAD^)" || fail "triaged-stale seed stale base"
-run_plan post
-[ "$RC" -eq 0 ] || fail "triaged verdict does not lock post after Base changes"
-expect_verdict "TKT tkt-plan POSTED urls=* log=*" "triaged verdict does not lock post"
-
-setup_case grant-ask
-rebase_plan
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-ask seed confirm"
-run_plan grant-round --by switchyard --comment ask
-[ "$RC" -eq 0 ] || fail "grant-ask grant exits 0"
-printf 'ask' >"$T/mode"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 1 ] || fail "granted ASK exits 1"
-expect_verdict "TKT tkt-plan ASK id=j1 log=*" "granted ASK"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "ASK does not consume the grant"
-printf 'ok' >"$T/mode"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "granted confirm retry exits 0"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "successful retry consumes the grant"
-
-setup_case grant-lines
-rebase_plan
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-lines seed confirm"
-run_plan grant-round --by switchyard --comment lines
-[ "$RC" -eq 0 ] || fail "grant-lines grant exits 0"
-printf 'lines' >"$T/mode"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 1 ] || fail "LINES granted confirm exits 1"
-expect_verdict "TKT tkt-plan LINES report_lines=3 out=*confirm-out.md log=*" "LINES granted confirm"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "LINES granted confirm consumes the grant"
-
-setup_case grant-reset-job
-rebase_plan
-printf 'round 2, line 1: add bin/x to Files\ndone: added\n' >"$CDIR/edits.md"
-bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "grant-reset-job seed confirm"
-bash "$TKT_STATE" "$S" set job.confirm j-old-confirm || fail "grant-reset-job seed old job"
-run_plan grant-round --by switchyard --comment reset
-[ "$RC" -eq 0 ] || fail "grant-reset-job grant exits 0"
-printf 'ok' >"$T/mode"
-jobs_before="$(grep -c '^job|' "$T/stub.log")"
-run_plan confirm --edits "$CDIR/edits.md"
-[ "$RC" -eq 0 ] || fail "grant-reset-job confirm exits 0"
-[ "$(grep -c '^job|' "$T/stub.log")" = "$((jobs_before + 1))" ] || fail "granted confirm starts a fresh job"
-[ "$(grep '^confirm-job|' "$T/stub.log" | tail -n 1)" = 'confirm-job|' ] || fail "stored confirm job is cleared before dispatch"
-[ "$(bash "$TKT_STATE" "$S" get job.confirm 2>/dev/null || true)" != "j-old-confirm" ] || fail "granted confirm retires the stored job id"
 
 # --- a LINES confirm still spends the one confirm round ---
 setup_case confirm-lines
@@ -1584,7 +938,6 @@ grep -q "slot=verifier-r2" "$T/stub.log" || fail "second ASK uses slot verifier-
 run_plan verify
 [ "$RC" -eq 1 ] || fail "ROUND-LIMIT after two ASKs exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 log=*" "ROUND-LIMIT after two ASKs"
-grep -Fq "run tkt-plan $S confirm --edits <file>, or after triage answers every open line run tkt-plan $S triaged --comment <id>" <<<"$OUT" || fail "round limit names confirm and triaged paths"
 # Contract: docs/agents/workflow.md:7: ROUND-LIMIT dispatches no additional job.
 [ "$(grep -c '^job|' "$T/stub.log")" = "$((jobs_before + 2))" ] || fail "ROUND-LIMIT after two ASKs starts no third job"
 printf 'ok' >"$T/mode"
@@ -1650,10 +1003,6 @@ bash "$TKT_STATE" "$S" set job.lane j-old-lane || fail "seed lane job"
 bash "$TKT_STATE" "$S" set job.fix1 j-old-fix1 || fail "seed fix1 job"
 bash "$TKT_STATE" "$S" set job.fix2 j-old-fix2 || fail "seed fix2 job"
 bash "$TKT_STATE" "$S" set job.fix3 j-old-fix3 || fail "seed fix3 job"
-bash "$TKT_STATE" "$S" set granted_by switchyard || fail "seed grant author"
-bash "$TKT_STATE" "$S" set granted_comment 5555 || fail "seed grant comment"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "seed used grant"
-bash "$TKT_STATE" "$S" set granted_owner old-owner || fail "seed grant owner"
 bash "$TKT_STATE" "$S" set last_report "$CDIR/old-report.md" || fail "seed last report"
 printf '# another plan\n' >"$CDIR/other.md"
 {
@@ -1670,10 +1019,6 @@ grep -q "sweep|.*--plan $CDIR/other.md" "$T/stub.log" || fail "SET refreshes the
 grep -q "sweep|.*--cwd $WT" "$T/stub.log" || fail "SET sweeps the worktree"
 [ "$(bash "$TKT_STATE" "$S" get verifier_round)" = "2" ] || fail "SET preserves the round counter"
 [ "$(bash "$TKT_STATE" "$S" get confirmed_for)" = "2" ] || fail "SET preserves the confirm-round count"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard" ] || fail "SET preserves the grant author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "5555" ] || fail "SET preserves the grant comment"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "SET preserves grant usage"
-[ "$(bash "$TKT_STATE" "$S" get granted_owner)" = "old-owner" ] || fail "SET preserves grant owner"
 [ -z "$(bash "$TKT_STATE" "$S" get last_report 2>/dev/null || true)" ] || fail "SET clears the last report"
 [ -z "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" ] || fail "SET retires the round 1 job"
 [ -z "$(bash "$TKT_STATE" "$S" get job.verifier-r2)" ] || fail "SET retires the round 2 job"
@@ -1688,20 +1033,12 @@ setup_case reset-same
 rebase_plan
 bash "$TKT_STATE" "$S" set verifier_round 2 || fail "seed round"
 bash "$TKT_STATE" "$S" set job.verifier-r1 j-keep || fail "seed job"
-bash "$TKT_STATE" "$S" set granted_by switchyard || fail "seed same-path grant author"
-bash "$TKT_STATE" "$S" set granted_comment keep || fail "seed same-path grant comment"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "seed same-path grant usage"
-bash "$TKT_STATE" "$S" set granted_owner owner-keep || fail "seed same-path grant owner"
 bash "$TKT_STATE" "$S" set last_report "$CDIR/kept-report.md" || fail "seed same-path report"
 run_plan set "$CDIR/plan.md"
 [ "$RC" -eq 0 ] || fail "same-path SET exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-plan SET plan=$CDIR/plan.md log=*" "same-path SET"
 [ "$(bash "$TKT_STATE" "$S" get verifier_round)" = "2" ] || fail "same-path SET keeps the round counter"
 [ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "j-keep" ] || fail "same-path SET keeps the job slots"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard" ] || fail "same-path SET keeps the grant author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "keep" ] || fail "same-path SET keeps the grant comment"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "same-path SET keeps grant usage"
-[ "$(bash "$TKT_STATE" "$S" get granted_owner)" = "owner-keep" ] || fail "same-path SET keeps grant owner"
 [ "$(bash "$TKT_STATE" "$S" get last_report)" = "$CDIR/kept-report.md" ] || fail "same-path SET keeps the last report"
 grep -q "sweep|.*--plan $CDIR/plan.md" "$T/stub.log" || fail "same-path SET still refreshes the pack"
 # An unchanged re-set reuses the successful sweep result.
@@ -1800,8 +1137,6 @@ run_plan set
 [ "$RC" -eq 2 ] || fail "set without a file exits 2"
 OUT="$(bash "$TKT" 2>"$T/err-u.txt")"; [ "$?" = "2" ] || fail "no args exits 2"
 grep -q "usage" "$T/err-u.txt" || fail "no args prints usage"
-grep -q 'tkt-plan <state> grant-round --by <who> --comment <id> \[--ruling <ruling comment id>\]' "$T/err-u.txt" || fail "usage names grant-round and --ruling"
-grep -q 'tkt-plan <state> rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> \[--comment <id>\]' "$T/err-u.txt" || fail "usage names rule-ok's comment reference forms"
 
 # --- a held lock exits 2 naming the pid, and runs nothing ---
 setup_case locked
@@ -1930,9 +1265,6 @@ bash "$TKT_STATE" "$S" set job.preflight j-pre || fail "seed preflight"
 bash "$TKT_STATE" "$S" set findings /tmp/old-findings.md || fail "seed findings"
 bash "$TKT_STATE" "$S" set verifier_round 2 || fail "seed verifier_round"
 bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "seed confirmed_for"
-bash "$TKT_STATE" "$S" set granted_by switchyard || fail "seed replan grant author"
-bash "$TKT_STATE" "$S" set granted_comment replan || fail "seed replan grant comment"
-bash "$TKT_STATE" "$S" set granted_used 1 || fail "seed replan grant usage"
 bash "$TKT_STATE" "$S" set last_report "$CDIR/replan-report.md" || fail "seed replan report"
 bash "$TKT_STATE" "$S" set plan_verdict ok || fail "seed replan verdict"
 bash "$TKT_STATE" "$S" set plan_verdict_base "$(cat "$CDIR/base")" || fail "seed replan verdict base"
@@ -1940,7 +1272,6 @@ replan_plan_hash="$(git -C "$WT" hash-object "$CDIR/plan.md")"
 bash "$TKT_STATE" "$S" set plan_verdict_hash "$replan_plan_hash" || fail "seed replan verdict hash"
 bash "$TKT_STATE" "$S" set verified_plan_hash "$replan_plan_hash" || fail "seed replan verified plan hash"
 bash "$TKT_STATE" "$S" set pack_plan_hash old-plan-hash || fail "seed replan pack hash"
-bash "$TKT_STATE" "$S" set plan_triage_comment 123456 || fail "seed replan triage comment"
 bash "$TKT_STATE" "$S" set reviewed "$(cat "$CDIR/base")" || fail "seed replan reviewed head"
 bash "$TKT_STATE" "$S" set review_status done || fail "seed replan review status"
 bash "$TKT_STATE" "$S" set job.verifier-r1 j-v1 || fail "seed verifier job"
@@ -1959,14 +1290,10 @@ expect_verdict "TKT tkt-plan REPLAN cleared=round,job.lane,job.fix1,job.fix2,job
 [ "$(state_get plan_verdict_hash)" = "$replan_plan_hash" ] || fail "replan keeps matching plan verdict hash"
 [ -z "$(bash "$TKT_STATE" "$S" get verified_plan_hash 2>/dev/null || true)" ] || fail "replan clears verified plan hash"
 [ -z "$(bash "$TKT_STATE" "$S" get pack_plan_hash 2>/dev/null || true)" ] || fail "replan clears pack plan hash"
-[ -z "$(bash "$TKT_STATE" "$S" get plan_triage_comment 2>/dev/null || true)" ] || fail "replan clears plan triage comment"
 [ -z "$(bash "$TKT_STATE" "$S" get reviewed 2>/dev/null || true)" ] || fail "replan clears reviewed head"
 [ -z "$(bash "$TKT_STATE" "$S" get review_status 2>/dev/null || true)" ] || fail "replan clears review status"
 [ "$(bash "$TKT_STATE" "$S" get verifier_round)" = "2" ] || fail "replan keeps verifier_round"
 [ "$(bash "$TKT_STATE" "$S" get confirmed_for)" = "2" ] || fail "replan keeps confirmed_for"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard" ] || fail "replan keeps grant author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "replan" ] || fail "replan keeps grant comment"
-[ "$(bash "$TKT_STATE" "$S" get granted_used)" = "1" ] || fail "replan keeps grant usage"
 [ "$(bash "$TKT_STATE" "$S" get last_report)" = "$CDIR/replan-report.md" ] || fail "replan keeps last_report"
 [ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "j-v1" ] || fail "replan keeps verifier jobs"
 setup_case replan-stale-verdict
@@ -2123,9 +1450,6 @@ rebase_plan
 A="$(cat "$CDIR/base")"
 bash "$TKT_STATE" "$S" set verifier_round 2 || fail "seed round"
 bash "$TKT_STATE" "$S" set confirmed_for 2 || fail "seed confirm"
-bash "$TKT_STATE" "$S" set granted_by switchyard || fail "seed drift grant author"
-bash "$TKT_STATE" "$S" set granted_comment drift || fail "seed drift grant comment"
-bash "$TKT_STATE" "$S" set granted_used "" || fail "seed unused drift grant"
 bash "$TKT_STATE" "$S" set verified_base "$A" || fail "seed verified_base"
 wcommit "$WT" f.txt v3
 git -C "$WT" update-ref refs/remotes/origin/main HEAD
@@ -2147,9 +1471,6 @@ grep -q "slot=verifier-r3-drift" "$T/stub.log" || fail "drift-b uses the drift s
 grep -q "verifier-out-r3-drift.md" "$T/stub.log" || fail "drift-b writes the drift report"
 [ "$(bash "$TKT_STATE" "$S" get verifier_round)" = "2" ] || fail "drift-b leaves verifier_round"
 [ "$(bash "$TKT_STATE" "$S" get confirmed_for)" = "2" ] || fail "drift-b leaves confirmed_for"
-[ "$(bash "$TKT_STATE" "$S" get granted_by)" = "switchyard" ] || fail "drift-b keeps the pending grant author"
-[ "$(bash "$TKT_STATE" "$S" get granted_comment)" = "drift" ] || fail "drift-b keeps the pending grant comment"
-[ -z "$(bash "$TKT_STATE" "$S" get granted_used 2>/dev/null || true)" ] || fail "drift-b leaves the grant unused"
 [ "$(bash "$TKT_STATE" "$S" get verified_base)" = "$B" ] || fail "drift-b updates verified_base"
 [ -r "$CDIR/run/switchyard-518-verifier-extra-r3-drift.md" ] || fail "drift-b writes the drift extra file"
 # Contract: skills/planning/SKILL.md step 3: an exempt verify dispatches one drift job.
@@ -2590,7 +1911,7 @@ ticket_fail_case() {
   bash "$TKT_STATE" "$S" set job.verifier-r1 j-keep || fail "$1 seed job"
   bash "$TKT_STATE" "$S" set plan_verdict ok || fail "$1 seed verdict"
   bash "$TKT_STATE" "$S" set plan_verdict_base "$(cat "$CDIR/base")" || fail "$1 seed verdict base"
-  grep -v -e '^plan_verdict=' -e '^plan_verdict_base=' -e '^plan_verdict_hash=' -e '^plan_verdict_at=' -e '^plan_verdict_by=' -e '^plan_verdict_ruling=' -e '^plan_verdict_comment=' -e '^plan_triage_comment=' "$S" >"$CDIR/expected.state"
+  grep -v -e '^plan_verdict=' -e '^plan_verdict_base=' -e '^plan_verdict_hash=' -e '^plan_verdict_at=' "$S" >"$CDIR/expected.state"
   printf '%s' "$2" >"$T/ghmode"
   jobs_before="$(grep -c '^job|' "$T/stub.log" || true)"
   run_plan verify
@@ -2598,7 +1919,7 @@ ticket_fail_case() {
   [ "$RC" -eq 2 ] || fail "$1 exits 2 (rc=$RC)"
   grep -q "tkt-plan: cannot read ticket text for switchyard#518" "$CDIR/stderr.txt" || fail "$1 names the ticket"
   [ "$(grep -c '^job|' "$T/stub.log" || true)" = "$jobs_before" ] || fail "$1 starts no job"
-  grep -v -e '^plan_verdict=' -e '^plan_verdict_base=' -e '^plan_verdict_hash=' -e '^plan_verdict_at=' -e '^plan_verdict_by=' -e '^plan_verdict_ruling=' -e '^plan_verdict_comment=' -e '^plan_triage_comment=' "$S" >"$CDIR/actual.state"
+  grep -v -e '^plan_verdict=' -e '^plan_verdict_base=' -e '^plan_verdict_hash=' -e '^plan_verdict_at=' "$S" >"$CDIR/actual.state"
   cmp -s "$CDIR/actual.state" "$CDIR/expected.state" || fail "$1 clears only the verdict metadata"
   [ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "j-keep" ] || fail "$1 keeps the job slot"
 }
@@ -2630,7 +1951,6 @@ run_plan verify
 [ "$RC" -eq 1 ] || fail "order round-limit exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 log=*" "order round-limit"
 grep -q "tkt-plan .* confirm --edits <file>" <<<"$OUT" || fail "order round-limit names the confirm command"
-grep -q "triaged --comment <id>" <<<"$OUT" || fail "order round-limit names the triage escape"
 [ "$(gh_count)" = "$gh_before" ] || fail "ROUND-LIMIT reads no ticket"
 
 setup_case order-confirmed
@@ -2641,10 +1961,7 @@ gh_before="$(gh_count)"
 run_plan verify
 [ "$RC" -eq 1 ] || fail "order confirmed exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "order confirmed"
-grep -q "grant-round --by <who> --comment <id>" <<<"$OUT" || fail "confirm=done names the grant command"
 grep -q "confirm --edits <file>" <<<"$OUT" || fail "confirm=done names the confirm command"
-grep -q "rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> \[--comment <id>\]" <<<"$OUT" || fail "confirm=done names the steward ruling path"
-grep -q "triaged --comment <id>" <<<"$OUT" || fail "confirm=done names the triage escape"
 [ "$(gh_count)" = "$gh_before" ] || fail "confirm=done reads no ticket"
 
 setup_case order-stale
@@ -2739,7 +2056,6 @@ gh_before="$(gh_count)"
 run_plan confirm --edits "$CDIR/edits.md"
 [ "$RC" -eq 1 ] || fail "confirm-order exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT confirm=done log=*" "confirm-order"
-grep -q "grant-round --by <who> --comment <id>" <<<"$OUT" || fail "confirm-order names the grant command"
 grep -q "confirm --edits <file>" <<<"$OUT" || fail "confirm-order names the confirm command"
 [ "$(gh_count)" = "$gh_before" ] || fail "a used confirm reads no ticket"
 
@@ -3153,232 +2469,6 @@ if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = unresolved-inse
   : >"$T/stub.log"
 fi
 
-# Verbatim ruling acceptance: selectors skip legacy cases for focused runs;
-# the unfiltered invocation still covers all cases.
-write_triaged_tasks_plan() {
-  printf 'Base: %s\n\n## Rulings\n\n- Open line: clarify the task wording.\n\n## Tasks\n\n1. Keep the existing task wording.\n\n## Files\n\n- `f.txt`\n\n## Gate\n\n`true`\n' "$(cat "$CDIR/base")" >"$CDIR/plan.md"
-}
-
-write_triaged_interfaces_plan() {
-  printf 'Base: %s\n\n## Rulings\n\n- Open line: clarify the interface wording.\n\n## Interfaces\n\n1. Preserve the existing interface.\n\n## Files\n\n- `f.txt`\n\n## Tasks\n\n1. Preserve the existing task.\n\n## Gate\n\n`true`\n' "$(cat "$CDIR/base")" >"$CDIR/plan.md"
-}
-
-replace_plan_line() {
-  local old_line="$1" new_line="$2"
-  printf '%s\n' "$new_line" >"$T/replacement-lines"
-  awk -v old_line="$old_line" -v replacements_file="$T/replacement-lines" '
-    BEGIN { while ((getline line < replacements_file) > 0) replacements[++count]=line }
-    $0 == old_line { for (i=1; i<=count; i++) print replacements[i]; next }
-    { print }
-  ' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-}
-
-if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = verbatim ]; then
-  setup_case triaged-lines-stop-time
-  rebase_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-lines-stop-time records a LINES verdict"
-  lines_stop_at="$(state_get plan_stop_verdict_at)"
-  [ -n "$lines_stop_at" ] || fail "triaged-lines-stop-time records its stop timestamp"
-  lines_stop_at=2000-01-01T00:00:00Z
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at "$lines_stop_at" || fail "triaged-lines-stop-time seeds a known stop time"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-lines-stop-time repeats the LINES verdict"
-  [ "$(state_get plan_stop_verdict_at)" = "$lines_stop_at" ] || fail "triaged-lines-stop-time keeps the first time for the same stop"
-  run_plan replan
-  [ "$RC" -eq 0 ] || fail "triaged-lines-stop-time replans"
-  [ -z "$(state_get plan_stop_verdict_at)" ] || fail "replan clears the plan stop timestamp"
-  [ -z "$(state_get plan_stop_verdict_key)" ] || fail "replan clears the plan stop key"
-
-  setup_case triaged-round-limit-stop-time
-  rebase_plan
-  bash "$TKT_STATE" "$S" set verifier_round 2 || fail "seed triaged round limit"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-round-limit-stop-time emits ROUND-LIMIT"
-  expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 log=*" "triaged-round-limit-stop-time"
-  round_limit_stop_at="$(state_get plan_stop_verdict_at)"
-  [ -n "$round_limit_stop_at" ] || fail "triaged-round-limit-stop-time records its stop timestamp"
-  round_limit_stop_at=2000-01-01T00:00:00Z
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at "$round_limit_stop_at" || fail "triaged-round-limit-stop-time seeds a known stop time"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-round-limit-stop-time repeats ROUND-LIMIT"
-  [ "$(state_get plan_stop_verdict_at)" = "$round_limit_stop_at" ] || fail "triaged-round-limit-stop-time keeps the first time for the same stop"
-
-  # A ruling written into the plan changes its hash; the ROUND-LIMIT that
-  # follows must keep the LINES stop time, or the ruling reads as stale.
-  setup_case triaged-round-limit-after-edit
-  rebase_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-round-limit-after-edit records a LINES verdict"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2000-01-01T00:00:00Z || fail "triaged-round-limit-after-edit seeds a known stop time"
-  printf '\n## Rulings\n\n- Ruling comment settles the open line.\n' >>"$CDIR/plan.md"
-  bash "$TKT_STATE" "$S" set verifier_round 2 || fail "triaged-round-limit-after-edit seeds the round limit"
-  run_plan verify
-  expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 log=*" "triaged-round-limit-after-edit"
-  [ "$(state_get plan_stop_verdict_at)" = 2000-01-01T00:00:00Z ] || fail "triaged-round-limit-after-edit keeps the LINES stop time"
-
-  # A ruling always comes from the current ticket and must postdate its stop.
-  setup_case triaged-ruling-source
-  rebase_plan
-  write_triaged_tasks_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-source records a LINES verdict"
-  : >"$T/api-fail"
-  run_plan triaged --comment 654319
-  rm -f "$T/api-fail"
-  [ "$RC" -eq 1 ] || fail "triaged fetch failure is refused"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-source issue=518 log=*" "triaged fetch failure"
-  grep -Fq 'could not verify that comment 654319 belongs to switchyard#518: gh: simulated ruling comment fetch failure' <<<"$OUT" || fail "triaged fetch refusal prints the first gh stderr line"
-  set_ruling_comment 'Use exact wording.' '2099-01-01T00:00:00Z' 519
-  : >"$T/gh.log"
-  run_plan triaged --comment 654320
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-source refuses a comment on another issue"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-source issue=518 log=*" "triaged-ruling-source"
-  grep -Fq 'comment 654320 is not on switchyard#518' <<<"$OUT" || fail "triaged-ruling-source explains the wrong issue"
-  grep -Fq "post the ruling on switchyard#518, then rerun tkt-plan $S triaged --comment <new comment id>" <<<"$OUT" || fail "triaged issue refusal prints its route with the new comment placeholder"
-  grep -Fq 'gh|api repos/switchyard/issues/comments/654320' "$T/gh.log" || fail "triaged-ruling-source fetches the comment"
-
-  set_ruling_comment 'Use exact wording.' '2099-01-01T00:00:00Z' 518 CONTRIBUTOR
-  run_plan triaged --comment 654321
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-author refuses a contributor comment"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-author issue=518 log=*" "triaged-ruling-author"
-  grep -Fq "post the answer from an owner, member or collaborator account, then rerun tkt-plan $S triaged --comment <new comment id>" <<<"$OUT" || fail "triaged author refusal prints its route with the new comment placeholder"
-
-  setup_case triaged-ruling-stale
-  rebase_plan
-  write_triaged_tasks_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-stale records a LINES verdict"
-  awk '{ if ($0 == "- Open line: clarify the task wording.") print "- Comment 654321 settles the open line."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment 'Use exact wording.' '2000-01-01T00:00:00Z'
-  run_plan triaged --comment 654321
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-stale refuses a comment before the stop verdict"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-stale log=*" "triaged-ruling-stale"
-
-  setup_case triaged-ruling-missing-stop-time
-  rebase_plan
-  write_triaged_tasks_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-missing-stop-time records a LINES verdict"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at "" || fail "clear triaged stop timestamp"
-  bash "$TKT_STATE" "$S" set plan_verdict_at "" || fail "clear triaged plan verdict timestamp"
-  set_ruling_comment 'Use exact wording.'
-  run_plan triaged --comment 654321
-  [ "$RC" -eq 1 ] || fail "triaged-ruling-missing-stop-time refuses a missing stop timestamp"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-stale log=*" "triaged-ruling-missing-stop-time"
-
-  # Keep the pre-existing Rulings-only success and unrelated Files-diff
-  # refusal on the focused path too.
-  setup_case triaged-focused-ruling-only
-  rebase_plan
-  base_now="$(cat "$CDIR/base")"
-  printf 'Base: %s\n\n## Rulings\n\n- Open line: use the default behavior.\n\n## Files\n\n- `f.txt`\n\n## Gate\n\n`true`\n' "$base_now" >"$CDIR/plan.md"
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-focused-ruling-only records a LINES verdict"
-  awk '{ if ($0 == "- Open line: use the default behavior.") print "- Comment 654321 settles the open line."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment 'Use the default behavior.'
-  run_plan triaged --comment 654321
-  [ "$RC" -eq 0 ] || fail "triaged-focused-ruling-only preserves Rulings-only acceptance (rc=$RC): $(first_line)"
-  expect_plan_verdict triaged "$base_now" "triaged-focused-ruling-only"
-  [ "$(state_get plan_triage_comment)" = 654321 ] || fail "triaged-focused-ruling-only records the comment id"
-
-  setup_case triaged-focused-other-diff
-  rebase_plan
-  base_now="$(cat "$CDIR/base")"
-  printf 'Base: %s\n\n## Rulings\n\n- Open line: use the default behavior.\n\n## Files\n\n- `f.txt`\n\n## Gate\n\n`true`\n' "$base_now" >"$CDIR/plan.md"
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-focused-other-diff records a LINES verdict"
-  awk '{ if ($0 == "- `f.txt`") print "- `g.txt`"; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment 'The unrelated Files change is not ruled.'
-  run_plan triaged --comment 654322
-  [ "$RC" -eq 1 ] || fail "triaged-focused-other-diff refuses a nonverbatim Files change"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-focused-other-diff"
-  diff_file="$(sed -n 's/^EXTRA diff: //p' <<<"$OUT")"
-  [ -n "$diff_file" ] && [ -r "$diff_file" ] || fail "triaged-focused-other-diff keeps the scoped diff"
-  grep -Fq "verify --extra $diff_file" <<<"$OUT" || fail "triaged-focused-other-diff points at one scoped Verifier pass"
-
-  # A quote permits a task line to be applied verbatim without spending another
-  # Verifier round, and the accepted plan diff remains journaled in run/.
-  setup_case triaged-verbatim
-  rebase_plan
-  write_triaged_interfaces_plan
-  base_now="$(cat "$CDIR/base")"
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim records a LINES verdict"
-  jobs_before="$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)"
-  awk '{ if ($0 == "- Open line: clarify the interface wording.") print "- Comment 654323 rules: apply the interface wording exactly."; else if ($0 == "1. Preserve the existing interface.") print "1. Use the revised interface."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment $'  - Preserve the existing interface.  \n  - Use the revised interface.  '
-  : >"$T/gh.log"
-  run_plan triaged --comment 654323
-  [ "$RC" -eq 0 ] || fail "triaged-verbatim accepts the quoted Interfaces edit (rc=$RC): $(first_line)"
-  expect_verdict "TKT tkt-plan SET triaged=654323 plan-diff=* log=*" "triaged-verbatim success names its diff"
-  expect_plan_verdict triaged "$base_now" "triaged-verbatim records a passing verdict"
-  expect_current_plan_verdict_hash "triaged-verbatim records the current plan hash"
-  [ "$(state_get plan_triage_comment)" = 654323 ] || fail "triaged-verbatim records the ruling comment id"
-  [ "$(state_get verifier_round)" = 1 ] || fail "triaged-verbatim does not spend a Verifier round"
-  [ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = "$jobs_before" ] || fail "triaged-verbatim starts no additional Verifier"
-  diff_file="$(sed -n 's/.*plan-diff=\([^ ]*\).*/\1/p' <<<"$(first_line)")"
-  [ -r "$diff_file" ] && [[ "$diff_file" == "$CDIR/run/"* ]] || fail "triaged-verbatim keeps the plan diff in run/: [$diff_file]"
-  grep -Fq "gh|api repos/switchyard/issues/comments/654323" "$T/gh.log" || fail "triaged-verbatim reads the ruling comment through gh api"
-
-  # One unquoted addition makes the whole outside-Rulings edit ineligible.
-  setup_case triaged-verbatim-extra-line
-  rebase_plan
-  write_triaged_interfaces_plan
-  base_now="$(cat "$CDIR/base")"
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim-extra-line records a LINES verdict"
-  awk '{ if ($0 == "- Open line: clarify the interface wording.") print "- Comment 654324 rules: apply the interface wording exactly."; else if ($0 == "1. Preserve the existing interface.") { print "1. Use the revised interface."; print "2. Add this unquoted interface." } else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment $'  - Preserve the existing interface.  \n  - Use the revised interface.  '
-  : >"$T/gh.log"
-  run_plan triaged --comment 654324
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim-extra-line refuses an unquoted task"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-verbatim-extra-line"
-  grep -Fq 'first unmatched line: 2. Add this unquoted interface.' <<<"$OUT" || fail "triaged-verbatim-extra-line names its first unmatched line: $OUT"
-  [ "$(state_get plan_verdict)" = lines ] || fail "triaged-verbatim-extra-line preserves the LINES verdict"
-  [ -z "$(state_get plan_triage_comment)" ] || fail "triaged-verbatim-extra-line does not record triage"
-
-  # A deleted Gate command is covered by the ruling check just like an addition.
-  setup_case triaged-deleted-gate
-  rebase_plan
-  write_triaged_tasks_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-deleted-gate records a LINES verdict"
-  awk '{ if ($0 == "- Open line: clarify the task wording.") print "- Comment 654327 rules: use the exact task wording."; else if ($0 == "`true`") next; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment 'Use the exact wording.'
-  run_plan triaged --comment 654327
-  [ "$RC" -eq 1 ] || fail "triaged-deleted-gate refuses an unquoted deleted Gate line"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-deleted-gate"
-  grep -Fq 'first unmatched line: `true`' <<<"$OUT" || fail "triaged-deleted-gate names the deleted Gate line: $OUT"
-
-  # A quoted line cannot be accepted against a plan whose Base has moved.
-  setup_case triaged-verbatim-base-moved
-  rebase_plan
-  write_triaged_tasks_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim-base-moved records a LINES verdict"
-  awk '{ if ($0 == "1. Keep the existing task wording.") print "1. Use the exact wording."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_plan_base "$(git -C "$WT" rev-parse HEAD^)"
-  set_ruling_comment 'Use the exact wording.'
-  : >"$T/gh.log"
-  run_plan triaged --comment 654325
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim-base-moved refuses a moved Base"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-verbatim-base-moved"
-  [ "$(state_get plan_verdict)" = lines ] || fail "triaged-verbatim-base-moved preserves the LINES verdict"
-  [ -n "$(grep -F 'gh|api repos/switchyard/issues/comments/654325' "$T/gh.log" || true)" ] || fail "triaged-verbatim-base-moved always reads the ruling comment"
-fi
-
 if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = stale-recovery ]; then
   # A changed cited symbol with a plan-body edit gets a full drift review, not
   # the symbol-limited note reserved for an unchanged plan body.
@@ -3492,387 +2582,6 @@ if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = stale-recovery 
   [ "$(state_get verifier_round)" = 2 ] || fail "build-stale-recovery-cited leaves the round budget unchanged"
   [ -z "$(state_get build_stale_recovery_base)" ] || fail "build-stale-recovery-cited clears the recovery Base"
   [ -z "$(state_get build_stale_recovery_plan_hash)" ] || fail "build-stale-recovery-cited clears the recovery plan hash"
-fi
-
-if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = amendment ]; then
-  # After the Verifier budget is spent, an unmatched triaged edit must point to
-  # grant-round + confirm rather than a verify --extra that ROUND-LIMIT rejects.
-  setup_case triaged-verbatim-spent-rounds
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim-spent-rounds records a LINES verdict"
-  bash "$TKT_STATE" "$S" set verifier_round 2 || fail "triaged-verbatim-spent-rounds seed spent rounds"
-  awk '{ if ($0 == "1. Preserve the existing interface.") print "1. Add an unquoted interface."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-  set_ruling_comment 'No interface-line quote here.'
-  : >"$T/gh.log"
-  run_plan triaged --comment 654326
-  [ "$RC" -eq 1 ] || fail "triaged-verbatim-spent-rounds refuses the unmatched interface edit"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-verbatim-spent-rounds"
-  diff_file="$(sed -n 's/^EXTRA diff: //p' <<<"$OUT")"
-  [ -n "$diff_file" ] && [ -r "$diff_file" ] || fail "triaged-verbatim-spent-rounds exposes its diff"
-  grep -Fq "run tkt-plan $S grant-round --by <who> --comment <id>, then tkt-plan $S confirm --edits $diff_file" <<<"$OUT" || fail "triaged-verbatim-spent-rounds names the grant-round + confirm repair: $OUT"
-  ! grep -Fq 'verify --extra' <<<"$OUT" || fail "triaged-verbatim-spent-rounds does not suggest verify --extra: $OUT"
-
-  # A pasted diff is a ruling when its added lines match, fenced or bare.
-  setup_case triaged-pasted-diff-fenced
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-fenced records LINES"
-  replace_plan_line '1. Preserve the existing interface.' '1. Use the revised interface.'
-  set_ruling_comment $'Apply the quoted change:\n```diff\n-1. Preserve the existing interface.\n+1. Use the revised interface.\n```'
-  run_plan triaged --comment 700001
-  [ "$RC" -eq 0 ] || fail "triaged-pasted-diff-fenced accepts the fenced diff (rc=$RC): $OUT"
-  expect_plan_verdict triaged "$(cat "$CDIR/base")" "triaged-pasted-diff-fenced"
-
-  setup_case triaged-pasted-diff-bare
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-bare records LINES"
-  replace_plan_line '1. Preserve the existing interface.' '1. Use the revised interface.'
-  set_ruling_comment $'Apply the quoted change:\n-1. Preserve the existing interface.\n+1. Use the revised interface.'
-  run_plan triaged --comment 700002
-  [ "$RC" -eq 0 ] || fail "triaged-pasted-diff-bare accepts bare diff lines (rc=$RC): $OUT"
-
-  # Every added line must be quoted, and the refusal names the missing one.
-  setup_case triaged-pasted-diff-missing-line
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-missing-line records LINES"
-  replace_plan_line '1. Preserve the existing interface.' $'1. Use the revised interface.\n2. Add the second interface.'
-  set_ruling_comment $'```diff\n-1. Preserve the existing interface.\n+1. Use the revised interface.\n```'
-  run_plan triaged --comment 700003
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-missing-line refuses an unquoted addition"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-pasted-diff-missing-line"
-  grep -Fq 'first unmatched line: 2. Add the second interface.' <<<"$OUT" || fail "triaged-pasted-diff-missing-line names the missing line: $OUT"
-
-  # A pasted deletion line is a ruling; omitting it names the deleted line.
-  setup_case triaged-pasted-diff-deletion
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-deletion records LINES"
-  replace_plan_line '1. Preserve the existing interface.' ''
-  set_ruling_comment $'```diff\n-1. Preserve the existing interface.\n```'
-  run_plan triaged --comment 700004
-  [ "$RC" -eq 0 ] || fail "triaged-pasted-diff-deletion accepts its deleted line (rc=$RC): $OUT"
-
-  setup_case triaged-pasted-diff-deletion-missing
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'lines' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-deletion-missing records LINES"
-  replace_plan_line '1. Preserve the existing interface.' ''
-  set_ruling_comment 'This ruling does not quote the deleted line.'
-  run_plan triaged --comment 700005
-  [ "$RC" -eq 1 ] || fail "triaged-pasted-diff-deletion-missing refuses an unquoted deletion"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-pasted-diff-deletion-missing"
-  grep -Fq 'first unmatched line: 1. Preserve the existing interface.' <<<"$OUT" || fail "triaged-pasted-diff-deletion-missing names the deleted line: $OUT"
-
-  # PLAN-OK has no stop time, so its verdict time governs ruling freshness.
-  setup_case triaged-plan-ok-newer-ruling
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'ok' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 0 ] || fail "triaged-plan-ok-newer-ruling records PLAN-OK (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
-  [ -n "$(state_get plan_verdict_at)" ] || fail "PLAN-OK records its verdict time"
-  replace_plan_line '1. Preserve the existing interface.' '1. Use the revised interface.'
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed old PLAN-OK verdict time"
-  # Dated after the seeded verdict but before the triaged verdict this run records.
-  set_ruling_comment $'```diff\n-1. Preserve the existing interface.\n+1. Use the revised interface.\n```' 2001-01-01T00:00:00Z
-  run_plan triaged --comment 700006
-  [ "$RC" -eq 0 ] || fail "triaged-plan-ok-newer-ruling accepts a newer quoted ruling (rc=$RC): $OUT"
-  expect_plan_verdict triaged "$(cat "$CDIR/base")" "triaged-plan-ok-newer-ruling"
-  triaged_verdict_at="$(state_get plan_verdict_at)"
-  [ -n "$triaged_verdict_at" ] && [ "$triaged_verdict_at" != 2000-01-01T00:00:00Z ] || fail "passing triaged refreshes the plan verdict time"
-  # Replaying the same comment after it passed triaged is stale.
-  run_plan triaged --comment 700006
-  [ "$RC" -eq 1 ] || fail "triaged-plan-ok-newer-ruling refuses a replay of comment 700006 (rc=$RC): $OUT"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-stale log=*" "triaged-plan-ok-newer-ruling-replay"
-
-  setup_case triaged-plan-ok-old-ruling
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'ok' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 0 ] || fail "triaged-plan-ok-old-ruling records PLAN-OK"
-  replace_plan_line '1. Preserve the existing interface.' '1. Use the revised interface.'
-  set_ruling_comment 'The ruling is older than PLAN-OK.' 2000-01-01T00:00:00Z
-  run_plan triaged --comment 700007
-  [ "$RC" -eq 1 ] || fail "triaged-plan-ok-old-ruling refuses an older ruling"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-stale log=*" "triaged-plan-ok-old-ruling"
-
-  setup_case triaged-plan-ok-unquoted
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'ok' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 0 ] || fail "triaged-plan-ok-unquoted records PLAN-OK"
-  replace_plan_line '1. Preserve the existing interface.' '1. Use the revised interface.'
-  set_ruling_comment 'This newer ruling does not quote the edit.'
-  run_plan triaged --comment 700008
-  [ "$RC" -eq 1 ] || fail "triaged-plan-ok-unquoted refuses an unquoted edit"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-plan-ok-unquoted"
-
-  setup_case triaged-plan-ok-ruling-replay
-  rebase_plan
-  write_triaged_interfaces_plan
-  printf 'ok' >"$T/mode"
-  run_plan verify
-  [ "$RC" -eq 0 ] || fail "triaged-plan-ok-ruling-replay records PLAN-OK"
-  replace_plan_line '1. Preserve the existing interface.' '1. Use the revised interface.'
-  set_ruling_comment $'```diff\n-1. Preserve the existing interface.\n+1. Use the revised interface.\n```'
-  run_plan triaged --comment 700009
-  [ "$RC" -eq 0 ] || fail "triaged-plan-ok-ruling-replay accepts the first ruling"
-  set_ruling_comment 'Replay an older ruling.' 2000-01-01T00:00:00Z
-  run_plan triaged --comment 700010
-  [ "$RC" -eq 1 ] || fail "triaged-plan-ok-ruling-replay refuses an older ruling after triage"
-  expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=ruling-stale log=*" "triaged-plan-ok-ruling-replay"
-
-  # Quoting cannot bypass the Verifier requirement for structural sections.
-  for section in Files Gate Tasks; do
-    setup_case "triaged-protected-$section"
-    rebase_plan
-    write_triaged_interfaces_plan
-    printf 'lines' >"$T/mode"
-    run_plan verify
-    [ "$RC" -eq 1 ] || fail "triaged-protected-$section records LINES"
-    case "$section" in
-      Files) old_line='- `f.txt`'; new_line='- `g.txt`' ;;
-      Gate) old_line='`true`'; new_line='`false`' ;;
-      Tasks) old_line='1. Preserve the existing task.'; new_line='1. Revise the existing task.' ;;
-    esac
-    replace_plan_line "$old_line" "$new_line"
-    set_ruling_comment "$(printf '```diff\n-%s\n+%s\n```' "$old_line" "$new_line")"
-    run_plan triaged --comment 700011
-    [ "$RC" -eq 1 ] || fail "triaged-protected-$section refuses a quoted structural edit"
-    expect_verdict "TKT tkt-plan TRIAGED-REFUSED reason=plan-changed log=*" "triaged-protected-$section"
-  done
-fi
-
-# A steward ruling records PLAN-OK only for the current, fresh plan and a
-# comment on this issue that follows the latest plan/stop verdict.
-if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = rule-ok ]; then
-  setup_case rule-ok-invalid-steward
-  rebase_plan
-  run_plan rule-ok --by owner --ruling RULING-1604 --comment 654001
-  [ "$RC" -eq 1 ] || fail "rule-ok-invalid-steward refuses an unapproved steward"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=steward log=*" "rule-ok-invalid-steward"
-
-  setup_case rule-ok-comment-fetch
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok comment-fetch verdict time"
-  : >"$T/api-fail"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654002
-  rm -f "$T/api-fail"
-  [ "$RC" -eq 1 ] || fail "rule-ok-comment-fetch refuses an unreadable comment"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-fetch log=*" "rule-ok-comment-fetch"
-  grep -Fq 'could not verify that comment 654002 belongs to switchyard#518: gh: simulated ruling comment fetch failure' <<<"$OUT" || fail "rule-ok-comment-fetch prints the first gh stderr line"
-
-  setup_case rule-ok-author-none
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok author verdict time"
-  set_ruling_comment 'Steward ruling RULING-1604.' '2099-01-01T00:00:00Z' 518 NONE
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654009
-  [ "$RC" -eq 1 ] || fail "rule-ok-author-none refuses an untrusted comment author"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=ruling-author log=*" "rule-ok-author-none"
-  grep -Fq "post the answer from an owner, member or collaborator account, then rerun tkt-plan $S rule-ok --by surveyor --ruling RULING-1604 --comment <new comment id>" <<<"$OUT" || fail "rule-ok author refusal prints its recovery route with the new comment placeholder"
-
-  setup_case rule-ok-comment-issue
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok comment-issue verdict time"
-  set_ruling_comment 'Steward ruling RULING-1604.' 2099-01-01T00:00:00Z 519
-  space_state="$CDIR/state path/tkt.state"
-  mkdir -p "$(dirname "$space_state")"
-  mv "$S" "$space_state" || fail "move rule-ok comment-issue state to a path containing spaces"
-  S="$space_state"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654003
-  [ "$RC" -eq 1 ] || fail "rule-ok-comment-issue refuses another issue's comment"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-issue"
-  printf -v quoted_space_state '%q' "$S"
-  grep -Fq "post the ruling on switchyard#518, then rerun tkt-plan $quoted_space_state rule-ok --by surveyor --ruling RULING-1604 --comment <new comment id>" <<<"$OUT" || fail "rule-ok issue refusal prints a route with the new comment placeholder"
-  rule_ok_route="$(sed -n 's/^.*then rerun //p' <<<"$OUT")"
-  [ -n "$rule_ok_route" ] || fail "rule-ok issue refusal prints a command to execute"
-  set_ruling_comment 'Steward ruling RULING-1604.' 2099-01-01T00:00:00Z
-  rule_ok_route="${rule_ok_route//'<new comment id>'/654011}"
-  OUT="$(PATH="$REAL_BIN:$PATH" bash -c "$rule_ok_route" 2>"$CDIR/route.stderr")"; RC=$?
-  [ "$RC" -eq 0 ] || fail "rule-ok printed route runs with a state path containing spaces (rc=$RC): $OUT $(cat "$CDIR/route.stderr")"
-  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=RULING-1604 comment=654011 log=*" "rule-ok issue recovery route"
-
-  setup_case rule-ok-before-plan-verdict
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2010-01-01T00:00:00Z || fail "seed rule-ok latest plan verdict time"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok older stop time"
-  set_ruling_comment 'Steward ruling RULING-1604.' 2005-01-01T00:00:00Z
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654004
-  [ "$RC" -eq 1 ] || fail "rule-ok-before-plan-verdict refuses an old comment"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-time log=*" "rule-ok-before-plan-verdict"
-
-  setup_case rule-ok-before-stop-verdict
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok older plan verdict time"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2010-01-01T00:00:00Z || fail "seed rule-ok latest stop time"
-  set_ruling_comment 'Steward ruling RULING-1604.' 2005-01-01T00:00:00Z
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654005
-  [ "$RC" -eq 1 ] || fail "rule-ok-before-stop-verdict refuses an old comment"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-time log=*" "rule-ok-before-stop-verdict"
-
-  setup_case rule-ok-missing-ruling
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok missing-ruling verdict time"
-  set_ruling_comment 'Steward ruling RULING-OTHER.'
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654006
-  [ "$RC" -eq 1 ] || fail "rule-ok-missing-ruling refuses a body without the requested id"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=ruling-missing log=*" "rule-ok-missing-ruling"
-
-  setup_case rule-ok-no-plan
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan "" || fail "clear rule-ok plan"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654007
-  [ "$RC" -eq 1 ] || fail "rule-ok-no-plan refuses when no plan is recorded"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=plan log=*" "rule-ok-no-plan"
-
-  setup_case rule-ok-fetch-failure
-  rebase_plan
-  : >"$T/fetch-fail"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654008
-  rm -f "$T/fetch-fail"
-  [ "$RC" -eq 1 ] || fail "rule-ok-fetch-failure refuses when origin fetch fails"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=stale-check log=*" "rule-ok-fetch-failure"
-  grep -Fq 'fatal: simulated fetch failure' <<<"$OUT" || fail "rule-ok-fetch-failure prints the first fetch error line"
-
-  setup_case rule-ok-stale
-  : >"$T/git-fetch.log"
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok stale verdict time"
-  set_ruling_comment 'Steward ruling RULING-1604: dispatch this exact plan.'
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654008
-  [ "$RC" -eq 1 ] || fail "rule-ok-stale refuses a plan behind origin/main"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=stale log=*" "rule-ok-stale"
-  grep -Fq "fetch|-C $WT fetch -q origin main" "$T/git-fetch.log" || fail "rule-ok-stale fetches origin before checking staleness"
-  grep -Fq "run implement's stale-plan check, revise the plan, then tkt-plan $S set $CDIR/plan.md, then rerun: tkt-plan $S rule-ok --by surveyor --ruling RULING-1604 --comment 654008" <<<"$OUT" || fail "rule-ok-stale prints the stale recovery sequence with the same comment"
-  stale_plan_verdict_at="$(state_get plan_verdict_at)"
-  rebase_plan
-  run_plan set "$CDIR/plan.md"
-  [ "$RC" -eq 0 ] || fail "rule-ok-stale set after rebase succeeds (rc=$RC): $(cat "$CDIR/stderr.txt")"
-  expect_verdict "TKT tkt-plan SET plan=$CDIR/plan.md log=*" "rule-ok-stale set after rebase"
-  [ "$(state_get plan_verdict_at)" = "$stale_plan_verdict_at" ] || fail "set after rebase preserves plan_verdict_at"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654008
-  [ "$RC" -eq 0 ] || fail "rule-ok-stale accepts the same comment after rebase and set (rc=$RC): $(cat "$CDIR/stderr.txt")"
-  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=RULING-1604 comment=654008 log=*" "rule-ok-stale same-comment retry"
-
-
-  setup_case rule-ok-already-ok
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict ok || fail "seed rule-ok already-ok verdict"
-  bash "$TKT_STATE" "$S" set plan_verdict_base "$(cat "$CDIR/base")" || fail "seed rule-ok already-ok base"
-  bash "$TKT_STATE" "$S" set plan_verdict_hash "$(git -C "$WT" hash-object -w "$CDIR/plan.md")" || fail "seed rule-ok already-ok hash"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654009
-  [ "$RC" -eq 1 ] || fail "rule-ok-already-ok refuses an existing PLAN-OK"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=already-ok log=*" "rule-ok-already-ok"
-
-  setup_case rule-ok-bare-comment-id
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed bare-comment-id verdict time"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed bare-comment-id stop time"
-  set_ruling_comment 'The steward approves this plan without a numbered ruling id.'
-  run_plan rule-ok --by surveyor --ruling 654012
-  [ "$RC" -eq 0 ] || fail "rule-ok-bare-comment-id accepts a bare comment id (rc=$RC): $(cat "$CDIR/stderr.txt")"
-  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=654012 comment=654012 log=*" "rule-ok-bare-comment-id"
-  [ "$(state_get plan_verdict_comment)" = 654012 ] || fail "bare-comment-id records its comment id"
-
-  setup_case rule-ok-grants-comment
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed grants-comment verdict time"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed grants-comment stop time"
-  set_ruling_comment $'grants: round 2\nThe steward approves this plan.'
-  sed -i.bak 's/^repo=switchyard$/repo=example\/switchyard/' "$S"
-  jq '.issue_url = "https://api.github.com/repos/example/switchyard/issues/518"' "$T/comment.json" >"$T/comment.tmp" && mv "$T/comment.tmp" "$T/comment.json"
-  run_plan rule-ok --by surveyor --ruling https://github.com/example/switchyard/issues/518#issuecomment-654013
-  [ "$RC" -eq 0 ] || fail "rule-ok-grants-comment accepts a grants comment URL (rc=$RC): $(cat "$CDIR/stderr.txt")"
-  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=654013 comment=654013 log=*" "rule-ok-grants-comment"
-
-  setup_case rule-ok-author-none-direct
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed direct author verdict time"
-  set_ruling_comment 'The steward approves this plan.' 2099-01-01T00:00:00Z 518 NONE
-  run_plan rule-ok --by surveyor --ruling 654016
-  [ "$RC" -eq 1 ] || fail "rule-ok-author-none-direct refuses an untrusted author"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=ruling-author log=*" "rule-ok-author-none-direct"
-
-  setup_case rule-ok-comment-issue-direct
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed direct issue verdict time"
-  set_ruling_comment 'The steward approves this plan.' 2099-01-01T00:00:00Z 519
-  run_plan rule-ok --by surveyor --ruling 654017
-  [ "$RC" -eq 1 ] || fail "rule-ok-comment-issue-direct refuses another ticket's comment"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-issue-direct"
-
-  setup_case rule-ok-comment-url-other-ticket
-  rebase_plan
-  sed -i.bak 's/^repo=switchyard$/repo=example\/switchyard/' "$S"
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed other-ticket URL verdict time"
-  run_plan rule-ok --by surveyor --ruling https://github.com/other/switchyard/issues/518#issuecomment-654014
-  [ "$RC" -eq 1 ] || fail "rule-ok refuses a URL for another repo"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-url-other-ticket"
-
-  setup_case rule-ok-comment-url-other-issue
-  rebase_plan
-  sed -i.bak 's/^repo=switchyard$/repo=example\/switchyard/' "$S"
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed other-issue URL verdict time"
-  run_plan rule-ok --by surveyor --ruling https://github.com/example/switchyard/issues/519#issuecomment-654018
-  [ "$RC" -eq 1 ] || fail "rule-ok refuses a URL for another issue"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-issue log=*" "rule-ok-comment-url-other-issue"
-
-  setup_case rule-ok-comment-reused
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed comment-reused verdict time"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed comment-reused stop time"
-  set_ruling_comment 'The steward approves this plan.'
-  run_plan rule-ok --by surveyor --ruling 654015
-  [ "$RC" -eq 0 ] || fail "rule-ok-comment-reused first use succeeds"
-  bash "$TKT_STATE" "$S" set plan_verdict lines || fail "seed comment-reused second plan verdict"
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed comment-reused second verdict time"
-  run_plan rule-ok --by surveyor --ruling 654015
-  [ "$RC" -eq 1 ] || fail "rule-ok-comment-reused refuses reuse"
-  expect_verdict "TKT tkt-plan RULE-OK-REFUSED reason=comment-reused log=*" "rule-ok-comment-reused"
-
-  setup_case rule-ok-success
-  rebase_plan
-  bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "seed rule-ok success verdict time"
-  bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "seed rule-ok success stop time"
-  set_ruling_comment 'Steward ruling RULING-1604: dispatch this exact plan.'
-  spaced_state="$CDIR/tkt state.state"
-  cp "$S" "$spaced_state" || fail "copy rule-ok success state to spaced path"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654010
-  [ "$RC" -eq 0 ] || fail "rule-ok-success records PLAN-OK (rc=$RC): $(cat "$CDIR/stderr.txt")"
-  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=RULING-1604 comment=654010 log=*" "rule-ok-success"
-  expect_plan_verdict ok "$(cat "$CDIR/base")" "rule-ok-success"
-  expect_current_plan_verdict_hash "rule-ok-success"
-  [ "$(state_get plan_verdict_by)" = surveyor ] || fail "rule-ok-success records steward provenance"
-  [ "$(state_get plan_verdict_ruling)" = RULING-1604 ] || fail "rule-ok-success records ruling provenance"
-  [ "$(state_get plan_verdict_comment)" = 654010 ] || fail "rule-ok-success records comment provenance"
-  grep -Fq "next: tkt-build $S" <<<"$OUT" || fail "rule-ok-success prints tkt-build as the next step"
-  grep -Fq 'tkt-plan rule-ok by=surveyor ruling=RULING-1604 comment=654010' "$CDIR/tkt.journal" || fail "rule-ok-success journals its ruling provenance"
-
-  S="$spaced_state"
-  run_plan rule-ok --by surveyor --ruling RULING-1604 --comment 654010
-  [ "$RC" -eq 0 ] || fail "rule-ok-success-spaced-state records PLAN-OK (rc=$RC): $(cat "$CDIR/stderr.txt")"
-  expect_verdict "TKT tkt-plan RULE-OK by=surveyor ruling=RULING-1604 comment=654010 log=*" "rule-ok-success-spaced-state"
-  printf -v quoted_state '%q' "$S"
-  grep -Fqx "next: tkt-build $quoted_state" <<<"$OUT" \
-    || fail "rule-ok-success-spaced-state prints the %q-quoted tkt-build route"
-  grep -Fq 'tkt-plan rule-ok by=surveyor ruling=RULING-1604 comment=654010' "$CDIR/tkt state.journal" \
-    || fail "rule-ok-success-spaced-state journals its ruling provenance"
 fi
 
 if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = advisory-set ]; then

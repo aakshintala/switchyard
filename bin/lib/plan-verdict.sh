@@ -24,9 +24,6 @@ plan_verdict_write() {
   "$state_tool" "$state" set plan_verdict_base "$base"
   "$state_tool" "$state" set plan_verdict_hash "$hash"
   [ "$verdict" = skipped ] || "$state_tool" "$state" set plan_verdict_at "$verdict_at"
-  "$state_tool" "$state" set plan_verdict_by ""
-  "$state_tool" "$state" set plan_verdict_ruling ""
-  "$state_tool" "$state" set plan_verdict_comment ""
 }
 
 plan_verdict_check() {
@@ -44,7 +41,7 @@ plan_verdict_check() {
     plan_verdict_read "$state_tool" "$state" "$plan" "$worktree"
   fi
 
-  if [ "$plan_verdict" = ok ] || [ "$plan_verdict" = triaged ]; then
+  if [ "$plan_verdict" = ok ]; then
     if [ "$plan_verdict_base" = "$base" ]; then
       verdict_ok=1
     elif git -C "$worktree" merge-base --is-ancestor "$plan_verdict_base" "$base" 2>/dev/null &&
@@ -58,7 +55,7 @@ plan_verdict_check() {
 
   case "$plan_verdict" in
     "") verdict_refusal=none ;;
-    ok|triaged|skipped|lines) verdict_refusal=stale ;;
+    ok|skipped|lines) verdict_refusal=stale ;;
     *) verdict_refusal="$plan_verdict" ;;
   esac
   verdict_digest="plan_verdict=${plan_verdict:-none} plan_verdict_base=${plan_verdict_base:-none} plan_base=${base:-none}"
