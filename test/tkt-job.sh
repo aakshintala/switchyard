@@ -849,7 +849,9 @@ mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
 run_job --slot lane
 [ "$RC" -eq 1 ] || fail "same-head BLOCKED exits 1"
 expect_verdict "TKT tkt-job BLOCKED id=stub-1 reused=stub-1 log=*" "same-head BLOCKED"
-grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "same-head BLOCKED explains slot reset"
+# #2155: tkt-job dispatched and collected this job, so the rerun clears the slot itself.
+grep -Fq 'job.lane was cleared' <<<"$OUT" || fail "same-head BLOCKED clears the collected slot"
+[ -z "$(bash "$TKT_STATE" "$S" get job.lane)" ] || fail "same-head BLOCKED leaves job.lane empty"
 
 # With commits beyond a known plan Base, the reused-job hint resumes only push.
 setup_case same-head-NO-COMMITS-push-only
@@ -935,6 +937,28 @@ for kind in ASK BLOCKED WALL-CAP JOB-ERROR GATE-FAIL CONCERNS NO-COMMITS; do
   fi
   [ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "$kind keeps stored slot"
   grep -q '^run|' "$T/stub.log" && fail "$kind rerun dispatches nothing new"
+done
+
+# #2155: a reused finished job that tkt-job dispatched and collected is cleared; a hand-set slot is not.
+for kind in collected hand-set; do
+  setup_case "reused-$kind"
+  reset_stub
+  make_record stub-1 DONE 1 1 2 0
+  jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+  mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
+  bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "seed $kind slot"
+  [ "$kind" = hand-set ] || bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=lane id=stub-1' >/dev/null
+  bash "$TKT_STATE" "$S" journal 'tkt-job GATE-FAIL rc=1 id=stub-1' >/dev/null
+  run_job --slot lane --expect-commits
+  [ "$RC" -eq 1 ] || fail "reused $kind exits 1"
+  if [ "$kind" = collected ]; then
+    grep -Fq 'job.lane was cleared' <<<"$OUT" || fail "collected hint says the slot was cleared"
+    grep -q 'tkt-job slot lane cleared job=stub-1' "$CDIR/tkt.journal" || fail "collected clear is journaled"
+    [ -z "$(bash "$TKT_STATE" "$S" get job.lane)" ] || fail "collected slot is empty"
+  else
+    grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "hand-set keeps the manual hint"
+    [ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "hand-set keeps its slot"
+  fi
 done
 
 # --- DONE with no commits under --expect-commits ---
