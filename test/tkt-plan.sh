@@ -3913,4 +3913,60 @@ if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = advisory-lines 
   expect_plan_verdict lines "$base_now" "advisory LINES does not lock lane dispatch"
 fi
 
+# --check reports the live verify precondition result and leaves state unchanged.
+if [ -z "${TKT_PLAN_TEST_ONLY:-}" ] || [ "$TKT_PLAN_TEST_ONLY" = check ]; then
+assert_plan_check_pair() {
+  local label="$1" rc=0 check_rc=0 real_out check_out real_line check_line
+  shift
+  cp "$S" "$CDIR/check-before.state" || fail "$label copy baseline state"
+  cp "$S" "$CDIR/real.state" || fail "$label copy real-run state"
+  real_out="$(bash "$TKT" "$CDIR/real.state" "$@" 2>"$CDIR/real.stderr")" || rc=$?
+  : >"$T/stub.log"
+  check_out="$(bash "$TKT" "$S" "$@" --check 2>"$CDIR/check.stderr")" || check_rc=$?
+  [ "$check_rc" = "$rc" ] || fail "$label check exit $check_rc differs from real exit $rc: $check_out"
+  real_line="$(head -n 1 <<<"$real_out" | sed 's/ log=.*$//')"
+  check_line="$(head -n 1 <<<"$check_out" | sed 's/ log=.*$//')"
+  [ "$check_line" = "$real_line" ] || fail "$label check verdict [$check_line] differs from real [$real_line]"
+  cmp -s "$CDIR/check-before.state" "$S" || fail "$label --check changed state bytes"
+  ! grep -q '^job|' "$T/stub.log" || fail "$label --check started a job"
+}
+
+setup_case check-round-limit
+rebase_plan
+bash "$TKT_STATE" "$S" set verifier_round 2 >/dev/null || fail "seed plan check ROUND-LIMIT"
+assert_plan_check_pair check-round-limit verify
+
+setup_case check-stale
+assert_plan_check_pair check-stale verify
+
+setup_case check-plan-check
+rebase_plan
+printf 'lines' >"$T/pcmode"
+assert_plan_check_pair check-plan-check verify
+
+setup_case check-questions
+rebase_plan
+printf '\n## Open questions\n\n- Which acceptance rule applies?\n' >>"$CDIR/plan.md"
+assert_plan_check_pair check-questions verify
+
+setup_case check-success
+rebase_plan
+cp "$S" "$CDIR/check-before.state" || fail "save plan CHECK-OK baseline"
+: >"$T/stub.log"
+check_rc=0; out="$(bash "$TKT" "$S" verify --check 2>"$CDIR/check.stderr")" || check_rc=$?
+[ "$check_rc" = 0 ] || fail "CHECK-OK plan exits $check_rc: $out $(cat "$CDIR/check.stderr")"
+grep -Fq 'TKT tkt-plan CHECK-OK dispatch Verifier round 1' <<<"$out" || fail "CHECK-OK plan names its next step: $out"
+cmp -s "$CDIR/check-before.state" "$S" || fail "CHECK-OK plan changed state bytes"
+! grep -q '^job|' "$T/stub.log" || fail "CHECK-OK plan started a job"
+
+setup_case check-flag-error
+rebase_plan
+cp "$S" "$CDIR/real.state" || fail "copy invalid-plan-flag real state"
+real_rc=0; bash "$TKT" "$CDIR/real.state" verify --bad-flag >"$CDIR/real.out" 2>"$CDIR/real.stderr" || real_rc=$?
+check_rc=0; bash "$TKT" "$S" verify --check --bad-flag >"$CDIR/check.out" 2>"$CDIR/check.stderr" || check_rc=$?
+[ "$real_rc" = "$check_rc" ] || fail "invalid plan flag check exit differs from real"
+cmp -s "$CDIR/real.stderr" "$CDIR/check.stderr" || fail "invalid plan flag check differs from real usage"
+cmp -s "$CDIR/real.state" "$S" || fail "invalid plan flag check changed state"
+fi
+
 echo "tkt-plan: all cases passed"
