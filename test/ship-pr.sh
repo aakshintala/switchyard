@@ -83,7 +83,7 @@ git -C "$T/template-seed" push -q "$TEMPLATE" main
 # --- feature branch, so a push is visible to gh-ci. --jq runs through jq.
 gh() {
   local many_rid="${3:-}" many_fields="" many_jq=""
-  # A main push-run query is logged; ship-pr must not make one (#2119, DECISION-2119-2).
+  # A main push-run query is logged; ship-pr must not make one (#2119, owner card 1201-swi-08a4).
   if [ "${1:-}" = run ] && [ "${2:-}" = list ] && [[ " $* " == *" --event push "* ]]; then
     printf 'gh %s\n' "$*" >>"$ST/gh.log"
     printf '%s\n' '[{"databaseId":9001,"conclusion":"failure","headSha":"0000000000000000000000000000000000000000","url":"https://github.com/O/N/actions/runs/9001"}]'
@@ -1971,7 +1971,7 @@ git -C "$C" rev-parse --verify -q refs/heads/feature >/dev/null || fail "dirty w
 grep -q 'worktree kept: it is not clean after merge' <<<"$ERR" || fail "dirty worktree keep log: [$ERR]"
 
 # ===== no red-main merge guard: a red post-merge backstop never blocks a merge
-# (Fiber docs/workflow.md; DECISION-2119-2 reverses #2122).
+# (owner card 1201-swi-08a4, answer A, reverses #2122).
 setup; ship; expect 0 "red main push run does not block a merge"
 grep -q '^gh pr merge' "$ST/gh.log" || fail "red main: gh pr merge still called"
 ! grep -qF -- '--event push' "$ST/gh.log" || fail "ship-pr reads main's push run"
