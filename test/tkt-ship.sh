@@ -6,6 +6,7 @@
 # and $T/ghstate otherwise. Real git on throwaway repos for drift and diff
 # flags. HOME and TMPDIR point at temp dirs; nothing touches the network.
 set -uo pipefail
+unset FIBER_SESSION_ID DELEGATE_JOB_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TKT="$SCRIPT_DIR/../bin/tkt-ship"
@@ -180,6 +181,22 @@ run_ship() {
   fi
   [ -n "$OUT" ] || OUT="$(cat "$CDIR/stderr")"
 }
+
+# A lane-session marker refuses before tkt-ship calls ship-pr or merges.
+for marker in FIBER_SESSION_ID DELEGATE_JOB_ID; do
+  reset_stub
+  setup_case "lane-session-$marker"
+  marker_rc=0
+  marker_out="$(env "$marker=test-session" bash "$TKT" "$S" 2>"$CDIR/stderr")" || marker_rc=$?
+  [ "$marker_rc" -eq 2 ] || fail "$marker refusal exits 2 (rc=$marker_rc): $marker_out $(cat "$CDIR/stderr")"
+  [ -z "$marker_out" ] || fail "$marker refusal wrote stdout: $marker_out"
+  grep -Fqx "tkt-ship: refusing to run inside a lane session ($marker set; RULING-4954-51)" "$CDIR/stderr" \
+    || fail "$marker refusal message is wrong: $(cat "$CDIR/stderr")"
+  [ "$(wc -l <"$CDIR/stderr" | tr -d ' ')" = 1 ] || fail "$marker refusal must write one stderr line: $(cat "$CDIR/stderr")"
+  [ "$(cat "$T/count")" = 0 ] || fail "$marker refusal called ship-pr"
+  ! grep -q '^ship-pr|' "$T/calls.log" || fail "$marker refusal called ship-pr: $(cat "$T/calls.log")"
+  ! grep -q '^gh|pr merge' "$T/calls.log" || fail "$marker refusal called gh pr merge: $(cat "$T/calls.log")"
+done
 
 expect_line1() {
   first="$(printf '%s\n' "$OUT" | head -n 1)"

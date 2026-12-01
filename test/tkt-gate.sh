@@ -23,7 +23,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null T
-unset CARGO_SLOT_REAL FIBER_SESSION_ID
+unset CARGO_SLOT_REAL FIBER_SESSION_ID DELEGATE_JOB_ID
 REAL_MKTEMP="$(command -v mktemp)"
 cat >"$T/bin/mktemp" <<EOF
 #!/usr/bin/env bash
@@ -263,7 +263,7 @@ expect_verdict "TKT tkt-gate PASS head=$H log=*" "new-branch PASS"
 grep -Eq "tkt-gate PASS head=$H tip=new-branch$" "$CDIR/tkt.journal" || fail "new-branch PASS journals its tip case"
 [ -f "$T/gate-ran" ] || fail "new-branch PASS runs the gate"
 
-# A full local gate is refused inside a Fiber session before it runs.
+# A full local gate is refused inside a lane session before it runs.
 setup_case fiber-session-refusal
 write_plan
 commit_file base.txt "base changed"
@@ -272,10 +272,24 @@ export FIBER_SESSION_ID=test-session
 run_gate --expect-head "$H"
 unset FIBER_SESSION_ID
 [ "$RC" -eq 2 ] || fail "Fiber-session refusal exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-grep -Fqx 'tkt-gate: refusing the full local gate inside a Fiber session (RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel'\''s clean-shell tkt-gate' "$CDIR/stderr.txt" \
+grep -Fqx 'tkt-gate: refusing the full local gate inside a lane session (FIBER_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel'\''s clean-shell tkt-gate' "$CDIR/stderr.txt" \
   || fail "Fiber-session refusal message is wrong: $(cat "$CDIR/stderr.txt")"
 [ ! -e "$T/gate-ran" ] || fail "Fiber-session refusal ran the gate"
 ! grep -q '^TKT tkt-gate ' <<<"$OUT" || fail "Fiber-session refusal emitted a gate verdict: $OUT"
+
+# The delegate-wide guard still refuses every tkt-gate mode from a job.
+setup_case delegate-job-refusal
+write_plan
+commit_file base.txt "base changed"
+H="$(git -C "$WT" rev-parse HEAD)"
+export DELEGATE_JOB_ID=test-delegate-job
+run_gate --expect-head "$H"
+unset DELEGATE_JOB_ID
+[ "$RC" -eq 2 ] || fail "delegate-job refusal exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -Fqx 'tkt-gate: refusing to run inside delegate job test-delegate-job: a delegate job never runs the orchestrator'\''s tkt-* tools; report to your orchestrator instead; if this is a top-level session, DELEGATE_JOB_ID leaked from its launcher (#1748): report that to switchyard' "$CDIR/stderr.txt" \
+  || fail "delegate-job refusal message is wrong: $(cat "$CDIR/stderr.txt")"
+[ ! -e "$T/gate-ran" ] || fail "delegate-job refusal ran the gate"
+! grep -q '^TKT tkt-gate ' <<<"$OUT" || fail "delegate-job refusal emitted a gate verdict: $OUT"
 
 # --- PASS: tip matches, the fence covers the change, the gate passes ---
 setup_case pass

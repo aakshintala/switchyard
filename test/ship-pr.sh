@@ -3,6 +3,7 @@
 # and a linked worktree), a stand-in gh and sleep (functions, no network). The real
 # gh-ci and pr-closes run against the stand-in gh.
 set -uo pipefail
+unset FIBER_SESSION_ID DELEGATE_JOB_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SHIP="$SCRIPT_DIR/../bin/ship-pr"
@@ -653,6 +654,26 @@ expect_refused() {
     || fail "$1: last stderr line [$(tail -n 1 <<<"$ERR")] wants [ship-pr: refused $1]"
 }
 no_merge() { ! grep -q '^gh pr \(merge\|ready\)' "$ST/gh.log" 2>/dev/null || fail "$1: no ready or merge call"; }
+EARLY_BIN="$T/early-bin"
+mkdir -p "$EARLY_BIN"
+cat >"$EARLY_BIN/gh" <<EOF
+#!/usr/bin/env bash
+printf 'gh %s\\n' "\$*" >>"$T/early-calls"
+EOF
+cat >"$EARLY_BIN/git" <<EOF
+#!/usr/bin/env bash
+printf 'git %s\\n' "\$*" >>"$T/early-calls"
+EOF
+chmod +x "$EARLY_BIN/gh" "$EARLY_BIN/git"
+early_rc=0
+early_out="$(PATH="$EARLY_BIN:$BASE_PATH" DELEGATE_JOB_ID=test-delegate-job bash "$SHIP" 2>"$T/early-stderr")" || early_rc=$?
+[ "$early_rc" -eq 2 ] || fail "delegate-job refusal exits 2 (rc=$early_rc): $early_out $(cat "$T/early-stderr")"
+[ -z "$early_out" ] || fail "delegate-job refusal wrote stdout: $early_out"
+grep -Fqx 'ship-pr: refusing to ship inside a lane session (DELEGATE_JOB_ID set; RULING-4954-51)' "$T/early-stderr" \
+  || fail "delegate-job refusal message is wrong: $(cat "$T/early-stderr")"
+[ "$(wc -l <"$T/early-stderr" | tr -d ' ')" = 1 ] || fail "delegate-job refusal must write one stderr line: $(cat "$T/early-stderr")"
+[ ! -s "$T/early-calls" ] || fail "delegate-job refusal ran git or gh: $(cat "$T/early-calls")"
+! grep -q '^gh pr merge' "$T/early-calls" 2>/dev/null || fail "delegate-job refusal called gh pr merge"
 GATE_PANIC='echo gate-start; echo "thread prune::young_fork panicked at src/prune.rs:42:5:"; echo "assertion left == right failed"; echo "  left: 1"; echo " right: 2"; for i in $(seq 1 25); do echo "gate-tail-$i"; done; exit 1'
 assert_gate_panic_failure() {
   local label="$1" gate_file

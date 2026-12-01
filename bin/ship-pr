@@ -199,6 +199,11 @@
 #        SHIP_PR_INTERVAL: seconds between MERGED polls (default 5, at most 12 polls).
 set -euo pipefail
 
+if [ -n "${DELEGATE_JOB_ID:-}" ]; then
+  echo "ship-pr: refusing to ship inside a lane session (DELEGATE_JOB_ID set; RULING-4954-51)" >&2
+  exit 2
+fi
+
 usage() {
   echo "usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--gate '<cmd>'] [--merge-check '<cmd>'] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--known-flake <ticket>...] [--by <who>] [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]" >&2
   echo "       --known-flake requires a fail-fast gate ending in nextest (exit 100 for test failures)" >&2

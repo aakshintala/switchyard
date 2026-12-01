@@ -28,7 +28,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CACHE_HOME="$T/cache" TKT_BIN="$T/bin"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset TKT_FIX_DISPATCH FIBER_SESSION_ID
+unset TKT_FIX_DISPATCH FIBER_SESSION_ID DELEGATE_JOB_ID
 
 REAL_GIT="$(command -v git)"
 cat >"$T/bin/git" <<EOF
@@ -2519,7 +2519,7 @@ cat >"$CDIR/plan.md" <<EOF
 EOF
 rm -f "$T/gate-ran"
 # Both a dry run and a real recovery refuse the invalid in-session gate.
-fiber_message="tkt-fix: refusing closed-slot recovery gate inside a Fiber session (RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate"
+fiber_message="tkt-fix: refusing closed-slot recovery gate inside a lane session (FIBER_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate"
 fiber_rc=0; fiber_out="$(FIBER_SESSION_ID=test-session bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || fiber_rc=$?
 [ "$fiber_rc" = 2 ] || fail "R1 Fiber-session --check refusal exited $fiber_rc: $fiber_out $(cat "$T/stderr")"
 grep -Fqx "$fiber_message" "$T/stderr" || fail "R1 Fiber-session --check refusal message is wrong: $(cat "$T/stderr")"
@@ -2532,6 +2532,16 @@ grep -Fqx "$fiber_message" "$T/stderr" || fail "R1 Fiber-session recovery refusa
 [ ! -e "$T/gate-ran" ] || fail "R1 Fiber-session recovery ran the gate"
 [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 Fiber-session recovery pushed the commit"
 ! grep -q '^job|' "$T/calls.log" || fail "R1 Fiber-session recovery dispatched a fix job"
+# DELEGATE_JOB_ID is refused by tkt-fix's existing delegate-wide guard before
+# closed-slot recovery reaches its lane-session-specific branch.
+delegate_rc=0; delegate_out="$(DELEGATE_JOB_ID=test-delegate-job bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || delegate_rc=$?
+[ "$delegate_rc" = 2 ] || fail "R1 delegate-job refusal exited $delegate_rc: $delegate_out $(cat "$T/stderr")"
+grep -Fqx "tkt-fix: refusing to run inside delegate job test-delegate-job: a delegate job never runs the orchestrator's tkt-* tools; report to your orchestrator instead; if this is a top-level session, DELEGATE_JOB_ID leaked from its launcher (#1748): report that to switchyard" "$T/stderr" \
+  || fail "R1 delegate-job refusal message is wrong: $(cat "$T/stderr")"
+! grep -q 'TKT tkt-fix CHECK-OK' <<<"$delegate_out" || fail "R1 delegate-job refusal emitted CHECK-OK: $delegate_out"
+[ ! -e "$T/gate-ran" ] || fail "R1 delegate-job refusal ran the gate"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 delegate-job refusal pushed the commit"
+! grep -q '^job|' "$T/calls.log" || fail "R1 delegate-job refusal dispatched a fix job"
 cp -R "$CDIR/run" "$CDIR/check-before-run" || fail "R1 save CHECK-OK recovery run directory"
 cp "$S" "$CDIR/check-before.state" || fail "R1 save CHECK-OK recovery state"
 : >"$T/calls.log"

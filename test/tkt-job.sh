@@ -25,7 +25,7 @@ export JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs"
 mkdir -p "$T/home/.agents/bin"
 printf '{"providers":[]}\n' >"$T/quota.json"
 export QUOTA_FEED="file://$T/quota.json"
-unset DELEGATE_JOBS_DIR TKT_FIX_DISPATCH TKT_IDLE_MS
+unset DELEGATE_JOBS_DIR TKT_FIX_DISPATCH TKT_IDLE_MS FIBER_SESSION_ID DELEGATE_JOB_ID
 
 [ -x "$REAL_BIN/fill-brief" ] || fail "real fill-brief missing"
 [ -x "$REAL_BIN/plan-gate" ] || fail "real plan-gate missing"

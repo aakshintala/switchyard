@@ -2,7 +2,7 @@
 # Tests for tkt-drive using fake tkt-* and fence-grant commands.
 # Usage: bash test/tkt-drive.sh
 set -uo pipefail
-unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
+unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN FIBER_SESSION_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
