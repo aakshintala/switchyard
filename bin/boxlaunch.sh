@@ -216,7 +216,7 @@ set -f
 $boxssh "$host" "cat > $boxrun/fiber-$n-orchestrator-brief.md" < "$tmp"
 # A relaunch must not leave an old Remote Control session under this phase's
 # name. Include both the legacy exact name and names made by this launcher.
-if prior_agents=$($boxssh -o BatchMode=yes "$host" "claude agents --json" 2>&1); then
+if prior_agents=$($boxssh -o BatchMode=yes "$host" "claude agents --json" 2>&1 </dev/null); then
   printf '%s\n' "$prior_agents" >"${tmp}.agents.json"
 else
   echo "boxlaunch: cannot list existing sessions on $host; refusing to launch." >&2

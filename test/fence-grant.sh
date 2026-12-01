@@ -169,6 +169,7 @@ GH_STUB
 cat >"$FW_CLAUDE" <<'CLAUDE_STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$T/claude.log"
+[ "${STDIN_PROBE:-0}" != 1 ] || [ ! -p /dev/stdin ] || echo claude >>"$T/stdin-pipe.log"
 if [ "${CLAUDE_FAIL:-0}" = 1 ]; then
   [ "${CLAUDE_FAIL_WITH_OUTPUT:-0}" != 1 ] || printf '%s' "${CLAUDE_JSON:-[]}"
   echo 'claude stub failure' >&2
@@ -205,6 +206,7 @@ case "${2:-}" in
 esac
 [ "${SSH_FAIL:-0}" != 1 ] || { echo 'ssh stub failure' >&2; exit 255; }
 [ -z "${SSH_STDERR:-}" ] || printf '%s\n' "$SSH_STDERR" >&2
+[ "${STDIN_PROBE:-0}" != 1 ] || [ ! -p /dev/stdin ] || echo ssh >>"$T/stdin-pipe.log"
 if [ "${SSH_EXEC:-0}" = 1 ]; then
   sh -c "$2" | python3 "$T/slow-box-reader.py"
 elif [ -n "${SSH_OUT:-}" ]; then printf '%s\n' "$SSH_OUT"; elif [[ "${2:-}" == *FWSEC=UPTIME* ]]; then
@@ -340,9 +342,9 @@ reset_case() {
   mkdir -p "$FW_RUN" "$T/blobs" "$T/pr" "$T/delegate-jobs" "$TMPDIR/delegate-jobs" "$FW_TREE_CACHE" "$FENCE_GRANT_CACHE_DIR"
   : >"$FW_RUN/roster"
   DSESS_JSON='{"ok":true,"sessions":[]}'
-  DSESS_RETRY_JSON='' DSESS_RETRY_FAIL=0 DSESS_FULL_FAIL=0 DSESS_NO_NEWLINE=0 SSH_EXEC=0 CLAUDE_NONBLOCKING=0
+  DSESS_RETRY_JSON='' DSESS_RETRY_FAIL=0 DSESS_FULL_FAIL=0 DSESS_NO_NEWLINE=0 STDIN_PROBE=0 SSH_EXEC=0 CLAUDE_NONBLOCKING=0
   MAC_DSESS_JSON='{"ok":true,"sessions":[]}' MAC_DELEGATE_FAIL=0
-  export DSESS_JSON DSESS_RETRY_JSON DSESS_RETRY_FAIL DSESS_FULL_FAIL DSESS_NO_NEWLINE SSH_EXEC CLAUDE_NONBLOCKING MAC_DSESS_JSON MAC_DELEGATE_FAIL
+  export DSESS_JSON DSESS_RETRY_JSON DSESS_RETRY_FAIL DSESS_FULL_FAIL DSESS_NO_NEWLINE STDIN_PROBE SSH_EXEC CLAUDE_NONBLOCKING MAC_DSESS_JSON MAC_DELEGATE_FAIL
   PATH=$ORIGINAL_PATH
   export PATH
   : >"$T/gh.log"
@@ -599,6 +601,23 @@ reset_case
   assert_line 'WOULD-GRANT docs/tui.md' 'absent box dry run predicts the path grant'
   assert_line WOULD-GRANT 'absent box dry run predicts GRANT'
   assert_no_grant 'absent box dry run writes no grant'
+) || exit 1
+
+# No probe may inherit the caller's stdin: `claude agents --json` blocks until
+# EOF on a pipe (#2194). The stubs record a pipe stdin; the caller's is a pipe.
+reset_case
+(
+  PATH="$HOST_SIM_BIN:$ORIGINAL_PATH"
+  TEST_HOSTNAME=mac.local
+  TEST_UNAME=Darwin
+  SSH_OUT="$BOX_PROBE_OUTPUT"
+  STDIN_PROBE=1
+  export PATH TEST_HOSTNAME TEST_UNAME SSH_OUT STDIN_PROBE
+  : >"$T/stdin-pipe.log"
+  printf 'x\n' | bash "$FG" 2037 --paths docs/tui.md --host mac --dry >"$T/out" 2>"$T/err" || fail "piped-stdin probe failed: $(cat "$T/out") $(cat "$T/err")"
+  grep -qF 'WOULD-GRANT docs/tui.md' "$T/out" || fail 'piped-stdin probe gave no grant result'
+  grep -q 'agents --json' "$T/claude.log" || fail 'piped-stdin case never ran the Mac claude probe'
+  [ ! -s "$T/stdin-pipe.log" ] || fail "probe inherited caller stdin: $(tr '\n' ' ' <"$T/stdin-pipe.log")"
 ) || exit 1
 
 # --empty uses the same absent-ticket routing rule on both current hosts.
@@ -2968,6 +2987,7 @@ esac
 HOSTNAME_STUB
 cat >"$HOST_BIN/ssh" <<'HOST_SSH_STUB'
 #!/usr/bin/env bash
+[ "${1:-}" != -n ] || shift
 printf '%s\n' "$1" >>"$T/host-ssh.log"
 case "${2:-}" in
   *FWSEC=UPTIME*)
