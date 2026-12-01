@@ -568,7 +568,7 @@ adopt_posted_fix_ok() {
   if [ -n "$since_missing" ]; then refuse_adoption "header has no since: $since_missing" "$refusal_head"; fi
   if [ -n "$verdict_failure" ]; then refuse_adoption "$verdict_failure" "$refusal_head"; fi
   if [ -n "$since_gap" ]; then refuse_adoption "since-base gap: $since_gap" "$refusal_head"; fi
-  refuse_adoption "no FIX-OK comment at header head $refusal_head with since provenance" "$refusal_head"
+  refuse_adoption "since-base gap: no FIX-OK comment at header head $refusal_head with since provenance, so no trusted FIX-OK chain reaches it" "$refusal_head"
 }
 
 # Record the reviewed..HEAD range before review-pr so a later tkt-fix --verify

@@ -522,7 +522,7 @@ grep -Fq "comment 527 since $MIDDLE" <<<"$OUT" \
 setup_two_hop_adoption adopt-head-past-last-hop
 write_review_comment 528 "$MIDDLE_PID" "$MIDDLE" "$OLD" 'FIX-OK earlier hop repaired'
 printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
-expect_adoption_refused head-past-last-hop "no FIX-OK comment at header head $HEAD"
+expect_adoption_refused head-past-last-hop "since-base gap: no FIX-OK comment at header head $HEAD"
 
 # Adoption refuses a different comment head, wrong patch-id, non-FIX-OK, bad base and legacy header.
 setup_case adopt-newer-verdict-after-legacy
