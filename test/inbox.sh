@@ -359,11 +359,23 @@ comment_url='https://github.com/example/switchyard/issues/974#issuecomment-98765
 printf 'RULING? %s\nQuestion from the linked comment.\n' "$comment_url" | bash "$SEND" "$RULINGBOX" lane >/dev/null
 out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
 [ "$rc" = "0" ] || fail "drain opens a comment-URL request (got $rc)"
-[ -f "$RULINGBOX/open/comment-example-switchyard-974-987655.md" ] || fail "comment-URL request is copied under its comment key"
+[ -f "$RULINGBOX/open/comment-987655.md" ] || fail "comment-URL request is copied under its comment key"
 printf '%s Steward approved the linked comment.\n' "$comment_url" | bash "$SEND" "$RULINGBOX" lane >/dev/null
 out="$(bash "$DRAIN" "$RULINGBOX")"; rc=$?
 [ "$rc" = "0" ] || fail "drain closes a comment-URL request (got $rc)"
-[ -f "$RULINGBOX/open/done/comment-example-switchyard-974-987655.md" ] || fail "comment URL closes the matching open copy"
+[ -f "$RULINGBOX/open/done/comment-987655.md" ] || fail "comment URL closes the matching open copy"
+
+# A bare id and its URL name the same comment, in either order.
+printf 'RULING? 987656\nAsked by id.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+bash "$DRAIN" "$RULINGBOX" >/dev/null
+printf 'https://github.com/example/switchyard/issues/974#issuecomment-987656 Answered by URL.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+bash "$DRAIN" "$RULINGBOX" >/dev/null
+[ -f "$RULINGBOX/open/done/comment-987656.md" ] || fail "a URL closes a request opened by bare id"
+printf 'RULING? https://github.com/example/switchyard/issues/974#issuecomment-987657\nAsked by URL.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+bash "$DRAIN" "$RULINGBOX" >/dev/null
+printf '987657 Answered by id.\n' | bash "$SEND" "$RULINGBOX" lane >/dev/null
+bash "$DRAIN" "$RULINGBOX" >/dev/null
+[ -f "$RULINGBOX/open/done/comment-987657.md" ] || fail "a bare id closes a request opened by URL"
 
 # An unnumbered grant uses its first-line text as a stable inbox key.
 grant_key="$(printf '%s' 'grants: round 2' | cksum | awk '{print $1}')"

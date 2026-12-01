@@ -2071,12 +2071,9 @@ fi
 askopen_state() {
   printf 'repo=example/switchyard\nissue=4271\n' > "$1/fiber-4271.state"
 }
-write_ruling_comment() { # createdAt [body] [comment id]
-  local id="${3:-900001}" url="https://github.com/example/switchyard/issues/4271#issuecomment-${3:-900001}"
-  jq -n --arg body "${2:-RULING-4271-7: continue with the current plan.}" \
-    --arg createdAt "$1" --arg html_url "$url" --argjson id "$id" \
-    '[[{id:$id,html_url:$html_url,body:$body,createdAt:$createdAt,author:{login:"surveyor"}}]]' \
-    > "$T/issue-comments-4271"
+write_ruling_comment() { # createdAt [body]
+  printf '[[{"body":"%s","createdAt":"%s","author":{"login":"surveyor"}}]]\n' \
+    "${2:-RULING-4271-7: continue with the current plan.}" "$1" > "$T/issue-comments-4271"
 }
 # The newest report rep() writes, and an older one from the same lane.
 askopen_newest=box-box-4271-20261104T120000Z-1-1.md
@@ -2118,30 +2115,7 @@ else
   fail "a-failed-comment-read-keeps-ask-open (rc=$grc; $out; $(cat "$T/gh.log"))"
 fi
 
-# A bare comment id or URL, and an unnumbered grant, answer the newest report.
-r=$(newrun H-comment-id); boxlane "$r" 4271 fiber-4271-build
-printf '[{"name":"fiber-4271-build","state":"working","status":"busy"}]' > "$T/cagents"
-rep "$r" 4271 'STATUS: BLOCKED on the current plan.'
-askopen_state "$r"; write_ruling_comment "$(old 5M)" '900002' 900002
-out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1); grc=$?
-if [ "$grc" = 0 ] && ! printf '%s' "$out" | grep -q 'ASK-OPEN'; then
-  ok a-bare-comment-id-answers-the-ask
-else
-  fail "a-bare-comment-id-answers-the-ask (rc=$grc; $out)"
-fi
-
-r=$(newrun H-comment-url); boxlane "$r" 4271 fiber-4271-build
-printf '[{"name":"fiber-4271-build","state":"working","status":"busy"}]' > "$T/cagents"
-rep "$r" 4271 'STATUS: BLOCKED on the current plan.'
-comment_url='https://github.com/example/switchyard/issues/4271#issuecomment-900003'
-askopen_state "$r"; write_ruling_comment "$(old 5M)" "$comment_url" 900003
-out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1); grc=$?
-if [ "$grc" = 0 ] && ! printf '%s' "$out" | grep -q 'ASK-OPEN'; then
-  ok a-comment-url-answers-the-ask
-else
-  fail "a-comment-url-answers-the-ask (rc=$grc; $out)"
-fi
-
+# An unnumbered grant answers the newest report.
 r=$(newrun H-grants); boxlane "$r" 4271 fiber-4271-build
 printf '[{"name":"fiber-4271-build","state":"working","status":"busy"}]' > "$T/cagents"
 rep "$r" 4271 'STATUS: BLOCKED on the current plan.'

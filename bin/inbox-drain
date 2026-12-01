@@ -65,15 +65,14 @@ done
 printf 'INBOX n=%s\n' "$count"
 
 inbox_ruling_key() {
-  local value="$1" owner repo issue comment_id checksum
+  local value="$1" checksum
+  # GitHub comment ids are global, so a bare id and its URL share one key.
   if [[ "$value" =~ ^RULING-[A-Za-z0-9._-]+-[A-Za-z0-9._-]+$ ]]; then
     printf '%s' "$value"
   elif [[ "$value" =~ ^([0-9]+)([[:space:]]|$) ]]; then
     printf 'comment-%s' "${BASH_REMATCH[1]}"
-  elif [[ "$value" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)#issuecomment-([0-9]+)([[:space:]]|$) ]]; then
-    owner="${BASH_REMATCH[1]}"; repo="${BASH_REMATCH[2]}"
-    issue="${BASH_REMATCH[3]}"; comment_id="${BASH_REMATCH[4]}"
-    printf 'comment-%s-%s-%s-%s' "$owner" "$repo" "$issue" "$comment_id"
+  elif [[ "$value" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+#issuecomment-([0-9]+)([[:space:]]|$) ]]; then
+    printf 'comment-%s' "${BASH_REMATCH[1]}"
   elif [[ "$value" == grants:* ]]; then
     read -r checksum _ < <(printf '%s' "$value" | cksum)
     printf 'grants-%s' "$checksum"

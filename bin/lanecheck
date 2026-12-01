@@ -1886,12 +1886,9 @@ def ruling_comment_answers(ticket, report):
             continue
         body = comment.get("body")
         first_line = body.splitlines()[0] if isinstance(body, str) and body else ""
-        bare_comment_ref = (first_line == str(comment.get("id"))
-                            or first_line == comment.get("html_url"))
         if (not isinstance(body, str)
                 or (not re.search(r"RULING-" + re.escape(ticket) + r"-\d+\b", body)
-                    and not first_line.startswith("grants:")
-                    and not bare_comment_ref)):
+                    and not first_line.startswith("grants:"))):
             continue
         if any(name in body for name in lane_reports):
             if report_name in body:
