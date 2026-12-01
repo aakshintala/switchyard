@@ -376,6 +376,47 @@ def parse_target(args, required, known_values, short_values):
     return int(positionals[0]), True
 
 
+def issue_comment_body_allowed(cwd, args):
+    bodies = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            break
+        if token in ("--body", "--body-file", "-b", "-F"):
+            if i + 1 < len(args):
+                bodies.append((token in ("--body-file", "-F"), args[i + 1]))
+                i += 1
+        elif token.startswith("--body="):
+            bodies.append((False, token.partition("=")[2]))
+        elif token.startswith("--body-file="):
+            bodies.append((True, token.partition("=")[2]))
+        elif token.startswith("-b") and len(token) > 2:
+            bodies.append((False, token[2:]))
+        elif token.startswith("-F") and len(token) > 2:
+            bodies.append((True, token[2:]))
+        i += 1
+
+    for is_file, value in bodies:
+        if is_file:
+            path = os.path.expanduser(value)
+            if not os.path.isabs(path):
+                path = os.path.join(cwd, path)
+            try:
+                with open(path, encoding="utf-8") as body_file:
+                    body = body_file.read()
+            except (OSError, UnicodeError):
+                return False
+        else:
+            body = value
+        if "(surveyor)" in body or "(flywheel)" in body:
+            return False
+        for line in body.splitlines():
+            if line.startswith("refutes:") or re.match(r"^RULING-[0-9]+-[0-9]+", line):
+                return False
+    return True
+
+
 def pr_action_allowed(cwd, branch, action, args):
     if has_repo_override(args):
         return False
@@ -406,7 +447,7 @@ def issue_comment_allowed(cwd, branch, args):
     requested, valid = parse_target(
         args, True, {"body", "body-file", "repo"},
         {"b": "body", "F": "body-file", "R": "repo"})
-    if not valid or requested is None:
+    if not valid or requested is None or not issue_comment_body_allowed(cwd, args):
         return False
     branch_ticket = re.match(r"^[A-Za-z0-9._-]+/([0-9]+)-", branch)
     if branch_ticket is not None and int(branch_ticket.group(1)) == requested:

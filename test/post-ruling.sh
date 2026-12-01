@@ -125,6 +125,11 @@ with_id() {
   cat "$2"
 }
 
+with_archive() {
+  with_id "$1" "$2"
+  printf '\ncomment: %s\n' "$3"
+}
+
 # --- case (a): the four steps in order
 stage
 RUN="$T/run-a"; mkdir -p "$RUN"
@@ -134,7 +139,7 @@ run_post 504 "$T/ruling-a.md" --repo aakshintala/switchyard --run "$RUN" --remov
 [ "$rc" = "0" ] || fail "four steps exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 COPY="$RUN/switchyard-504-ruling-1.md"
 [ -f "$COPY" ] || fail "four steps writes $COPY"
-with_id RULING-504-1 "$T/ruling-a.md" | cmp -s - "$COPY" || fail "the copy holds the id line and the file"
+with_archive RULING-504-1 "$T/ruling-a.md" 999 | cmp -s - "$COPY" || fail "the copy holds the id line, file and comment trailer"
 with_id RULING-504-1 "$T/ruling-a.md" | cmp -s - "$T/posted.md" || fail "the comment body is the id line and the file"
 [ "$(head -n 1 "$T/posted.md")" = "RULING-504-1" ] || fail "the posted body's first line is the id"
 [ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-1 url=$URL copy=$COPY" ] || fail "stdout names the url and the copy (got: $(cat "$T/stdout.txt"))"
@@ -171,8 +176,8 @@ grep -Fq 'Host: ~/project/file and <lane worktree>/src/file' "$T/posted.md" \
   || fail "posted ruling body redacts both host path kinds"
 ! grep -Fq "/$mac_top/" "$T/posted.md" || fail "posted ruling body has no home prefix"
 ! grep -Fq '/srv/lanes' "$T/posted.md" || fail "posted ruling body has no lane prefix"
-with_id RULING-514-1 "$T/ruling-redact.md" | cmp -s - "$RUN/switchyard-514-ruling-1.md" \
-  || fail "the local ruling copy remains unchanged"
+with_archive RULING-514-1 "$T/ruling-redact.md" 999 | cmp -s - "$RUN/switchyard-514-ruling-1.md" \
+  || fail "the local ruling copy retains unredacted text and the comment trailer"
 
 # --- case (c): a failing comment stops before the copy
 stage
@@ -195,7 +200,7 @@ run_post 507 "$T/ruling-d1.md" --repo aakshintala/switchyard --run "$RUN"
 run_post 507 "$T/ruling-d2.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "second ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ "$(cat "$T/stdout.txt")" = "RULING id=RULING-507-2 url=${URL%-999}-1000 copy=$RUN/switchyard-507-ruling-2.md" ] || fail "second ruling gets id 2 and k=2 (got: $(cat "$T/stdout.txt"))"
-with_id RULING-507-2 "$T/ruling-d2.md" | cmp -s - "$RUN/switchyard-507-ruling-2.md" || fail "second copy holds its own bytes"
+with_archive RULING-507-2 "$T/ruling-d2.md" 1000 | cmp -s - "$RUN/switchyard-507-ruling-2.md" || fail "second copy holds its own bytes and comment trailer"
 
 # --- case: k follows the largest existing k, ignoring decoys
 stage
@@ -208,7 +213,7 @@ printf 'new\n' >"$T/ruling-k.md"
 run_post 508 "$T/ruling-k.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "gap ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ -f "$RUN/switchyard-508-ruling-4.md" ] || fail "k is one more than the largest existing k"
-with_id RULING-508-1 "$T/ruling-k.md" | cmp -s - "$RUN/switchyard-508-ruling-4.md" || fail "gap copy holds identical bytes"
+with_archive RULING-508-1 "$T/ruling-k.md" 999 | cmp -s - "$RUN/switchyard-508-ruling-4.md" || fail "gap copy holds identical bytes and comment trailer"
 
 # --- case: file and run paths with spaces
 stage
@@ -217,7 +222,7 @@ printf 'spaced\n' >"$T/my ruling.md"
 run_post 510 "$T/my ruling.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "spaced paths exit 0 (got $rc: $(cat "$T/stderr.txt"))"
 [ -f "$RUN/switchyard-510-ruling-1.md" ] || fail "spaced paths write the copy"
-with_id RULING-510-1 "$T/my ruling.md" | cmp -s - "$RUN/switchyard-510-ruling-1.md" || fail "spaced copy holds identical bytes"
+with_archive RULING-510-1 "$T/my ruling.md" 999 | cmp -s - "$RUN/switchyard-510-ruling-1.md" || fail "spaced copy holds identical bytes and comment trailer"
 
 # --- case (e): usage errors exit 2 and post nothing
 stage
@@ -332,8 +337,8 @@ with_id RULING-504-3 "$T/ruling-clash.md" | cmp -s - "$T/patched.md" \
   || fail "collision edits the body to RULING-504-3 (got: $(cat "$T/patched.md"))"
 [ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-3 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
   || fail "collision prints the final id (got: $(cat "$T/stdout.txt"))"
-with_id RULING-504-3 "$T/ruling-clash.md" | cmp -s - "$RUN/switchyard-504-ruling-1.md" \
-  || fail "collision copy holds the final id"
+with_archive RULING-504-3 "$T/ruling-clash.md" 999 | cmp -s - "$RUN/switchyard-504-ruling-1.md" \
+  || fail "collision copy holds the final id and comment trailer"
 [ "$(cat "$T/inbox-body.txt")" = "ruling RULING-504-3 for #504 posted: $URL; copy: $RUN/switchyard-504-ruling-1.md" ] \
   || fail "collision inbox names the final id (got: $(cat "$T/inbox-body.txt"))"
 

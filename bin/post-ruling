@@ -24,7 +24,9 @@
 #        4. Copy the id line, a blank line and <file> (unredacted) to
 #        <run>/<name>-<issue>-ruling-<k>.md, where <name> is the NAME part
 #        of R and k is one more than the largest existing k for that name
-#        and issue in <run>, starting at 1.
+#        and issue in <run>, starting at 1. Add a final `comment: <id>`
+#        trailer so tkt-verify can authenticate the archived comment even
+#        when the posted body differs because redact-paths changed it.
 #        5. With --remove-label, gh issue edit <issue> --remove-label <l>.
 #        6. With --inbox, pipe `ruling RULING-<issue>-<n> for #<issue>
 #        posted: <url>; copy: <path>` on stdin to inbox-send in this
@@ -210,7 +212,11 @@ for f in "$run/$name-$issue-ruling-"*.md; do
   [ "$m" -lt "$k" ] || k=$((m + 1))
 done
 dest="$run/$name-$issue-ruling-$k.md"
-{ printf '%s\n\n' "$id"; cat -- "$file"; } >"$dest" || {
+{
+  printf '%s\n\n' "$id"
+  cat -- "$file"
+  if [[ "$cid" =~ ^[0-9]+$ ]]; then printf '\ncomment: %s\n' "$cid"; fi
+} >"$dest" || {
   echo "post-ruling: cannot copy $file to $dest" >&2
   exit 1
 }

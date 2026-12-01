@@ -12,6 +12,7 @@
 # State key unverified: path passed to ship-pr as --unverified-fixes.
 # State plan value `takeover <ref>` has no plan file; it requires state key
 # gate and adds an informational ticket-review line to the PR body best-effort.
+# PATCH-CHANGED at the last verify head points to tkt-verify --ruling, not --unverified-fixes.
 set -euo pipefail
 
 usage() {
@@ -473,7 +474,19 @@ if [ "$rc" -eq 124 ]; then
 fi
 case "$rc" in
   3) emit "CONFLICT" 1 "$(tail -n 20 "$runlog")" ;;
-  4) emit "PATCH-CHANGED head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf unknown)" 1 "$(tail -n 20 "$runlog")" ;;
+  4)
+    patch_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf unknown)"
+    verify_head="$(tkt get verify.head 2>/dev/null || true)"
+    if [ -n "$verify_head" ] && [ "$patch_head" != unknown ] && [ "$verify_head" = "$patch_head" ]; then
+      findings_path="$(tkt get findings 2>/dev/null || true)"
+      if [ -n "$findings_path" ]; then
+        ruling_hint="Ruling route: $(printf 'tkt-verify %q --ruling <comment> --findings %q' "$state" "$findings_path")"
+      else
+        ruling_hint="Ruling route: tkt-verify $(printf '%q' "$state") --ruling <comment> --findings <file>"
+      fi
+      emit "PATCH-CHANGED head=$patch_head" 1 "$(tail -n 20 "$runlog")" "$ruling_hint"
+    fi
+    emit "PATCH-CHANGED head=$patch_head" 1 "$(tail -n 20 "$runlog")" ;;
   5)
     family="$(sed -n 's/^ship-pr: refused //p' "$runlog" | tail -n 1)"
     case "$family" in BODY|LABEL|REVIEW|MUTANTS|KNOWN-FLAKE) ;; *) family=SHIP ;; esac

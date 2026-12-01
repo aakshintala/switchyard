@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # tkt-verify: review an already-pushed head without starting a fix job.
 # Usage: tkt-verify <state> --findings <file> [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>
+# A ruling can close a recorded verify head without another review when it closes every open P1/P2.
+# That path accepts only comments archived by post-ruling in the state's run directory.
 set -euo pipefail
 
 usage() {
@@ -110,9 +112,10 @@ if family_detail="$(model_family_conflict_with_any model.verify "$verifymodel" $
   emit "PRECONDITION model-family=$family_name" 2 "$family_detail"
 fi
 verify_since="$reviewed"
+recorded_head="$(t get verify.head 2>/dev/null || true)"
+recorded_verify_findings="$(t get verify.findings 2>/dev/null || true)"
 if [ "$reverify" -eq 1 ]; then
-  recorded_head="$(t get verify.head 2>/dev/null || true)"
-  findings="$(t get verify.findings 2>/dev/null || true)"
+  findings="$recorded_verify_findings"
   verify_since="$(t get verify.since 2>/dev/null || true)"
 fi
 
@@ -173,6 +176,36 @@ absolute_findings_path() {
   parent="$(cd "$(dirname "$path")" 2>/dev/null && pwd -P)" || return 1
   base="$(basename "$path")"
   if [ "$parent" = / ]; then printf '/%s\n' "$base"; else printf '%s/%s\n' "$parent" "$base"; fi
+}
+
+ruling_comment_archived() {
+  local comment_id="$1" prefix archive suffix tag tag_suffix
+  [ -n "$issue" ] || return 1
+  prefix="$run/${repo##*/}-$issue-ruling-"
+  for archive in "$prefix"*.md; do
+    [ -f "$archive" ] || continue
+    suffix="${archive#"$prefix"}"
+    suffix="${suffix%.md}"
+    [[ "$suffix" =~ ^[0-9]+$ ]] || continue
+    tag="$(head -n 1 "$archive")"
+    case "$tag" in "RULING-$issue-"[0-9]*) ;; *) continue ;; esac
+    tag_suffix="${tag#"RULING-$issue-"}"
+    [[ "$tag_suffix" =~ ^[0-9]+$ ]] || continue
+    tail -n 1 "$archive" | grep -Fqx -- "comment: $comment_id" && return 0
+  done
+  return 1
+}
+
+verify_ruling_closes_recorded_p12() {
+  local recorded_file="$1" index comment_id
+  local -a ruling_refute_ids=() ruling_refute_urls=() ruling_refute_prefixes=() ruling_refute_bases=()
+  for index in "${!ruling_ids[@]}"; do
+    comment_id="${ruling_ids[$index]}"
+    [ -s "$tmp/ruling-$comment_id.refutes" ] || continue
+    ruling_refutes_validate_file "$comment_id" "${ruling_urls[$index]}" \
+      "$tmp/ruling-$comment_id.refutes" current "$recorded_file" || return 1
+  done
+  ruling_refutes_all_open_rows "$recorded_file" "" 12
 }
 
 if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
@@ -247,8 +280,24 @@ for ruling_id in "${ruling_requested[@]+${ruling_requested[@]}}"; do
   ruling_url="$(jq -r '.html_url // ""' "$ruling_json")"
   ruling_ids+=("$ruling_id"); ruling_urls+=("$ruling_url"); ruling_bodies+=("$ruling_body")
 done
+ruling_closed_verify_head=0
+if [ "$reverify" -eq 0 ] && [ "$head" != "$reviewed" ] \
+  && [ -n "$recorded_head" ] && [ "$head" = "$recorded_head" ] \
+  && [ -n "$recorded_verify_findings" ] && [ -r "$recorded_verify_findings" ] \
+  && verify_ruling_closes_recorded_p12 "$recorded_verify_findings"; then
+  for ruling_index in "${!ruling_ids[@]}"; do
+    ruling_id="${ruling_ids[$ruling_index]}"
+    [ -s "$tmp/ruling-$ruling_id.refutes" ] || continue
+    ruling_comment_archived "$ruling_id" || ruling_refuse not-archived "$ruling_id" \
+      "comment $ruling_id has no matching archive; post it with: bin/post-ruling $issue <file> --repo $repo --run $run"
+  done
+  ruling_closed_verify_head=1
+fi
 ruling_history_source=""
-if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
+if [ "$ruling_closed_verify_head" -eq 1 ]; then
+  ruling_match_sources=(current "$recorded_verify_findings")
+  ruling_searched="recorded verify findings at head $head"
+elif [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
   ruling_history_source="$(t get findings_history 2>/dev/null || true)"
   if [ -n "$ruling_history_source" ] && [ -r "$ruling_history_source" ]; then
     filtered_history="$tmp/findings-history-without-pr-body.md"
@@ -310,6 +359,57 @@ if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
   # NOTHING-TO-VERIFY records no grant, so emit must not print one.
   grant_url=""
   emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
+fi
+if [ "$ruling_closed_verify_head" -eq 1 ]; then
+  if ! ruling_refutes_prepare "$recorded_verify_findings" "$tmp/findings.md" "$tmp/findings-with-rulings.md"; then
+    case "$ruling_refutes_prepare_failure" in
+      drift)
+        emit "VERIFY-FAIL reason=ruling-drift" 1 \
+          "comment=$ruling_refutes_drift_id" \
+          "refutes=$ruling_refutes_drift_prefix" ;;
+      copy) emit "VERIFY-FAIL reason=ruling-drift" 1 "cannot copy recorded findings for rulings" ;;
+      prepare) emit "VERIFY-FAIL reason=ruling-drift" 1 "cannot prepare recorded findings for rulings" ;;
+    esac
+  fi
+  post_fetch_rc=0
+  git -C "$worktree" fetch origin >/dev/null 2>&1 || post_fetch_rc=$?
+  post_worktree_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  post_origin_head="$(git -C "$worktree" rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)"
+  post_pr_json=""
+  post_pr_rc=0
+  post_pr_json="$(gh pr view "$pr" --repo "$repo" --json headRefOid 2>/dev/null)" || post_pr_rc=$?
+  post_pr_head="$(jq -r '.headRefOid // empty' <<<"$post_pr_json" 2>/dev/null || true)"
+  if [ "$post_fetch_rc" -ne 0 ] || [ "$post_pr_rc" -ne 0 ] \
+    || [ "$post_worktree_head" != "$head" ] \
+    || [ "$post_origin_head" != "$head" ] \
+    || [ "$post_pr_head" != "$head" ]; then
+    emit "HEAD-MOVED head=$head worktree=$post_worktree_head origin/$branch=$post_origin_head pr=$post_pr_head" 1
+  fi
+  for ruling_index in "${!ruling_refute_ids[@]}"; do
+    t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
+  done
+  if [ -n "$issue" ]; then set_namebase "$repo" "$issue"; else namebase="${repo##*/}"; fi
+  part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
+  knum="$(t get verify.slot 2>/dev/null || true)"
+  case "$knum" in
+    ''|0|*[!0-9]*)
+      fixslot="$(t get fixslot 2>/dev/null || printf '0')"
+      case "$fixslot" in ''|*[!0-9]*) fixslot=0 ;; esac
+      if [ "$fixslot" -gt 0 ] \
+        && [ "$(t get "fix_round.$fixslot.start" 2>/dev/null || true)" = "$reviewed" ] \
+        && [ "$(t get "fix_round.$fixslot.head" 2>/dev/null || true)" = "$head" ]; then
+        knum="$fixslot"
+      elif [ "$round" -gt "$fixslot" ]; then knum=$((round + 1)); else knum=$((fixslot + 1)); fi
+      ;;
+  esac
+  history_file="$(history_path "$knum")"
+  findings="$recorded_verify_findings"
+  write_findings_history unverified "" "" 0
+  t set reviewed "$head"
+  t set head "$head"
+  stamp_verdict_at t
+  t journal "tkt-verify FIX-OK ruling-closed reviewed=$head"
+  emit "FIX-OK reviewed=$head" 0
 fi
 if [ "$grant_accepted" -eq 1 ]; then
   record_round_grant "$grant_id" "$grant_url" "$grant_round" t

@@ -30,12 +30,12 @@ ruling_match_has() {
   return 1
 }
 
-# Succeed when the validated rulings refute every open P1-P3 row in the
-# current findings file and posted findings history. The caller owns the
-# behavior when no rows are open; this helper returns false in that case.
+# Succeed when the validated rulings refute every open row in the current
+# findings file and posted findings history. The optional third argument
+# limits priorities (default 123); no open rows returns false.
 ruling_refutes_all_open_rows() {
-  local findings_file="$1" history_file="$2"
-  local source_kind source row base status refuted_bases
+  local findings_file="$1" history_file="$2" priorities="${3:-123}"
+  local source_kind source row base status severity refuted_bases
   refuted_bases="$(IFS=$'\n'; printf '%s' "${ruling_refute_bases[*]+${ruling_refute_bases[*]}}")"
   ruling_open_rows=0
   ruling_all_open_rows_refuted=1
@@ -45,7 +45,13 @@ ruling_refutes_all_open_rows() {
     while IFS= read -r row; do
       base="$(findings_row_base "$row")"
       base="$(normalize_finding_line "$base")"
-      case "$base" in P1\ *|P2\ *|P3\ *) ;; *) continue ;; esac
+      case "$base" in
+        P1\ *) severity=1 ;;
+        P2\ *) severity=2 ;;
+        P3\ *) severity=3 ;;
+        *) continue ;;
+      esac
+      case "$priorities" in *"$severity"*) ;; *) continue ;; esac
       status=open
       if [ "$source_kind" = history ]; then
         status="$(findings_row_status "$row")"

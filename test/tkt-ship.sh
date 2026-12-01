@@ -500,6 +500,18 @@ run_ship
 [ "$RC" -eq 1 ] || fail "patch: exit $RC"
 expect_line1 "PATCH-CHANGED head=$H" patch
 
+# A PATCH-CHANGED head already covered by the last verify points to tkt-verify.
+reset_stub; setup_case patch-ruling-verify
+printf '4' >"$T/exitcodes"
+findings_path="$CDIR/findings.md"
+printf 'P2 src/a.go:1 — recorded finding\n' >"$findings_path"
+printf 'verify.head=%s\nfindings=%s\n' "$H" "$findings_path" >>"$S"
+run_ship
+[ "$RC" -eq 1 ] || fail "patch-ruling-verify: exit $RC"
+expect_line1 "PATCH-CHANGED head=$H" patch-ruling-verify
+case "$OUT" in *"Ruling route: tkt-verify $S --ruling <comment> --findings $findings_path"*) ;; *) fail "patch-ruling-verify: missing tkt-verify ruling hint: $OUT" ;; esac
+case "$OUT" in *--unverified-fixes*) fail "patch-ruling-verify: retained ship-pr's unusable --unverified-fixes hint" ;; esac
+
 # --- body lines missing ---
 reset_stub; setup_case body
 printf '5' >"$T/exitcodes"
