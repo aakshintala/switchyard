@@ -319,6 +319,7 @@ last_review_status="$(tkt get review_status 2>/dev/null || true)"
 # recorded review status: gate for pending/failed or unknown, review after ready/done.
 if [ "$from_given" -eq 0 ] && [ "$from" = lane ] && [ "$outcome" != measurement ] && \
   { [ -z "$(tkt get pr 2>/dev/null || true)" ] || [ -z "$(tkt get head 2>/dev/null || true)" ]; }; then
+  # Deliberately exempt from #2155's auto-clear: keeping job.lane is what stops a lane replay.
   lane_job="$(tkt get job.lane 2>/dev/null || true)"
   if [ -n "$lane_job" ]; then
     lane_record="$(bash "$bin_dir/job-record" "$lane_job" 2>/dev/null || true)"

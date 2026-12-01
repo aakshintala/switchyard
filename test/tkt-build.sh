@@ -1337,6 +1337,7 @@ grep -Fq "Repair command: tkt-build $S --from gate" <<<"$OUT" || fail "rerun-rep
 ! grep -q '^job|.*--slot lane' "$T/calls.log" || fail "rerun-repairs-open-pr: does not restart the finished lane"
 [ -z "$(bash "$TKT_STATE" "$S" get pr 2>/dev/null || true)" ] || fail "rerun-repairs-open-pr: refusal does not write pr"
 [ -z "$(bash "$TKT_STATE" "$S" get head 2>/dev/null || true)" ] || fail "rerun-repairs-open-pr: refusal does not write head"
+expect_state job.lane lane-done rerun-repairs-open-pr
 
 # --- --from gate skips the lane; --from review skips the lane and the gate ---
 setup_case from-gate

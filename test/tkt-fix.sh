@@ -2925,6 +2925,41 @@ grep -q "job|" "$T/calls.log" && fail "fix job dispatched on RECOVER"
 [ "$(git -C "$WT" rev-parse "origin/tkt-529")" = "$OLD" ] || fail "recover pushed"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "head moved on RECOVER"
 
+# Running and ended-but-uncollected jobs keep the existing RECOVER route.
+for stale_status in RUNNING DONE; do
+  setup_case "recover-retained-$stale_status"
+  write_job_record j1 "$OLD" "$OLD" "" "$stale_status"
+  bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+  bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=fix1 id=j1' >/dev/null
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "$stale_status stale slot exited 0"
+  rc=$?; [ "$rc" = "3" ] || fail "$stale_status stale slot exited $rc, want RECOVER"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix RECOVER' || fail "$stale_status stale slot did not keep RECOVER: $out"
+  [ "$(bash "$TKT_STATE" "$S" get job.fix1)" = j1 ] || fail "$stale_status stale slot was cleared"
+done
+
+# A terminal job without a journal dispatch is a hand-set slot and stays untouched.
+setup_case recover-hand-set
+write_job_record j1 "$OLD" "$OLD" "" DONE
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job DONE id=j1' >/dev/null
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "hand-set stale slot exited 0"
+rc=$?; [ "$rc" = "3" ] || fail "hand-set stale slot exited $rc, want RECOVER"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix RECOVER' || fail "hand-set stale slot did not keep RECOVER: $out"
+[ "$(bash "$TKT_STATE" "$S" get job.fix1)" = j1 ] || fail "hand-set stale slot was cleared"
+
+# A collected terminal job dispatched by tkt-* is cleared before the next fix round.
+setup_case recover-collected
+write_job_record j1 "$OLD" "$OLD" "" DONE
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=fix1 id=j1' >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job DONE id=j1' >/dev/null
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" \
+  || fail "collected stale slot did not continue (rc=$?): $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "collected stale slot did not proceed through fix: $out"
+! grep -q 'TKT tkt-fix RECOVER' <<<"$out" || fail "collected stale slot kept RECOVER: $out"
+grep -q 'tkt-fix slot fix1 cleared job=j1: collected result on PR head' "$CDIR/tkt.journal" || fail "collected stale slot clear is journaled"
+grep -q '^job|' "$T/calls.log" || fail "collected stale slot dispatched the next fix"
+
 # A bare stored job id is not proof that a tkt-fix dispatch passed ROUND-LIMIT.
 setup_case collect-fix-unrecorded-job
 bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
