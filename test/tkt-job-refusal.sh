@@ -53,11 +53,7 @@ for row in "${CASES[@]}"; do
   DELEGATE_JOB_ID=refusal-fixture bash "$ROOT/bin/$tool" "${args[@]:1}" >"$stdout" 2>"$stderr" || rc=$?
   [ "$rc" -eq 2 ] || fail "$tool exited $rc instead of 2 (stdout: $(cat "$stdout"); stderr: $(cat "$stderr"))"
   [ ! -s "$stdout" ] || fail "$tool wrote stdout: $(cat "$stdout")"
-  if [ "$tool" = tkt-ship ]; then
-    printf '%s\n' 'tkt-ship: refusing to run inside a lane session (DELEGATE_JOB_ID set; RULING-4954-51)' >"$T/expected.err"
-  else
-    printf '%s%s\n' "$tool" "$REFUSAL" >"$T/expected.err"
-  fi
+  printf '%s%s\n' "$tool" "$REFUSAL" >"$T/expected.err"
   cmp -s "$T/expected.err" "$stderr" || fail "$tool refusal wording differs: $(cat "$stderr")"
   cmp -s "$T/state.before" "$STATE" || fail "$tool changed the state file"
   cmp -s "$T/journal.before" "$JOURNAL" || fail "$tool changed the journal"

@@ -183,7 +183,7 @@ run_ship() {
 }
 
 # A lane-session marker refuses before tkt-ship calls ship-pr or merges.
-for marker in FIBER_SESSION_ID DELEGATE_JOB_ID; do
+for marker in FIBER_SESSION_ID; do
   reset_stub
   setup_case "lane-session-$marker"
   marker_rc=0

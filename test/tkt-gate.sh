@@ -277,20 +277,6 @@ grep -Fqx 'tkt-gate: refusing the full local gate inside a lane session (FIBER_S
 [ ! -e "$T/gate-ran" ] || fail "Fiber-session refusal ran the gate"
 ! grep -q '^TKT tkt-gate ' <<<"$OUT" || fail "Fiber-session refusal emitted a gate verdict: $OUT"
 
-# The delegate-wide guard still refuses every tkt-gate mode from a job.
-setup_case delegate-job-refusal
-write_plan
-commit_file base.txt "base changed"
-H="$(git -C "$WT" rev-parse HEAD)"
-export DELEGATE_JOB_ID=test-delegate-job
-run_gate --expect-head "$H"
-unset DELEGATE_JOB_ID
-[ "$RC" -eq 2 ] || fail "delegate-job refusal exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
-grep -Fqx 'tkt-gate: refusing to run inside delegate job test-delegate-job: a delegate job never runs the orchestrator'\''s tkt-* tools; report to your orchestrator instead; if this is a top-level session, DELEGATE_JOB_ID leaked from its launcher (#1748): report that to switchyard' "$CDIR/stderr.txt" \
-  || fail "delegate-job refusal message is wrong: $(cat "$CDIR/stderr.txt")"
-[ ! -e "$T/gate-ran" ] || fail "delegate-job refusal ran the gate"
-! grep -q '^TKT tkt-gate ' <<<"$OUT" || fail "delegate-job refusal emitted a gate verdict: $OUT"
-
 # --- PASS: tip matches, the fence covers the change, the gate passes ---
 setup_case pass
 write_plan

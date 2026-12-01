@@ -24,11 +24,9 @@ usage() {
   exit 2
 }
 [ $# -eq 1 ] || usage
+# DELEGATE_JOB_ID is refused by tkt_refuse_inside_delegate below.
 if [ -n "${FIBER_SESSION_ID:-}" ]; then
   echo "tkt-ship: refusing to run inside a lane session (FIBER_SESSION_ID set; RULING-4954-51)" >&2
-  exit 2
-elif [ -n "${DELEGATE_JOB_ID:-}" ]; then
-  echo "tkt-ship: refusing to run inside a lane session (DELEGATE_JOB_ID set; RULING-4954-51)" >&2
   exit 2
 fi
 state="$1"
