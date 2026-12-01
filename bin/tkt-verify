@@ -542,10 +542,84 @@ refuse_adoption() {
   emit "VERIFY-FAIL rc=2" 1 "FIX-OK adoption refused: failed check: $failed_check" "next command: $next_command"
 }
 
+adoption_since_recorded() {
+  local since="$1" slot slot_head slot_history
+  [ "$since" = "$reviewed" ] && return 0
+  for ((slot=1; slot<=fixslot; slot++)); do
+    slot_head="$(t get "fix_round.$slot.head" 2>/dev/null || true)"
+    slot_history="$(t get "fix_round.$slot.history" 2>/dev/null || true)"
+    if [ "$slot_head" = "$since" ] && [ -n "$slot_history" ]; then return 0; fi
+  done
+  return 1
+}
+
+adoption_since_chain_gap() {
+  local repo="$1" pr="$2" rows="$3" chain_since="$4" source_comment="$5"
+  local row_count steps=0 row created comment_id header body64 hop_head hop_pid hop_since
+  local latest_id check_row check_created check_id check_header check_body64 verdict found found_head failure
+  row_count="$(printf '%s\n' "$rows" | awk 'NF { count++ } END { print count + 0 }')"
+  while ! adoption_since_recorded "$chain_since"; do
+    if [ "$steps" -ge "$row_count" ]; then
+      printf 'comment %s since chain repeats or exceeds %s trusted review-pr rows before reaching reviewed=%s or a recorded fix_round head' \
+        "$source_comment" "$row_count" "$reviewed"
+      return 0
+    fi
+    steps=$((steps + 1))
+    found=0
+    found_head=0
+    failure=""
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      IFS=$'\t' read -r created comment_id header body64 <<<"$row"
+      hop_head="$(review_header_value head "$header")"
+      [ "$hop_head" = "$chain_since" ] || continue
+      found_head=1
+      hop_pid="$(review_header_value patch-id "$header")"
+      latest_id=""
+      while IFS= read -r check_row; do
+        [ -n "$check_row" ] || continue
+        IFS=$'\t' read -r check_created check_id check_header check_body64 <<<"$check_row"
+        [ "$(review_header_value patch-id "$check_header")" = "$hop_pid" ] || continue
+        latest_id="$check_id"
+      done <<<"$rows"
+      if [ "$comment_id" != "$latest_id" ]; then
+        failure="hop comment $comment_id at head $hop_head is superseded by trusted comment $latest_id for patch-id $hop_pid"
+        continue
+      fi
+      hop_since="$(review_header_value since "$header")"
+      if [ -z "$hop_since" ]; then
+        failure="hop comment $comment_id at head $hop_head has no since field with a full SHA"
+        continue
+      fi
+      verdict="$(review_verdict "$repo" "$pr" "$hop_pid")" \
+        || { failure="could not parse newest verdict for hop comment $comment_id patch-id $hop_pid"; continue; }
+      if [ "$verdict" != approved ]; then
+        failure="hop comment $comment_id at head $hop_head has newest verdict $verdict, not approved FIX-OK"
+        continue
+      fi
+      chain_since="$hop_since"
+      source_comment="$comment_id"
+      found=1
+      break
+    done <<<"$rows"
+    if [ "$found" -ne 1 ]; then
+      if [ -n "$failure" ]; then
+        printf '%s' "$failure"
+      elif [ "$found_head" -eq 1 ]; then
+        printf 'no approved trusted FIX-OK hop at head %s for since chain from comment %s' "$chain_since" "$source_comment"
+      else
+        printf 'comment %s since %s has no trusted review-pr hop with that header head' "$source_comment" "$chain_since"
+      fi
+      return 0
+    fi
+  done
+  printf ''
+}
+
 adopt_posted_fix_ok() {
   local refusal_head="$1" rows row created comment_id header body64 comment_head comment_pid comment_since verdict expected_pid
   local latest_comment_id="" latest_comment_head="" newer_verdict=""
-  local patch_mismatch="" verdict_failure="" since_gap="" since_missing="" adopted=0
+  local patch_mismatch="" verdict_failure="" since_gap="" since_missing="" adopted=0 chain_gap
   local -a candidate_rows=()
   [ "$refusal_head" = "$head" ] && [ "$refusal_head" = "$state_head" ] \
     || refuse_adoption "header head $refusal_head does not equal state head $state_head and validated worktree/origin/PR head $head" "$refusal_head"
@@ -588,14 +662,9 @@ adopt_posted_fix_ok() {
       continue
     fi
     if [ "$comment_since" != "$reviewed" ]; then
-      recorded_since=0
-      for ((slot=1; slot<=fixslot; slot++)); do
-        slot_head="$(t get "fix_round.$slot.head" 2>/dev/null || true)"
-        slot_history="$(t get "fix_round.$slot.history" 2>/dev/null || true)"
-        if [ "$slot_head" = "$comment_since" ] && [ -n "$slot_history" ]; then recorded_since=1; break; fi
-      done
-      if [ "$recorded_since" -ne 1 ]; then
-        since_gap="comment $comment_id since $comment_since is neither reviewed=$reviewed nor a head with a recorded fix_round.<n>.history verdict"
+      chain_gap="$(adoption_since_chain_gap "$repo" "$pr" "$rows" "$comment_since" "$comment_id")"
+      if [ -n "$chain_gap" ]; then
+        since_gap="$chain_gap"
         continue
       fi
     fi
@@ -609,7 +678,7 @@ adopt_posted_fix_ok() {
   if [ -n "$since_missing" ]; then refuse_adoption "header has no since: $since_missing" "$refusal_head"; fi
   if [ -n "$verdict_failure" ]; then refuse_adoption "$verdict_failure" "$refusal_head"; fi
   if [ -n "$since_gap" ]; then refuse_adoption "since-base gap: $since_gap" "$refusal_head"; fi
-  refuse_adoption "no FIX-OK comment at header head $refusal_head with since provenance" "$refusal_head"
+  refuse_adoption "since-base gap: no FIX-OK comment at header head $refusal_head with since provenance, so no trusted FIX-OK chain reaches it" "$refusal_head"
 }
 
 # Record the reviewed..HEAD range before review-pr so a later tkt-fix --verify

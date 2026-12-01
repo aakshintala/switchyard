@@ -273,12 +273,27 @@ write_review_comment() {
 }
 
 append_review_comment() {
-  local id="$1" patch_id="$2" comment_head="$3" comment_since="$4" verdict="$5"
+  local id="$1" patch_id="$2" comment_head="$3" comment_since="$4" verdict="$5" association="${6:-OWNER}"
   local header="review-pr: patch-id $patch_id, head $comment_head, since $comment_since"
-  jq --argjson id "$id" --arg header "$header" --arg verdict "$verdict" \
-    '. + [{id:$id,created_at:"2026-11-14T00:00:01Z",author_association:"OWNER",body:($header + "\n\n## verify (test)\n\n" + $verdict)}]' \
+  jq --argjson id "$id" --arg header "$header" --arg verdict "$verdict" --arg assoc "$association" \
+    '. + [{id:$id,created_at:"2026-11-14T00:00:01Z",author_association:$assoc,body:($header + "\n\n## verify (test)\n\n" + $verdict)}]' \
     "$T/comments.json" >"$T/comments.next.json"
   mv "$T/comments.next.json" "$T/comments.json"
+}
+
+setup_two_hop_adoption() {
+  setup_case "$1"
+  printf 'behind\n' >"$T/vermode"
+  MIDDLE="$HEAD"
+  MIDDLE_PID="$(git -C "$WT" diff "origin/main...$MIDDLE" | git patch-id --stable | awk '{print $1}')"
+  printf 'second reviewed change\n' >"$WT/change-two.txt"
+  git -C "$WT" add change-two.txt
+  git -C "$WT" commit --quiet -m 'test: second reviewed change'
+  HEAD="$(git -C "$WT" rev-parse HEAD)"
+  HEAD_PID="$(git -C "$WT" diff "origin/main...$HEAD" | git patch-id --stable | awk '{print $1}')"
+  git -C "$WT" push --quiet origin "$BRANCH" || fail "push two-hop fixture ($1)"
+  printf '%s\n' "$HEAD" >"$PR_HEAD"
+  set_state head "$HEAD"
 }
 
 run_ruling_refutes_reviewed_all() {
@@ -489,6 +504,47 @@ expect_adoption_refused() {
   [ "$(read_state reviewed)" = "$OLD" ] || fail "$name changed reviewed"
   [ "$(read_state round)" = 0 ] || fail "$name counted a failed adoption"
 }
+
+# A contiguous pair of trusted FIX-OK comments covers reviewed..HEAD.
+setup_two_hop_adoption adopt-two-hop
+write_review_comment 520 "$MIDDLE_PID" "$MIDDLE" "$OLD" 'FIX-OK middle hop repaired'
+append_review_comment 521 "$HEAD_PID" "$HEAD" "$MIDDLE" 'FIX-OK head repaired'
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+run_verify
+[ "$RC" = 0 ] || fail "two-hop FIX-OK adoption exited $RC: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-OK 'two-hop adoption'
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "two-hop adoption did not advance reviewed to HEAD"
+grep -Fq "tkt-verify ADOPT FIX-OK head=$HEAD since=$MIDDLE comment=521" "${S%.state}.journal" \
+  || fail "two-hop adoption did not journal the HEAD comment and its since"
+
+# A missing base link and a non-FIX-OK hop break the chain.
+setup_two_hop_adoption adopt-broken-chain
+bad_since='0000000000000000000000000000000000000001'
+write_review_comment 522 "$MIDDLE_PID" "$MIDDLE" "$bad_since" 'FIX-OK middle hop repaired'
+append_review_comment 523 "$HEAD_PID" "$HEAD" "$MIDDLE" 'FIX-OK head repaired'
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+expect_adoption_refused broken-chain 'since-base gap'
+grep -Fq 'comment 522' <<<"$OUT" || fail "broken-chain refusal did not identify the hop that broke: $OUT"
+
+setup_two_hop_adoption adopt-incomplete-middle
+write_review_comment 524 "$MIDDLE_PID" "$MIDDLE" "$OLD" 'FIX-INCOMPLETE middle hop remains open'
+append_review_comment 525 "$HEAD_PID" "$HEAD" "$MIDDLE" 'FIX-OK head repaired'
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+expect_adoption_refused incomplete-middle 'since-base gap'
+grep -Fq 'comment 524' <<<"$OUT" || fail "incomplete-middle refusal did not identify the hop that broke: $OUT"
+
+setup_two_hop_adoption adopt-untrusted-middle
+write_review_comment 526 "$MIDDLE_PID" "$MIDDLE" "$OLD" 'FIX-OK untrusted middle hop' NONE
+append_review_comment 527 "$HEAD_PID" "$HEAD" "$MIDDLE" 'FIX-OK head repaired'
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+expect_adoption_refused untrusted-middle 'since-base gap'
+grep -Fq "comment 527 since $MIDDLE" <<<"$OUT" \
+  || fail "untrusted-middle refusal did not identify the unresolved hop: $OUT"
+
+setup_two_hop_adoption adopt-head-past-last-hop
+write_review_comment 528 "$MIDDLE_PID" "$MIDDLE" "$OLD" 'FIX-OK earlier hop repaired'
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+expect_adoption_refused head-past-last-hop "since-base gap: no FIX-OK comment at header head $HEAD"
 
 # Adoption refuses a different comment head, wrong patch-id, non-FIX-OK, bad base and legacy header.
 setup_case adopt-newer-verdict-after-legacy
