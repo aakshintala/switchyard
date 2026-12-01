@@ -585,6 +585,43 @@ with open(path + ".lock", "a") as lock:
     update()
 PY
   }
+  _all_prs=""
+  _all_prs_ok=0
+  _all_prs_loaded=0
+  load_all_prs() {
+    if [ "$_all_prs_loaded" = 1 ]; then
+      [ "$_all_prs_ok" = 1 ]
+      return
+    fi
+    _all_prs_loaded=1
+    if [ -n "${FW_LANECHECK_ALL_PRS_FILE:-}" ]; then
+      if [ "${FW_LANECHECK_ALL_PRS_OK:-0}" = 1 ] \
+        && _all_prs=$(cat "$FW_LANECHECK_ALL_PRS_FILE" 2>/dev/null); then
+        _all_prs_ok=1
+      fi
+    elif _all_prs=$(gh pr list --repo "${FW_REPO:-aakshintala/fiber}" --state all --limit 200 --json number,headRefName,state,mergedAt 2>/dev/null); then
+      _all_prs_ok=1
+    fi
+    [ "$_all_prs_ok" = 1 ]
+  }
+  pr_snapshot_field() {
+    local rows_json="$1" number="$2" field="$3"
+    python3 -I -c 'import json,sys
+helper,number,field=sys.argv[1:]
+namespace={}
+exec(compile(open(helper).read(),helper,"exec"),namespace)
+try:
+    rows=json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+row=namespace["pr_row_for_number"](rows,number)
+if row is not None:
+    value=row if field == "__row" else row.get(field)
+    if field == "__row":
+        print(json.dumps(value))
+    elif isinstance(value,(int,str)):
+        print(value)' "$retirement_helper" "$number" "$field" <<<"$rows_json"
+  }
   # A plain rerun skips retirement guards and row appends, but falls through to
   # the shared fence-grant and claim cleanup below.
   if [ "$already_retired" != 1 ] || [ -n "$handed_card" ]; then
@@ -644,43 +681,6 @@ PY
   elif _prs=$(gh pr list --repo aakshintala/fiber --state open --limit 200 --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"' 2>/dev/null); then
     _prs_ok=1
   fi
-  _all_prs=""
-  _all_prs_ok=0
-  _all_prs_loaded=0
-  load_all_prs() {
-    if [ "$_all_prs_loaded" = 1 ]; then
-      [ "$_all_prs_ok" = 1 ]
-      return
-    fi
-    _all_prs_loaded=1
-    if [ -n "${FW_LANECHECK_ALL_PRS_FILE:-}" ]; then
-      if [ "${FW_LANECHECK_ALL_PRS_OK:-0}" = 1 ] \
-        && _all_prs=$(cat "$FW_LANECHECK_ALL_PRS_FILE" 2>/dev/null); then
-        _all_prs_ok=1
-      fi
-    elif _all_prs=$(gh pr list --repo "${FW_REPO:-aakshintala/fiber}" --state all --limit 200 --json number,headRefName,state,mergedAt 2>/dev/null); then
-      _all_prs_ok=1
-    fi
-    [ "$_all_prs_ok" = 1 ]
-  }
-  pr_snapshot_field() {
-    local rows_json="$1" number="$2" field="$3"
-    python3 -I -c 'import json,sys
-helper,number,field=sys.argv[1:]
-namespace={}
-exec(compile(open(helper).read(),helper,"exec"),namespace)
-try:
-    rows=json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-row=namespace["pr_row_for_number"](rows,number)
-if row is not None:
-    value=row if field == "__row" else row.get(field)
-    if field == "__row":
-        print(json.dumps(value))
-    elif isinstance(value,(int,str)):
-        print(value)' "$retirement_helper" "$number" "$field" <<<"$rows_json"
-  }
   # #1986 uses the same ticket-state lookup for the merged and open-PR guards.
   state_value_for_ticket() {
     local ticket="$1" key="$2" state_file value
