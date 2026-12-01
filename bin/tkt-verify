@@ -256,8 +256,11 @@ if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
     ruling_history_source="$filtered_history"
   fi
   ruling_match_sources=(current "$findings_for_review" history "$ruling_history_source")
+  ruling_searched="current findings and posted history"
 else
   ruling_match_sources=(current "$findings_for_review")
+  ruling_searched="current findings only (head $head is not the reviewed head $reviewed)"
+  [ "$reverify" -eq 0 ] || ruling_searched="current findings only (--reverify)"
 fi
 for ruling_index in "${!ruling_ids[@]}"; do
   if ! ruling_refutes_validate_file \
@@ -265,6 +268,8 @@ for ruling_index in "${!ruling_ids[@]}"; do
     "${ruling_urls[$ruling_index]}" \
     "$tmp/ruling-${ruling_ids[$ruling_index]}.refutes" \
     "${ruling_match_sources[@]}"; then
+    ruling_refutes_print_candidates "$ruling_refutes_failure" tkt-verify
+    [ "$ruling_refutes_failure" != no-match ] || echo "tkt-verify: searched: $ruling_searched" >&2
     ruling_refuse "$ruling_refutes_failure" "$ruling_refutes_failure_id" \
       "$ruling_refutes_hint"
   fi

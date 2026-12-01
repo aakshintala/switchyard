@@ -1007,12 +1007,35 @@ grep -Fq "Use a column-0 \`refutes: <row prefix>\` line; the prefix starts with 
 ! grep -q '^job|' "$T/calls.log" || fail "ruling-trailing-prose dispatched a fix job: $(cat "$T/calls.log")"
 fi
 
+# A prefix matching rows at two locations stays ambiguous.
 if want ruling-ambiguous; then
 setup_case ruling-ambiguous
-printf 'P2 a.sh:1 — x\nP2 a.sh:1 — y\n' >"$CDIR/findings.md"
+printf 'P2 crates/x.rs:10 — x\nP2 crates/x.rs:20 — y\n' >"$CDIR/findings.md"
 bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
-write_ruling_comment 99 'refutes: P2 a.sh:1'
+write_ruling_comment 99 'refutes: P2 crates/x.rs'
 expect_ruling_refused ruling-ambiguous ambiguous 99
+fi
+
+# One finding re-reported in other words keeps its severity and location
+# (fiber#5109): a location-only prefix refutes the current and history rows.
+if want ruling-refutes-same-location; then
+setup_case ruling-refutes-same-location
+printf 'P1 fix.txt:1 — a\nP2 crates/x.rs:10 — wording A\n' >"$CDIR/findings.md"
+printf '# Findings history\nP2 crates/x.rs:10 — wording B [tkt-history: raised=raised in review round 0; status=open; unverified=none]\n' >"$CDIR/findings-history.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+bash "$TKT_STATE" "$S" set findings_history "$CDIR/findings-history.md" >/dev/null
+write_ruling_comment 99 'refutes: P2 crates/x.rs:10'
+printf 'ruling' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "ruling-refutes-same-location exited $run_rc, want 1: $out $(cat "$T/stderr")"
+grep -Fq 'FIX-INCOMPLETE round=1' <<<"$out" || fail "ruling-refutes-same-location did not reach verification: $out"
+for row in 'P2 crates/x.rs:10 — wording A' 'P2 crates/x.rs:10 — wording B'; do
+  awk -v target="$row" 'index($0, target) == 1 { if (getline <= 0 || $0 !~ /^refuted: recorded ruling /) exit 1; found=1 } END { exit !found }' \
+    "$T/verify-input-1.md" || fail "ruling-refutes-same-location did not refute '$row': $(cat "$T/verify-input-1.md")"
+done
+[ "$(grep -c '^refuted: ' "$T/verify-input-1.md")" -eq 2 ] || fail "ruling-refutes-same-location marked other rows: $(cat "$T/verify-input-1.md")"
+journal="${S%.state}.journal"
+[ "$(grep -Fc 'refutes P2 crates/x.rs:10' "$journal")" -eq 1 ] || fail "ruling-refutes-same-location journal records the ruling once"
 fi
 
 if want ruling-range-prefix-longer; then

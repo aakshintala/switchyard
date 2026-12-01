@@ -2,18 +2,23 @@
 # Shared parsing, matching and row-marking for issue-comment refutations.
 # Call after findings-history.sh and verify-section.sh; callers map
 # ruling_refutes_failure* and ruling_refutes_drift_* to their own refusal
-# format, and initialize the arrays ruling_refute_{ids,urls,prefixes,bases}.
+# format, and initialize the arrays ruling_refute_{ids,urls,prefixes,bases};
+# a bases entry is the newline-joined rows its refutes: line covers.
 # Keep refusal/emit mapping in each caller, since their emit contracts differ;
 # only the candidate-row printer is shared.
 
 ruling_match_begin() {
   ruling_match_seen=()
+  ruling_match_keys=()
   ruling_match_count=0
   ruling_match_base=""
   # Entries are "<source><TAB><base>", in first-seen order.
   ruling_match_candidates=()
   ruling_match_matched=()
 }
+
+# Succeed when the first argument is a line of the newline-joined second one.
+ruling_bases_have() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 
 # Succeed when the first argument equals any later one.
 ruling_match_has() {
@@ -30,7 +35,8 @@ ruling_match_has() {
 # behavior when no rows are open; this helper returns false in that case.
 ruling_refutes_all_open_rows() {
   local findings_file="$1" history_file="$2"
-  local source_kind source row base status
+  local source_kind source row base status refuted_bases
+  refuted_bases="$(IFS=$'\n'; printf '%s' "${ruling_refute_bases[*]+${ruling_refute_bases[*]}}")"
   ruling_open_rows=0
   ruling_all_open_rows_refuted=1
   for source_kind in current history; do
@@ -47,7 +53,7 @@ ruling_refutes_all_open_rows() {
       fi
       [ "$status" = open ] || continue
       ruling_open_rows=$((ruling_open_rows + 1))
-      if ! ruling_match_has "$base" "${ruling_refute_bases[@]+${ruling_refute_bases[@]}}"; then
+      if ! ruling_bases_have "$base" "$refuted_bases"; then
         ruling_all_open_rows_refuted=0
       fi
     done <"$source"
@@ -56,7 +62,7 @@ ruling_refutes_all_open_rows() {
 }
 
 ruling_match_file() {
-  local prefix="$1" path="$2" kind="$3" row base status entry candidate_source boundary_match
+  local prefix="$1" path="$2" kind="$3" row base status entry candidate_source boundary_match key
   # A ruling may copy the row's markup; compare both sides without it.
   prefix="$(normalize_finding_line "$prefix")"
   case "$kind" in history) candidate_source='posted round' ;; *) candidate_source='findings file' ;; esac
@@ -89,8 +95,13 @@ ruling_match_file() {
 
     ! ruling_match_has "$base" ${ruling_match_seen[@]+"${ruling_match_seen[@]}"} || continue
     ruling_match_seen+=("$base")
+    # Rows sharing severity and path:line are one finding reworded; the match keeps every base, newline-joined.
+    ruling_match_base="${ruling_match_base:+$ruling_match_base$'\n'}$base"
+    key="${base#* }"; key="${key%% *}"
+    case "$key" in ?*:[0-9]*) key="${base%% *} $key" ;; *) key="$base" ;; esac
+    ! ruling_match_has "$key" ${ruling_match_keys[@]+"${ruling_match_keys[@]}"} || continue
+    ruling_match_keys+=("$key")
     ruling_match_count=$((ruling_match_count + 1))
-    [ "$ruling_match_count" -ne 1 ] || ruling_match_base="$base"
   done <"$path"
 }
 
@@ -215,8 +226,11 @@ ruling_refutes_mark_rows() {
   for ruling_index in "${!ruling_refute_ids[@]}"; do
     ruling_match_begin
     ruling_match_file "${ruling_refute_prefixes[$ruling_index]}" "$source_file" history
-    if [ "$ruling_match_count" -ne 1 ] \
-      || [ "$ruling_match_base" != "${ruling_refute_bases[$ruling_index]}" ]; then
+    row_status=0
+    for row_base in ${ruling_match_seen[@]+"${ruling_match_seen[@]}"}; do
+      ruling_bases_have "$row_base" "${ruling_refute_bases[$ruling_index]}" || row_status=1
+    done
+    if [ "$ruling_match_count" -ne 1 ] || [ "$row_status" -ne 0 ]; then
       ruling_refutes_drift_id="${ruling_refute_ids[$ruling_index]}"
       ruling_refutes_drift_prefix="${ruling_refute_prefixes[$ruling_index]}"
       return 1
@@ -233,7 +247,7 @@ ruling_refutes_mark_rows() {
       [ -n "$row_status" ] || row_status=open
       [ "$row_status" = open ] || continue
       for ruling_index in "${!ruling_refute_ids[@]}"; do
-        if [ "$row_base" = "${ruling_refute_bases[$ruling_index]}" ]; then
+        if ruling_bases_have "$row_base" "${ruling_refute_bases[$ruling_index]}"; then
           printf 'refuted: recorded ruling %s (refutes: %s); text in .review-context/ruling-%s.md\n' \
             "${ruling_refute_urls[$ruling_index]}" \
             "${ruling_refute_prefixes[$ruling_index]}" \
