@@ -1256,6 +1256,8 @@ setup_case prompt-changed-finished
 reset_stub
 make_record stub-1 DONE 0 0 1 0
 make_record stub-2 DONE 0 1 2 0
+jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
 run_job --slot lane --brief "$T/brief.md"
 [ "$RC" -eq 0 ] || fail "initial prompt dispatch exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 old_prompt_hash="$(shasum -a 256 <"$T/brief.md" | awk '{print $1}')"
@@ -1272,6 +1274,59 @@ awk -v expected="$expected_replacement" 'substr($0, 22) == expected { found++ } 
 new_prompt_hash="$(shasum -a 256 <"$T/brief-changed.md" | awk '{print $1}')"
 [ "$(bash "$TKT_STATE" "$S" get job.lane.prompt)" = "$new_prompt_hash" ] || fail "finished prompt replacement stores the new prompt hash"
 
+# Ended but not collected: a dispatch row and terminal record alone are not enough.
+setup_case prompt-changed-uncollected
+reset_stub
+make_record stub-1 DONE 0 0 1 0
+jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
+mkdir -p "$T/tmp/delegate-jobs"
+cp "$T/records/stub-1.json" "$T/tmp/delegate-jobs/stub-1.json"
+bash "$TKT_STATE" "$S" set job.lane stub-1 >/dev/null
+bash "$TKT_STATE" "$S" set job.lane.prompt old-prompt >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=lane id=stub-1' >/dev/null
+printf 'a different prompt\n' >"$T/brief-changed.md"
+run_job --slot lane --brief "$T/brief-changed.md"
+[ "$RC" -eq 2 ] || fail "ended uncollected job is not replaced (rc=$RC)"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "ended uncollected job remains in its slot"
+! grep -q 'cleared job=stub-1' "$CDIR/tkt.journal" || fail "ended uncollected job is not journaled as cleared"
+! grep -q '^run|' "$T/stub.log" || fail "ended uncollected job does not dispatch a replacement"
+
+# A result record without this state's dispatch is a hand-set slot, not owned by tkt-*.
+setup_case prompt-changed-hand-set
+reset_stub
+make_record stub-1 DONE 0 0 1 0
+jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
+mkdir -p "$T/tmp/delegate-jobs"
+cp "$T/records/stub-1.json" "$T/tmp/delegate-jobs/stub-1.json"
+bash "$TKT_STATE" "$S" set job.lane stub-1 >/dev/null
+bash "$TKT_STATE" "$S" set job.lane.prompt old-prompt >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job DONE id=stub-1' >/dev/null
+run_job --slot lane --brief "$T/brief-changed.md"
+[ "$RC" -eq 2 ] || fail "hand-set job is not replaced (rc=$RC)"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "hand-set job remains in its slot"
+! grep -q 'cleared job=stub-1' "$CDIR/tkt.journal" || fail "hand-set job is not journaled as cleared"
+
+# Collected and terminal is still retained when headAfter is not on the PR head.
+setup_case prompt-changed-unpushed
+reset_stub
+make_record stub-1 DONE 0 1 1 0
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m unpushed-job
+UNPUSHED_HEAD="$(git -C "$WT" rev-parse HEAD)"
+jq --arg h "$UNPUSHED_HEAD" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
+mkdir -p "$T/tmp/delegate-jobs"
+cp "$T/records/stub-1.json" "$T/tmp/delegate-jobs/stub-1.json"
+bash "$TKT_STATE" "$S" set job.lane stub-1 >/dev/null
+bash "$TKT_STATE" "$S" set job.lane.prompt old-prompt >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=lane id=stub-1' >/dev/null
+bash "$TKT_STATE" "$S" journal 'tkt-job DONE id=stub-1' >/dev/null
+run_job --slot lane --brief "$T/brief-changed.md"
+[ "$RC" -eq 2 ] || fail "unpushed job is not replaced (rc=$RC)"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "unpushed job remains in its slot"
+! grep -q 'cleared job=stub-1' "$CDIR/tkt.journal" || fail "unpushed job is not journaled as cleared"
+
 # --- a running stored job keeps the different-prompt refusal -----------------
 setup_case prompt-changed-running
 reset_stub
@@ -1284,7 +1339,7 @@ jq '.status = "RUNNING"' "$T/tmp/delegate-jobs/stub-1.json" >"$T/tmp/delegate-jo
 printf 'a different prompt\n' >"$T/brief-changed.md"
 run_job --slot lane --brief "$T/brief-changed.md"
 [ "$RC" -eq 2 ] || fail "running job with different prompt exits 2 (rc=$RC)"
-grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; a finished job is replaced automatically" "$CDIR/stderr.txt" || fail "running job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
+grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; only a finished, collected job with no unpushed commits is replaced automatically" "$CDIR/stderr.txt" || fail "running job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
 [ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "running job with different prompt dispatches no new job"
 [ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 1 ] || fail "running job with different prompt does not watch the old job again"
 
@@ -1295,6 +1350,8 @@ for stopped in BLOCKED NEEDS_CONTEXT STALLED; do
   reset_stub
   make_record stub-1 DONE 0 0 1 0
   make_record stub-2 DONE 0 1 2 0
+  jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+  mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
   run_job --slot lane --brief "$T/brief.md"
   [ "$RC" -eq 0 ] || fail "$stopped: initial prompt dispatch exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
   jq --arg s "$stopped" '.status = $s' "$T/tmp/delegate-jobs/stub-1.json" >"$T/tmp/delegate-jobs/stub-1.json.tmp" \
@@ -1319,7 +1376,7 @@ rm "$T/tmp/delegate-jobs/stub-1.json"
 printf 'a different prompt\n' >"$T/brief-changed.md"
 run_job --slot lane --brief "$T/brief-changed.md"
 [ "$RC" -eq 2 ] || fail "missing-record job with different prompt exits 2 (rc=$RC)"
-grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; a finished job is replaced automatically" "$CDIR/stderr.txt" || fail "missing-record job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
+grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; only a finished, collected job with no unpushed commits is replaced automatically" "$CDIR/stderr.txt" || fail "missing-record job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
 [ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "missing-record job with different prompt dispatches no new job"
 [ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 1 ] || fail "missing-record job with different prompt does not watch the old job again"
 

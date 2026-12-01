@@ -31,6 +31,14 @@ namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-plan: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
+job_walk_lib="$script_dir/lib/job-walk.sh"
+if [ ! -r "$job_walk_lib" ]; then echo "tkt-plan: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_walk_lib"
+job_slot_lib="$script_dir/lib/job-slot.sh"
+if [ ! -r "$job_slot_lib" ]; then echo "tkt-plan: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_slot_lib"
 ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
 if [ ! -r "$ruling_comment_lib" ]; then echo "tkt-plan: cannot read shared lib: $ruling_comment_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -716,6 +724,12 @@ do_verify() {
     fi
     record_unresolved_snapshot "$pc_out"
     planner_job="$(t get job.planner 2>/dev/null || true)"
+    planner_note=""
+    if [ -n "$planner_job" ] && job_slot_clear_if_collected "$tkt_state" "$state" planner "$planner_job" "$worktree" tkt-plan \
+      "tkt-plan slot planner cleared job=$planner_job: collected result on PR head"; then
+      planner_note="planner job $planner_job was cleared after collection"
+      planner_job=""
+    fi
     if [ -n "$planner_job" ]; then
       if tkt_get_model emit model.planner t get model.planner; then planner_model="$MODEL_VALUE"; else planner_model=""; fi
       if [ -z "${planner_model//[[:space:]]/}" ]; then
@@ -741,7 +755,7 @@ do_verify() {
       fi
       planner_note="planner job $planner_job resumed once (tkt-job exit=$resume_rc)"
     else
-      planner_note="planner job not recorded in job.planner; not resumed"
+      [ -n "$planner_note" ] || planner_note="planner job not recorded in job.planner; not resumed"
     fi
     [ "$prc" -ne 1 ] || {
       record_unresolved_snapshot "$pc_out"
@@ -1017,13 +1031,8 @@ do_confirm() {
   else
     confirm_job="$(t get job.confirm 2>/dev/null || true)"
     if [ -n "$confirm_job" ]; then
-      confirm_record="$(bash "$script_dir/job-record" "$confirm_job" 2>/dev/null || true)"
-      if [ -n "$confirm_record" ]; then
-        confirm_status="$(jq -r '.result.status // .status // ""' "$confirm_record" 2>/dev/null || true)"
-        if [ -n "$confirm_status" ] && [ "$confirm_status" != RUNNING ]; then
-          t set job.confirm ""
-        fi
-      fi
+      job_slot_clear_if_collected "$tkt_state" "$state" confirm "$confirm_job" "$worktree" tkt-plan \
+        "tkt-plan slot confirm cleared job=$confirm_job: collected result on PR head" || true
     fi
   fi
   runjob confirm "$cbrief" "$rep" PLAN="$plan" BASE="$base" EDITS="@$edits" EXTRA="@$xfile" --model "$cmodel"

@@ -80,6 +80,15 @@ cat >"$T/tktbin/tkt-job" <<EOF
 printf 'tkt-job|%s\n' "\$*" >>"$T/calls.log"
 if [ -f "$T/job-fail" ]; then echo "tkt-job: boom" >&2; exit 3; fi
 state="\$1"
+record_job() {
+  local id="\$1" status="\$2" worktree head
+  worktree="\$(bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" get worktree)"
+  head="\$(git -C "\$worktree" rev-parse HEAD)"
+  mkdir -p "\$TMPDIR/delegate-jobs"
+  jq -n --arg status "\$status" --arg head "\$head" \
+    '{status:\$status,startedAtMs:1700000000000,endedAtMs:1700000001000,result:{status:\$status,text:"preflight",gateResult:null,changeSet:{headBefore:\$head,headAfter:\$head,newCommits:[],uncommittedFiles:[],filesChanged:[],diffstat:"",dirtyAfter:false},concerns:null},supervisorPid:1,caller:"test",callerPid:1,callerCommand:"test",callerCwd:"test",resume:{model:"test-model",backend:"test",cwd:"test",sessionId:null,gate:"",toolIdleMs:7200000,idleMs:null,wallMs:null,addDirs:[]}}' \\
+    >"\$TMPDIR/delegate-jobs/\$id.json"
+}
 out=""; resume_id=""; prev=""
 for a in "\$@"; do
   [ "\$prev" = "--out-file" ] && out="\$a"
@@ -98,6 +107,7 @@ if [ -n "\$resume_id" ]; then
   jobid="stub-resume-\$resume_count"
   report="$T/job-\$jobid.out"; cp "\$old_report" "\$report"
   bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" set job.preflight "\$jobid"
+  bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" journal "tkt-job dispatch slot=preflight id=\$jobid resume=\$resume_id"
   printf 'TKT tkt-job DONE id=%s resumed_from=%s log=x\n' "\$jobid" "\$resume_id" | tee -a "$T/job-results.log"
 else
   jobid="\$(bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" get job.preflight 2>/dev/null || true)"
@@ -112,12 +122,18 @@ else
     jobid="stub-\$dispatch"; report="$T/job-\$jobid.out"
     bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" set job.preflight "\$jobid"
     bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" set job.preflight.prompt "stub-prompt-\$jobid"
+    bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" journal "tkt-job dispatch slot=preflight id=\$jobid"
     cp "$T/jobout" "\$report"
     printf 'TKT tkt-job DONE id=%s log=x\n' "\$jobid" >>"$T/job-results.log"
     ;;
   esac
 fi
 [ -n "\$out" ] && cat "\$report" >"\$out"
+status=DONE
+if [ -f "$T/job-blocked" ]; then status=BLOCKED; fi
+if [ -f "$T/job-concerns" ]; then status=DONE_WITH_CONCERNS; fi
+record_job "\$jobid" "\$status"
+bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" journal "tkt-job \$status id=\$jobid"
 if [ -f "$T/job-blocked" ]; then echo "TKT tkt-job BLOCKED id=\$jobid log=x"; exit 1; fi
 if [ -f "$T/job-concerns" ]; then [ -f "$T/job-noise" ] && { echo "watch noise" >&2; echo >&2; }; echo "TKT tkt-job CONCERNS id=\$jobid log=x"; echo "reviewer is uneasy"; exit 1; fi
 exit 0
@@ -667,14 +683,21 @@ grep -qF -- "--resume stub-1 --prompt $RUN/widget-42-preflight-footer-repair.md"
   || fail "resume-fixed: repair prompt is not the required one-line request"
 grep -qF 'tkt-start preflight resume job=stub-1' "$RUN/widget-42.journal" \
   || fail "resume-fixed: journal misses the resume"
-[ "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" get preflight.resume_attempted)" = 'stub-1 stub-resume-1' ] \
-  || fail "resume-fixed: original and resumed job ids were not recorded"
-# A later reused result for this slot cannot trigger a second resume.
-printf '1. core -- still missing footer\nNon-blocking items: 1\n' >"$T/job-stub-resume-1.out"
+[ -z "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" get preflight.resume_attempted)" ] \
+  || fail "resume-fixed: clearing the collected slot also clears its resume marker"
+[ -z "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" get job.preflight)" ] \
+  || fail "resume-fixed: collected preflight slot was not cleared"
+grep -qF 'tkt-start preflight cleared job=stub-resume-1' "$RUN/widget-42.journal" \
+  || fail "resume-fixed: journal misses the collected preflight clear"
+# Once a collected resume clears its slot, the next start dispatches a fresh job.
+printf '1. non-blocking -- fresh report\nCore items: 0\nNon-blocking items: 1\n' >"$T/jobout"
+dispatches_before="$(cat "$T/job-dispatch.count")"
 run_start
-want "PREFLIGHT core=unknown out=" 1 resume-no-second
-expect_resume_calls 1 resume-no-second
-expect_no_preflight_job resume-no-second
+want "PREFLIGHT core=0 nonblocking=1 out=" 0 resume-fixed-new-job
+[ "$(cat "$T/job-dispatch.count")" = "$((dispatches_before + 1))" ] \
+  || fail "resume-fixed: cleared slot dispatches a fresh preflight"
+grep -qF 'TKT tkt-job DONE id=stub-2 log=x' "$T/job-results.log" \
+  || fail "resume-fixed: fresh preflight result is recorded"
 
 # Replies that replace the report with footer-only content must not turn an empty report into zero findings.
 setup resume-footer-only TWO FILING
@@ -806,8 +829,10 @@ printf '%s\n' '- core: the guard reaps early' 'Core items: 1' 'Non-blocking item
 run_start
 want "PREFLIGHT core=1 out=" 1 mismatch-fixed
 expect_resume_calls 1 mismatch-fixed
-[ "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" get job.preflight)" = "stub-resume-1" ] \
-  || fail "mismatch-fixed: a fixed report must keep its slot"
+[ -z "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" get job.preflight)" ] \
+  || fail "mismatch-fixed: collected preflight slot was not cleared"
+grep -qF 'tkt-start preflight cleared job=stub-resume-1' "$RUN/widget-42.journal" \
+  || fail "mismatch-fixed: journal misses the collected preflight clear"
 
 setup valid-reuse TWO FILING
 printf '1. non-blocking -- valid report\nCore items: 0\nNon-blocking items: 1\n' >"$T/jobout"
@@ -816,10 +841,13 @@ want "PREFLIGHT core=0 nonblocking=1 out=" 0 valid-reuse-first
 run_start
 want "PREFLIGHT core=0 nonblocking=1 out=" 0 valid-reuse-second
 [ "$(grep -cF 'TKT tkt-job DONE id=stub-1 log=x' "$T/job-results.log")" -eq 1 ] \
-  || fail "valid-reuse: first report did not dispatch"
-[ "$(grep -cF 'TKT tkt-job DONE reused=stub-1 log=x' "$T/job-results.log")" -eq 1 ] \
-  || fail "valid-reuse: valid report was not reused"
-[ "$(cat "$T/job-dispatch.count")" = 1 ] || fail "valid-reuse: rerun dispatched another job"
+  || fail "valid-reuse: first report dispatched job"
+[ "$(grep -cF 'TKT tkt-job DONE id=stub-2 log=x' "$T/job-results.log")" -eq 1 ] \
+  || fail "valid-reuse: cleared slot dispatched a fresh job"
+if grep -qF 'reused=' "$T/job-results.log"; then fail "valid-reuse: collected slot result was reused"; fi
+[ "$(cat "$T/job-dispatch.count")" = 2 ] || fail "valid-reuse: cleared slot caused a second dispatch"
+[ "$(grep -cF 'tkt-start preflight cleared job=stub-' "$RUN/widget-42.journal")" -eq 2 ] \
+  || fail "valid-reuse: each collected slot clear is journaled"
 # stale with no --files: the sweep is skipped, the preflight still runs.
 setup nofiles TWO FILING
 reload --files; run_start
