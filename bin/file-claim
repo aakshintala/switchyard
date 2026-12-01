@@ -61,6 +61,7 @@ script_dir="$(cd "$(dirname "$script_path")" && pwd)"
 . "$script_dir/lib/plan-tokens.sh"
 . "$script_dir/lib/ticket-state.sh"
 . "$script_dir/lib/pr-diff.sh"
+. "$script_dir/lib/gh-rate.sh"
 W=""
 LIST_PRMAP_PID=""
 cleanup() {
@@ -236,6 +237,7 @@ build_prmap() {
   # Fail-closed: any unreadable list exits 2, as claim always did.
   local repo="$1" pr_json prmap_list pr changed_files index=0 batch=0 wait_i max_parallel=10
   local -a job_pids=() job_indexes=()
+  gh_rate_wait file-claim
   pr_json="$(gh pr list --repo "$repo" --state open --limit 1000 --json number,changedFiles 2>"$W/gh.err")" || die 2 "cannot list open PRs for $repo: $(cat "$W/gh.err")"
   prmap_list="$W/prmap-list"; prmap="$W/prmap"
   printf '%s' "$pr_json" | jq -r '.[] | [.number, .changedFiles] | @tsv' >"$prmap_list" 2>"$W/jq.err" || die 2 "cannot parse open PRs for $repo: $(cat "$W/jq.err")"

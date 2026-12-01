@@ -17,7 +17,7 @@
 # the bound.
 # Repo: --repo OWNER/NAME (any subcommand, any position; panics needs none), then GH_CI_REPO, then
 # origin's GitHub URL (no network call), then `gh repo view`. With none, exit 2.
-# GH_CI_INTERVAL the watch poll seconds (default 30). Under Claude Code
+# GH_CI_INTERVAL the watch poll seconds (default 120). Under Claude Code
 # (CLAUDECODE set, any non-empty value), wait ignores --timeout below 600 and uses 7200.
 set -euo pipefail
 usage() {
@@ -430,7 +430,7 @@ cmd_watch_verified() {
   fi
   # gh run watch polls every 3s by default; several concurrent watchers
   # trip GitHub's secondary rate limit on the Actions API.
-  gh run watch "$run" --repo "$REPO" --exit-status --interval "${GH_CI_INTERVAL:-30}" >/dev/null || true
+  gh run watch "$run" --repo "$REPO" --exit-status --interval "${GH_CI_INTERVAL:-120}" >/dev/null || true
   local out ci pending
   out=$(gh pr checks "$pr" --repo "$REPO" 2>&1 || true)
   ci=$(echo "$out" | awk -F'\t' 'tolower($1) == "ci" {print $2; exit}')
@@ -463,7 +463,7 @@ cmd_resample() {
   local attempt jid concl log
   for attempt in $(seq 1 "$max"); do
     while [ "$(gh run view "$run" --repo "$REPO" --json status --jq .status)" != "completed" ]; do
-      sleep "${GH_CI_INTERVAL:-60}"
+      sleep "${GH_CI_INTERVAL:-120}"
     done
     jid=$(gh run view "$run" --repo "$REPO" --json jobs --jq ".jobs[] | select(.name==\"$job\") | .databaseId" | tail -1)
     concl=$(gh run view "$run" --repo "$REPO" --json jobs --jq ".jobs[] | select(.name==\"$job\") | .conclusion" | tail -1)
@@ -819,7 +819,7 @@ cmd_wait() {
     echo "gh-ci: --timeout $timeout ignored under Claude Code (waits run in the background); using 7200" >&2
     timeout=7200
   fi
-  local interval="${GH_CI_INTERVAL:-30}"
+  local interval="${GH_CI_INTERVAL:-120}"
   if [ -n "$run" ]; then
     wait_run "${pr_opt:-$pr}" "$run" "$timeout" "$interval"
     return $?

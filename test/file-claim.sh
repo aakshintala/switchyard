@@ -57,6 +57,11 @@ if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
   exit 1
 fi
 if [ "$1" = "api" ]; then
+  if [ "${2:-}" = rate_limit ]; then
+    [ "${GH_RATE_LIMIT_FAIL:-0}" != 1 ] || { echo "stub gh: rate-limit failure" >&2; exit 1; }
+    printf '%s %s\n' "${GH_RATE_REMAINING:-4000}" "${GH_RATE_RESET:-0}"
+    exit 0
+  fi
   if [ "${2:-}" = graphql ]; then
     [ "${GH_TICKET_FAIL:-0}" != 1 ] || { echo 'ticket state stub failure' >&2; exit 1; }
     [ "${GH_TICKET_BAD:-0}" != 1 ] || { printf 'not graphql json'; exit 0; }
@@ -122,6 +127,13 @@ export GH_ARGS_LOG="$T/gh-args.log"
 export GH_PRS_JSON="$T/prs-empty.json"
 printf '[]' >"$T/prs-empty.json"
 export GH_STUB_FAIL=0
+
+mkdir -p "$T/ratebin"
+cat >"$T/ratebin/sleep" <<'STUB_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RATE_SLEEP_LOG"
+STUB_EOF
+chmod +x "$T/ratebin/sleep"
 
 # --- remotes -----------------------------------------------------------------
 # Each case gets a fresh bare repo holding main with a.txt and sub/b.txt.
@@ -1127,6 +1139,32 @@ out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" list --lane fiber-4223 --repo test/repo
 [ ! -s "$GH_ARGS_LOG" ] || fail "list --lane skips open-PR API reads: $(cat "$GH_ARGS_LOG")"
 out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" list --lane NOBODY --repo test/repo 2>/dev/null)" || fail "list empty lane exits 0"
 [ -z "$out" ] || fail "list empty lane prints nothing"
+
+# The shared rate preflight is reachable through the gh PATH stub and never
+# changes file-claim's result when it waits or cannot read rate_limit.
+R="$(fresh)"
+RATE_SLEEP_LOG="$T/rate-sleeps"
+rate_reset=$(($("$REAL_DATE" +%s) + 2))
+rate_hms=$("$REAL_DATE" -u -r "$rate_reset" '+%H:%M:%S' 2>/dev/null || "$REAL_DATE" -u -d "@$rate_reset" '+%H:%M:%S')
+: >"$RATE_SLEEP_LOG"
+: >"$GH_ARGS_LOG"
+if out="$(PATH="$T/ratebin:$PATH" RATE_SLEEP_LOG="$RATE_SLEEP_LOG" GH_RATE_REMAINING=0 GH_RATE_RESET="$rate_reset" FILE_CLAIM_REMOTE="$R" bash "$FC" list --repo test/repo 2>"$T/e-rate-low")"; then :; else fail "low rate-limit list exits as normal: $(cat "$T/e-rate-low")"; fi
+[ "$(cat "$T/e-rate-low")" = "file-claim: GitHub core API limit exhausted; waiting until $rate_hms for the reset" ] || fail "low rate-limit wait message: $(cat "$T/e-rate-low")"
+[ "$(cat "$RATE_SLEEP_LOG")" -ge 5 ] && [ "$(cat "$RATE_SLEEP_LOG")" -le 7 ] || fail "file-claim waits through reset plus five seconds: $(cat "$RATE_SLEEP_LOG")"
+grep -q '^api rate_limit ' "$GH_ARGS_LOG" || fail "file-claim rate preflight used the gh stub: $(cat "$GH_ARGS_LOG")"
+grep -q '^pr list ' "$GH_ARGS_LOG" || fail "file-claim proceeds to list PRs: $(cat "$GH_ARGS_LOG")"
+
+: >"$RATE_SLEEP_LOG"
+: >"$GH_ARGS_LOG"
+if out="$(PATH="$T/ratebin:$PATH" RATE_SLEEP_LOG="$RATE_SLEEP_LOG" GH_RATE_REMAINING=4000 GH_RATE_RESET=0 FILE_CLAIM_REMOTE="$R" bash "$FC" list --repo test/repo 2>"$T/e-rate-high")"; then :; else fail "high rate-limit list exits as normal: $(cat "$T/e-rate-high")"; fi
+[ ! -s "$T/e-rate-high" ] || fail "high rate-limit has no wait output: $(cat "$T/e-rate-high")"
+[ ! -s "$RATE_SLEEP_LOG" ] || fail "high rate-limit does not sleep: $(cat "$RATE_SLEEP_LOG")"
+
+: >"$RATE_SLEEP_LOG"
+: >"$GH_ARGS_LOG"
+if out="$(PATH="$T/ratebin:$PATH" RATE_SLEEP_LOG="$RATE_SLEEP_LOG" GH_RATE_LIMIT_FAIL=1 FILE_CLAIM_REMOTE="$R" bash "$FC" list --repo test/repo 2>"$T/e-rate-fail")"; then :; else fail "rate-limit failure list exits as normal: $(cat "$T/e-rate-fail")"; fi
+[ ! -s "$T/e-rate-fail" ] || fail "rate-limit failure has no wait output: $(cat "$T/e-rate-fail")"
+[ ! -s "$RATE_SLEEP_LOG" ] || fail "rate-limit failure does not sleep: $(cat "$RATE_SLEEP_LOG")"
 
 # Full list output includes all six columns, sorted claim and open-PR rows, and
 # ages for a leap day, an older timestamp, a future timestamp, and another date.
