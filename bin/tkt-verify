@@ -621,7 +621,8 @@ adopt_posted_fix_ok() {
   local latest_comment_id="" latest_comment_head="" newer_verdict=""
   local patch_mismatch="" verdict_failure="" since_gap="" since_missing="" adopted=0 chain_gap
   local -a candidate_rows=()
-  [ "$refusal_head" = "$head" ] && [ "$refusal_head" = "$state_head" ] \
+  [ "$state_head" = "$head" ] \
+    && { [ "$refusal_head" = "$head" ] || git -C "$worktree" merge-base --is-ancestor "$refusal_head" "$head"; } \
     || refuse_adoption "header head $refusal_head does not equal state head $state_head and validated worktree/origin/PR head $head" "$refusal_head"
   expected_pid="$(git -C "$worktree" diff "origin/main...$head" | git patch-id --stable | awk '{print $1}')"
   expected_pid="${expected_pid:-none}"
@@ -635,14 +636,14 @@ adopt_posted_fix_ok() {
       latest_comment_id="$comment_id"
       latest_comment_head="$comment_head"
     fi
-    if [ "$comment_head" = "$refusal_head" ]; then candidate_rows+=("$row"); fi
+    if [ "$comment_head" = "$head" ]; then candidate_rows+=("$row"); fi
   done <<<"$rows"
   verdict="$(review_verdict "$repo" "$pr" "$expected_pid")" \
     || refuse_adoption "could not parse newest verdict for patch-id $expected_pid" "$refusal_head"
   for row in ${candidate_rows[@]+"${candidate_rows[@]}"}; do
     IFS=$'\t' read -r created comment_id header body64 <<<"$row"
     comment_head="$(review_header_value head "$header")"
-    [ "$comment_head" = "$refusal_head" ] || continue
+    [ "$comment_head" = "$head" ] || continue
     comment_pid="$(review_header_value patch-id "$header")"
     if [ "$comment_pid" != "$expected_pid" ]; then
       patch_mismatch="comment $comment_id patch-id $comment_pid does not equal head $head patch-id $expected_pid"
@@ -678,7 +679,7 @@ adopt_posted_fix_ok() {
   if [ -n "$since_missing" ]; then refuse_adoption "header has no since: $since_missing" "$refusal_head"; fi
   if [ -n "$verdict_failure" ]; then refuse_adoption "$verdict_failure" "$refusal_head"; fi
   if [ -n "$since_gap" ]; then refuse_adoption "since-base gap: $since_gap" "$refusal_head"; fi
-  refuse_adoption "since-base gap: no FIX-OK comment at header head $refusal_head with since provenance, so no trusted FIX-OK chain reaches it" "$refusal_head"
+  refuse_adoption "since-base gap: no FIX-OK comment at header head $head with since provenance, so no trusted FIX-OK chain reaches it" "$refusal_head"
 }
 
 # Record the reviewed..HEAD range before review-pr so a later tkt-fix --verify
