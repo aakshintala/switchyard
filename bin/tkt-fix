@@ -2,7 +2,7 @@
 # tkt-fix: one review-loop fix round; slot fix<max(round,fixslot)+1> keeps
 # rounds apart: tkt-job re-prints a terminal slot's digest.
 # A lane blocked before its PR resumes with tkt-job --resume <job.lane>; the resumed lane must finish its brief's push step (which opens the PR) before tkt-build --from gate. When no lane ran, use tkt-build --from lane.
-# Usage: tkt-fix <state> (--verify [--since <sha>] | --no-verify) [--collect-fix <job id>] [--findings <file>]
+# Usage: tkt-fix <state> (--verify [--since <sha>] | --no-verify) [--check] [--collect-fix <job id>] [--findings <file>]
 #   [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>]
 #   [--fix-model <id>] [--verify-model <id>] [--collect-verify <job id>] [--no-body]
 #   --prompt appends orchestrator context to a fresh fix job; --resume requires --prompt except for adoption below.
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-fix <state> (--verify [--since <sha>] | --no-verify | --collect-verify <job id> | --verify [--since <sha>] --collect-fix <job id> | --no-verify --collect-fix <job id>) [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
+  echo "usage: tkt-fix <state> (--verify [--since <sha>] | --no-verify | --collect-verify <job id> | --verify [--since <sha>] --collect-fix <job id> | --no-verify --collect-fix <job id>) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
   echo "  --collect-fix <job id> recollects the stored job in the open fix slot and continues the normal round; it does not dispatch another job." >&2
   echo "  A BLOCKED passed-gate complete tree can be adopted after its hand commit is pushed; --verify --resume does not resume it." >&2
   echo "  An abnormal end (ASK, BLOCKED, ERROR, STALLED, CANCELLED) closes the slot without a round." >&2
@@ -27,12 +27,13 @@ usage() {
 
 [ $# -ge 2 ] || usage
 state="$1"; shift
-verify=0; noverify=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
+verify=0; noverify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
 ruling_requested=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --verify) verify=1; shift ;;
     --no-verify) noverify=1; shift ;;
+    --check) check_mode=1; shift ;;
     --no-body) shift ;;
     --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; shift 2 ;;
     --ruling) [ $# -ge 2 ] && [ -n "$2" ] || usage; ruling_requested+=("$2"); shift 2 ;;
@@ -432,6 +433,12 @@ fi
 emit() {
   verdict="$1"; ec="$2"; shift 2
   logpath="$run/$namebase-tkt-fix-$(git -C "$worktree" rev-parse --short=12 HEAD 2>/dev/null || printf 'nohead')-$(date +%H%M%S).log"
+  if [ "$check_mode" -eq 1 ]; then
+    printf 'TKT tkt-fix %s log=%s\n' "$verdict" "$logpath"
+    for ruling_note in ${ruling_notes[@]+"${ruling_notes[@]}"}; do printf '%s\n' "$ruling_note"; done
+    [ $# -eq 0 ] || printf '%s\n' "$@" | head -n 40
+    exit "$ec"
+  fi
   { printf 'TKT tkt-fix %s log=%s\n' "$verdict" "$logpath"
     for ruling_note in ${ruling_notes[@]+"${ruling_notes[@]}"}; do printf '%s\n' "$ruling_note"; done
     [ $# -eq 0 ] || printf '%s\n' "$@" | head -n 40
@@ -565,6 +572,7 @@ collect_verify_precheck() {
     collect_verify_refuse "worktree HEAD does not match verify head: worktree=$actual verify=$recorded_head"
 
   if [ "$legacy" -eq 1 ]; then
+    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record legacy verify collection" 0; fi
     t set "fix_round.$latest_round.verify_job" "$collect_verify_job"
     t set "fix_round.$latest_round.verify_head" "$recorded_head"
     t set "fix_round.$latest_round.verify_slot" "$recorded_slot"
@@ -643,11 +651,13 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
     fi
   done
   if [ "$grant_accepted" -eq 1 ]; then
+    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record round grant" 0; fi
     record_round_grant "$grant_id" "$grant_url" "$grant_round" t
     limited=0
     ruling_notes+=("Recorded round grant: $grant_url (round $grant_round)")
   fi
   for ruling_index in "${!ruling_refute_ids[@]}"; do
+    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record ruling refutations" 0; fi
     t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
   done
   for ruling_index in "${!ruling_ids[@]}"; do
@@ -710,6 +720,9 @@ if [ -z "$pr" ] || [ -z "$stored" ]; then
       exit 2
     fi
   fi
+  if [ "$check_mode" -eq 1 ] && { [ -z "$(t get pr 2>/dev/null || true)" ] || [ -z "$(t get head 2>/dev/null || true)" ]; }; then
+    emit "CHECK-OK record discovered PR identity" 0
+  fi
   [ -n "$(t get pr 2>/dev/null || true)" ] || t set pr "$pr"
   [ -n "$(t get head 2>/dev/null || true)" ] || t set head "$stored"
 fi
@@ -719,6 +732,7 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
   actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || { echo "tkt-fix: cannot read worktree HEAD: $worktree" >&2; exit 2; }
   if [ "$adopt_pending" -eq 1 ]; then
     if [ "$prhead" = "$adopt_head" ] && [ "$actual" = "$adopt_head" ]; then
+      if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK adopt completed fix slot=$slot" 0; fi
       t set head "$adopt_head"
       t journal "tkt-fix ADOPT $slot job=$adopt_job head=$adopt_before..$adopt_head"
       stored="$adopt_head"
@@ -740,6 +754,7 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
       if fjob="$(t get "job.fix$openk" 2>/dev/null || true)" && [ -n "$fjob" ] \
         && git -C "$worktree" merge-base --is-ancestor "$stored" "$prhead" 2>/dev/null \
         && [ "$actual" = "$prhead" ] && [ "$clean" -eq 1 ]; then
+        if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK update head for open fix slot fix$openk" 0; fi
         t set head "$prhead"
         t set fixopen 0
         keep=1
@@ -756,6 +771,7 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
           # the same way a normal job end does. fixopen stays on the open
           # slot: its commits are still unpushed, and the dispatch below
           # re-marks it to the slot that runs next.
+          if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK recover open fix slot fix$openk" 0; fi
           t set head "$actual"
           echo "tkt-fix: worktree is ahead of the PR head by open fix job fix$openk's unpushed commits" >&2
           keep=1
@@ -931,6 +947,7 @@ record_round_findings() {
     echo "re-record with: tkt-state $state_arg set $key $path_arg" >&2
     exit 2
   fi
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix round findings" 0; fi
   cp "$findings" "$path" || { echo "tkt-fix: cannot record round findings: $path" >&2; exit 2; }
   t journal "fix round findings write $path"
   t set "fix_round.$knum.findings" "$path"
@@ -950,6 +967,7 @@ record_round_start() {
     echo "tkt-fix: cannot record round start: $path" >&2
     exit 2
   }
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix round start" 0; fi
   t set "$key" "$path"
   t journal "fix round start write fix$knum $path"
 }
@@ -1004,6 +1022,7 @@ verify_round_coverage() {
       if [ -z "$round_findings" ]; then
         round_findings="$run/$namebase$part_suffix-fix-round-$owner-findings.md"
         if [ -r "$round_findings" ]; then
+          if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix-round findings fix$owner" 0; fi
           t journal "fix round findings write $round_findings"
           t set "fix_round.$owner.findings" "$round_findings"
         fi
@@ -1132,6 +1151,7 @@ if [ -n "$collect_verify_job" ]; then
   new_head="$verify_head"
   verify_job_id="$collect_verify_job"
   verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record verify findings history" 0; fi
   write_findings_history prepare "" "$tmp/verify-rounds"
   vrc=0; "$reviewpr" collect "$collect_verify_job" >"$tmp/verify.out" 2>"$tmp/verify.err" || vrc=$?
   if [ -s "$tmp/verify.err" ]; then cat "$tmp/verify.err" >&2; fi
@@ -1250,9 +1270,11 @@ if [ "$recover_unpushed" -eq 1 ]; then
     gerr="$(grep -i -m 5 -E 'error|panick' "$recovery_log" || true)"
     if [ -n "$gerr" ]; then gate_digest="$gate_digest"$'\n'"$gerr"; fi
     printf 'TKT tkt-gate FAIL rc=%s log=%s\n%s\n' "$gate_rc" "$recovery_log" "$gate_digest" >"$tmp/gate.out"
+    if [ "$check_mode" -eq 1 ]; then pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"; fi
     round=$((round + 1)); t set round "$round"; stamp_verdict_at t; close_slot "$knum"
     pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"
   fi
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK push recovered commits for $slot" 0; fi
   if ! push_out="$(git -C "$worktree" push origin "$branch" 2>&1)"; then emit "PUSH-FAIL" 1 "$push_out"; fi
   tkt_claim_pushed_hunks "$issue" "$worktree" "$repo"
   t set head "$recover_new_head"
@@ -1346,6 +1368,7 @@ else
     printf '%s\n' "$fix_handoff_instruction" >>"$fix_extra_file"
     args+=("EXTRA=@$fix_extra_file")
   fi
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch fix slot=$slot" 0; fi
   t set fixopen "$knum" # this job's commits may land ahead of head
   if [ "$adopt_pending" -eq 0 ]; then
   jrc=0; TKT_FIX_DISPATCH=1 "$tktjob" "$state" "${args[@]}" >"$tmp/job.out" 2>"$tmp/job.err" || jrc=$?

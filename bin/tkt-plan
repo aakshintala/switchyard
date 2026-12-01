@@ -5,7 +5,7 @@ set -euo pipefail
 # limit; the exemption is derived from recorded state below.
 
 usage() {
-  printf 'usage: tkt-plan <state> verify [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> grant-round --by <who> --comment <id> [--ruling <ruling comment id>]\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n' >&2
+  printf 'usage: tkt-plan <state> verify [--check] [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> grant-round --by <who> --comment <id> [--ruling <ruling comment id>]\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n' >&2
   printf '       tkt-plan <state> triaged --comment <id>\n' >&2
   printf '       tkt-plan <state> rule-ok --by <flywheel|surveyor> --ruling <RULING-id|comment id or URL> [--comment <id>]\n' >&2
   printf '       tkt-plan <state> rule-questions --comment <id>\n' >&2
@@ -47,6 +47,7 @@ tktjob="$bin_dir/tkt-job"; plancheck="$bin_dir/plan-check"; plangate="$bin_dir/p
 postplan="$bin_dir/post-plan"; plansweep="$bin_dir/plan-sweep"
 vbrief="$HOME/.agents/skills/planning/briefs/verifier.md"; cbrief="$HOME/.agents/skills/planning/briefs/confirm.md"
 REPORT_LINES=38
+check_mode=0
 reanchor_changed_symbols=()
 
 reanchor_has_changed_symbols() {
@@ -81,6 +82,10 @@ trap 'rm -f "$tmp" "$tmp".*' EXIT
 emit() {
   verdict="$1"; ec="$2"; shift 2
   logpath="$run/$namebase-tkt-plan-$(git -C "$worktree" rev-parse --short=12 HEAD 2>/dev/null || printf 'nohead')-$(date +%H%M%S).log"
+  if [ "$check_mode" -eq 1 ]; then
+    { printf 'TKT tkt-plan %s log=%s\n' "$verdict" "$logpath"; [ $# -eq 0 ] || printf '%s\n' "$@"; }
+    exit "$ec"
+  fi
   { printf 'TKT tkt-plan %s log=%s\n' "$verdict" "$logpath"; [ $# -eq 0 ] || printf '%s\n' "$@"; } >"$logpath"
   cat "$logpath"; t journal "tkt-plan $verdict"; exit "$ec"
 }
@@ -663,6 +668,7 @@ record_plan_stop_verdict() {
   stop_hash="$kind:$base:$stop_hash"
   existing_hash="$(t get plan_stop_verdict_key 2>/dev/null || true)"
   existing_at="$(t get plan_stop_verdict_at 2>/dev/null || true)"
+  [ "$check_mode" -eq 1 ] && return 0
   # ROUND-LIMIT reports a stop that already happened: keep any recorded time,
   # so a ruling posted after the LINES stop stays newer than it.
   if [ "$kind" = round-limit ] && [ -n "$existing_at" ]; then return 0; fi
@@ -675,6 +681,7 @@ record_plan_stop_verdict() {
 do_verify() {
   extra=""; model=""
   while [ $# -gt 0 ]; do case "$1" in
+    --check) check_mode=1; shift;;
     --extra) [ $# -ge 2 ] || usage; extra="$2"; shift 2;;
     --model) [ $# -ge 2 ] || usage; model="$2"; shift 2;; *) usage;; esac; done
   load_plan
@@ -682,6 +689,9 @@ do_verify() {
   plan_stale_stat "$plan" "$base" "$worktree" || { cat "$tmp" >&2; exit 2; }
   if [ -n "$plan_stale_stat_output" ]; then
     n="$(git -C "$worktree" diff --name-only "$base...origin/main" -- "${plan_stale_files[@]}" | wc -l | tr -d ' ')"
+    if [ "$check_mode" -eq 1 ]; then
+      emit "STALE n=$n base=$base" 1 "$({ plan_bare_dirs "$plan" "$worktree"; head -n "$REPORT_LINES" <<<"$plan_stale_stat_output"; })"
+    fi
     clear_verdict
     emit "STALE n=$n base=$base" 1 "$({ plan_bare_dirs "$plan" "$worktree"; head -n "$REPORT_LINES" <<<"$plan_stale_stat_output"; })"
   fi
@@ -694,6 +704,16 @@ do_verify() {
     [ -z "$pc_out" ] && prc=0
   fi
   if [ "$prc" -eq 1 ]; then
+    if [ "$check_mode" -eq 1 ]; then
+      unresolved_lines="$(unresolved_plan_lines "$pc_out")"
+      unresolved_snapshot="$(t get unresolved_plan_snapshot 2>/dev/null || true)"
+      if [ -n "$unresolved_lines" ] && { [ -z "$unresolved_snapshot" ] || [ ! -r "$unresolved_snapshot" ]; }; then
+        planner_job="$(t get job.planner 2>/dev/null || true)"
+        if [ -n "$planner_job" ]; then emit "CHECK-OK save unresolved snapshot and resume planner" 0; fi
+        emit "PLAN-CHECK report_lines=$(grep -c . <<<"$pc_out" || true)" 1 \
+          "planner job not recorded in job.planner; not resumed" "$(head -n "$REPORT_LINES" <<<"$pc_out")"
+      fi
+    fi
     record_unresolved_snapshot "$pc_out"
     planner_job="$(t get job.planner 2>/dev/null || true)"
     if [ -n "$planner_job" ]; then
@@ -705,6 +725,7 @@ do_verify() {
       fi
       resume_prompt="$(mktemp "$run/$namebase-plan-check-resume.XXXXXX")" || exit 2
       printf '%s\n' "$pc_out" >"$resume_prompt" || exit 2
+      if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK resume planner job=$planner_job" 0; fi
       if "$tktjob" "$state" --slot planner --resume "$planner_job" --prompt "$resume_prompt" >"$tmp" 2>&1; then
         resume_rc=0
       else
@@ -722,14 +743,22 @@ do_verify() {
     else
       planner_note="planner job not recorded in job.planner; not resumed"
     fi
-    [ "$prc" -ne 1 ] || { record_unresolved_snapshot "$pc_out"; clear_verdict; emit "PLAN-CHECK report_lines=$(grep -c . <<<"$pc_out" || true)" 1 "$planner_note" "$(head -n "$REPORT_LINES" <<<"$pc_out")"; }
+    [ "$prc" -ne 1 ] || {
+      record_unresolved_snapshot "$pc_out"
+      if [ "$check_mode" -eq 1 ]; then emit "PLAN-CHECK report_lines=$(grep -c . <<<"$pc_out" || true)" 1 "$planner_note" "$(head -n "$REPORT_LINES" <<<"$pc_out")"; fi
+      clear_verdict
+      emit "PLAN-CHECK report_lines=$(grep -c . <<<"$pc_out" || true)" 1 "$planner_note" "$(head -n "$REPORT_LINES" <<<"$pc_out")"
+    }
   fi
   if [ "$prc" -eq 0 ]; then
     if unresolved_plan_changed_only; then
       unresolved_fix=1
     else
       unresolved_snapshot="$(t get unresolved_plan_snapshot 2>/dev/null || true)"
-      [ -z "$unresolved_snapshot" ] || clear_unresolved_snapshot
+      if [ -n "$unresolved_snapshot" ]; then
+        if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK clear resolved plan-check snapshot" 0; fi
+        clear_unresolved_snapshot
+      fi
     fi
   fi
   questions="$(plan_open_questions "$plan")"
@@ -738,6 +767,8 @@ do_verify() {
     recorded_hash="$(t get plan_questions_hash 2>/dev/null || true)"
     recorded_comment="$(t get plan_questions_comment 2>/dev/null || true)"
     if [ -z "$recorded_comment" ] || [ "$recorded_hash" != "$question_hash" ]; then
+      printf -v questions_route 'record one ticket comment answering every question with: tkt-plan %q rule-questions --comment %s, then rerun verify' "$state" '<id>'
+      if [ "$check_mode" -eq 1 ]; then emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"; fi
       clear_verdict
       plan_verdict_write "$tkt_state" "$state" questions "$base" "$plan" "$worktree"
       # Keep the first verdict time for an unchanged question list, so a rerun
@@ -747,13 +778,13 @@ do_verify() {
         t set plan_questions_verdict_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         t set plan_questions_verdict_hash "$question_hash"
       fi
-      printf -v questions_route 'record one ticket comment answering every question with: tkt-plan %q rule-questions --comment %s, then rerun verify' "$state" '<id>'
       emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"
     fi
   fi
   round="$(ronum)"
   classify_reanchor
   if [ "$mechanical_reanchor" -eq 1 ]; then
+    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record mechanical re-anchor" 0; fi
     plan_verdict_write "$tkt_state" "$state" ok "$base" "$plan" "$worktree"
     verified_plan_hash="$(git -C "$worktree" hash-object "$plan" 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
     t set verified_base "$base"
@@ -815,6 +846,7 @@ do_verify() {
       && prior_body_hash="$(plan_object_body_hash "$prior_plan_hash" 2>/dev/null)" \
       && current_body_hash="$(plan_body_hash "$plan" 2>/dev/null)" \
       && [ "$prior_body_hash" = "$current_body_hash" ]; then
+      if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record accepted unchanged plan" 0; fi
       plan_verdict_write "$tkt_state" "$state" ok "$base" "$plan" "$worktree"
       verified_plan_hash="$(git -C "$worktree" hash-object "$plan" 2>"$tmp")" || { cat "$tmp" >&2; exit 2; }
       t set verified_base "$base"
@@ -844,6 +876,7 @@ do_verify() {
       emit "ROUND-LIMIT round=$round" 1 "$round_limit_route" "$(open_lines)"
     }
   fi
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch Verifier round $((round + 1))" 0; fi
   clear_verdict
   if vmodel "$model"; then model="$V_MODEL"; else exit 2; fi
   args=(PLAN="$plan" BASE="$base" --model "$model")

@@ -2505,6 +2505,14 @@ bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
 write_job_record j2 "$OLD" "$A"
 record_test_round 2 "$A"
 printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+cp "$S" "$CDIR/check-before.state" || fail "R1 save CHECK-OK recovery state"
+: >"$T/calls.log"
+check_rc=0; check_out="$(bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || check_rc=$?
+[ "$check_rc" = 0 ] || fail "R1 recovery --check exited $check_rc: $check_out $(cat "$T/stderr")"
+grep -Fq "TKT tkt-fix CHECK-OK push recovered commits for fix2" <<<"$check_out" || fail "R1 recovery --check did not name the push: $check_out"
+cmp -s "$CDIR/check-before.state" "$S" || fail "R1 recovery --check changed state bytes"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 recovery --check pushed the commit"
+! grep -q '^job|' "$T/calls.log" || fail "R1 recovery --check dispatched a fix job"
 out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "R1 exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$A" || fail "R1 bad verdict: $(head -n 1 <<<"$out")"
 head -n 1 <<<"$out" | grep -q "ROUND-LIMIT" && fail "R1 was blocked by ROUND-LIMIT"
@@ -4866,6 +4874,65 @@ out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")"; rc=$?
 [ "$rc" = 1 ] || fail "unruled Sonnet verify exits 1 (rc=$rc): $out"
 grep -Fq -- '--model-ruling <comment URL>' "$T/stderr" || fail "unruled Sonnet verify surfaces the remedy"
 ! grep -Fq "$VERIFY_OTHER_SLOT_RULING" "${S%.state}.journal" || fail "wrong-slot verify ruling is not journalled"
+fi
+
+# --check follows the existing refusal path and leaves ticket state untouched.
+if want tkt-fix-check; then
+assert_fix_check_pair() {
+  local label="$1" rc=0 check_rc=0 real_out check_out real_line check_line
+  shift
+  cp "$S" "$CDIR/check-before.state" || fail "$label copy baseline state"
+  cp "$S" "$CDIR/real.state" || fail "$label copy real-run state"
+  real_out="$(bash "$TKT" "$CDIR/real.state" "$@" 2>"$CDIR/real.stderr")" || rc=$?
+  : >"$T/calls.log"
+  check_out="$(bash "$TKT" "$S" "$@" --check 2>"$CDIR/check.stderr")" || check_rc=$?
+  [ "$check_rc" = "$rc" ] || fail "$label check exit $check_rc differs from real exit $rc: $check_out"
+  real_line="$(head -n 1 <<<"$real_out" | sed 's/ log=.*$//')"
+  check_line="$(head -n 1 <<<"$check_out" | sed 's/ log=.*$//')"
+  [ "$check_line" = "$real_line" ] || fail "$label check verdict [$check_line] differs from real [$real_line]"
+  cmp -s "$CDIR/check-before.state" "$S" || fail "$label --check changed state bytes"
+  ! grep -q '^job|' "$T/calls.log" || fail "$label --check dispatched a fix job"
+  ! grep -q '^review-pr|run ' "$T/calls.log" || fail "$label --check dispatched scoped verify"
+}
+
+setup_case check-round-limit
+bash "$TKT_STATE" "$S" set round 2 >/dev/null || fail "seed check ROUND-LIMIT"
+assert_fix_check_pair check-round-limit --verify
+
+setup_case check-drift
+printf 'outside fix slot\n' >"$WT/outside.txt"
+git -C "$WT" add outside.txt && git -C "$WT" -c user.email=t@t -c user.name=t commit -qm outside || fail "seed check DRIFT commit"
+printf 'WT:%s' "$WT" >"$T/prhead"
+assert_fix_check_pair check-drift --verify
+
+setup_case check-recover
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null || fail "seed check RECOVER"
+assert_fix_check_pair check-recover --verify
+
+setup_case check-findings-empty
+: >"$CDIR/empty-findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/empty-findings.md" >/dev/null || fail "seed check FINDINGS-EMPTY"
+assert_fix_check_pair check-findings-empty --verify
+
+setup_case check-success
+bash "$TKT_STATE" "$S" set fix_round.1.start "$OLD" >/dev/null || fail "seed check round start"
+bash "$TKT_STATE" "$S" set fix_round.1.findings "$CDIR/findings.md" >/dev/null || fail "seed check round findings"
+before="$CDIR/check-before.state"
+cp "$S" "$before" || fail "save CHECK-OK baseline"
+: >"$T/calls.log"
+check_rc=0; out="$(bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || check_rc=$?
+[ "$check_rc" = 0 ] || fail "CHECK-OK fix exits $check_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix CHECK-OK dispatch fix slot=fix1' <<<"$out" || fail "CHECK-OK fix names its next step: $out"
+cmp -s "$before" "$S" || fail "CHECK-OK fix changed state bytes"
+! grep -q '^job|' "$T/calls.log" || fail "CHECK-OK fix dispatched a job"
+
+setup_case check-flag-error
+cp "$S" "$CDIR/real.state" || fail "copy invalid-flag real state"
+real_rc=0; bash "$TKT" "$CDIR/real.state" --verify --bad-flag >"$CDIR/real.out" 2>"$CDIR/real.stderr" || real_rc=$?
+check_rc=0; bash "$TKT" "$S" --verify --check --bad-flag >"$CDIR/check.out" 2>"$CDIR/check.stderr" || check_rc=$?
+[ "$real_rc" = "$check_rc" ] || fail "invalid fix flag check exit differs from real"
+cmp -s "$CDIR/real.stderr" "$CDIR/check.stderr" || fail "invalid fix flag check differs from real usage"
+cmp -s "$CDIR/check-before.state" "$S" 2>/dev/null || cmp -s "$CDIR/real.state" "$S" || fail "invalid fix flag check changed state"
 fi
 
 echo "tkt-fix assertions passed"
