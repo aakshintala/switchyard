@@ -114,6 +114,9 @@ fi
 job_walk_lib="$script_dir/lib/job-walk.sh"
 if [ ! -r "$job_walk_lib" ]; then echo "tkt-job: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
 . "$job_walk_lib"
+job_slot_lib="$script_dir/lib/job-slot.sh"
+if [ ! -r "$job_slot_lib" ]; then echo "tkt-job: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
+. "$job_slot_lib"
 namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then
   echo "tkt-job: cannot read shared lib: $namebase_lib" >&2
@@ -917,8 +920,17 @@ $digest" ;;
         case "$verdict" in
           "NO-COMMITS "*" gate=PASS"*) [ "$slot" = lane ] && push_only=1 ;;
         esac
+        pr_head="$(tkt get head 2>/dev/null || true)"
         if [ "$push_only" -eq 1 ] && plan_has_commits_beyond_base "$worktree" "${hint_base:-}"; then
           digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve; resume the push step with: tkt-job $state --slot $slot --resume $jobid --prompt <file> --gate-from-plan ($(plan_push_only_hint)); journal the reason and continue.
+$digest"
+        elif [[ "$slot" == fix[1-9]* ]] && [ -n "${head_after:-}" ] \
+          && ! git -C "$worktree" merge-base --is-ancestor "$head_after" "$pr_head" 2>/dev/null; then
+          # #2190: tkt-fix's chain_owned walk needs this slot to recover the unpushed commits.
+          digest="hint: this job has finished with commits not on the PR head; keep job.$slot. Recover them with: tkt-fix $state --verify.
+$digest"
+        elif job_slot_clear_if_collected "$tkt_state" "$state" "$slot" "$jobid" "$worktree" tkt-job; then
+          digest="hint: this job has finished and its result was collected; job.$slot was cleared, so the next run dispatches fresh.
 $digest"
         else
           digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve; clear the slot with: tkt-state $state set job.$slot ''; journal the reason and re-dispatch.

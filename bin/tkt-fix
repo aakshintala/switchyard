@@ -90,6 +90,10 @@ job_walk_lib="$script_dir/lib/job-walk.sh"
 if [ ! -r "$job_walk_lib" ]; then echo "tkt-fix: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$job_walk_lib"
+job_slot_lib="$script_dir/lib/job-slot.sh"
+if [ ! -r "$job_slot_lib" ]; then echo "tkt-fix: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_slot_lib"
 gate_credit_lib="$script_dir/lib/gate-credit.sh"
 if [ ! -r "$gate_credit_lib" ]; then echo "tkt-fix: cannot read shared lib: $gate_credit_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -831,10 +835,16 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
 fi
 if [ "$limited" -eq 1 ] && [ "${recover_unpushed:-0}" -ne 1 ]; then round_limit; fi
 recover_unpushed="${recover_unpushed:-0}"
-if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" ] && job="$(t get "job.$slot" 2>/dev/null || true)" && [ -n "$job" ]; then
-  recovery_cmd="tkt-fix $(printf '%q' "$state") [--verify|--no-verify] --collect-fix $(printf '%q' "$job")"
-  emit "RECOVER" 3 "job=$job" "slot=$slot" "recovery: $recovery_cmd" \
-    "choose --verify or --no-verify to match the mode used for this round"
+if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" ] \
+  && job="$(t get "job.$slot" 2>/dev/null || true)" && [ -n "$job" ]; then
+  if job_slot_clear_if_collected "$tkt_state" "$state" "$slot" "$job" "$worktree" tkt-fix; then
+    job=""
+  fi
+  if [ -n "$job" ]; then
+    recovery_cmd="tkt-fix $(printf '%q' "$state") [--verify|--no-verify] --collect-fix $(printf '%q' "$job")"
+    emit "RECOVER" 3 "job=$job" "slot=$slot" "recovery: $recovery_cmd" \
+      "choose --verify or --no-verify to match the mode used for this round"
+  fi
 fi
 [ -n "$findings" ] || findings="$(t get findings 2>/dev/null)" || { echo "tkt-fix: missing key: findings (no --findings and no state findings)" >&2; exit 2; }
 [ -r "$findings" ] || { echo "tkt-fix: cannot read findings: $findings" >&2; exit 2; }
