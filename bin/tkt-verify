@@ -2,7 +2,11 @@
 # tkt-verify: review an already-pushed head without starting a fix job.
 # Usage: tkt-verify <state> --findings <file> [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>
 # A ruling can close a recorded verify head without another review when it closes every open P1/P2.
+# The head comes from the newest tkt-verify or tkt-fix round record; the rows come from state findings,
+# the verify output. verify.findings remains the input for --reverify.
 # That path accepts only comments archived by post-ruling in the state's run directory.
+# The archive trailer is not a lane guard: a lane can write $run; lane-allow's comment-body check
+# is what prevents a lane from posting a ruling.
 set -euo pipefail
 
 usage() {
@@ -53,6 +57,10 @@ history_lib="$script_dir/lib/findings-history.sh"
 if [ ! -r "$history_lib" ]; then echo "tkt-verify: cannot read shared lib: $history_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$history_lib"
+recorded_verify_head_lib="$script_dir/lib/recorded-verify-head.sh"
+if [ ! -r "$recorded_verify_head_lib" ]; then echo "tkt-verify: cannot read shared lib: $recorded_verify_head_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$recorded_verify_head_lib"
 ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
 if [ ! -r "$ruling_comment_lib" ]; then echo "tkt-verify: cannot read shared lib: $ruling_comment_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -113,7 +121,9 @@ if family_detail="$(model_family_conflict_with_any model.verify "$verifymodel" $
 fi
 verify_since="$reviewed"
 recorded_head="$(t get verify.head 2>/dev/null || true)"
+last_recorded_verify_head="$(recorded_verify_head "$state")"
 recorded_verify_findings="$(t get verify.findings 2>/dev/null || true)"
+recorded_verify_output="$(t get findings 2>/dev/null || true)"
 if [ "$reverify" -eq 1 ]; then
   findings="$recorded_verify_findings"
   verify_since="$(t get verify.since 2>/dev/null || true)"
@@ -282,9 +292,9 @@ for ruling_id in "${ruling_requested[@]+${ruling_requested[@]}}"; do
 done
 ruling_closed_verify_head=0
 if [ "$reverify" -eq 0 ] && [ "$head" != "$reviewed" ] \
-  && [ -n "$recorded_head" ] && [ "$head" = "$recorded_head" ] \
-  && [ -n "$recorded_verify_findings" ] && [ -r "$recorded_verify_findings" ] \
-  && verify_ruling_closes_recorded_p12 "$recorded_verify_findings"; then
+  && [ -n "$last_recorded_verify_head" ] && [ "$head" = "$last_recorded_verify_head" ] \
+  && [ -n "$recorded_verify_output" ] && [ -r "$recorded_verify_output" ] \
+  && verify_ruling_closes_recorded_p12 "$recorded_verify_output"; then
   for ruling_index in "${!ruling_ids[@]}"; do
     ruling_id="${ruling_ids[$ruling_index]}"
     [ -s "$tmp/ruling-$ruling_id.refutes" ] || continue
@@ -295,8 +305,8 @@ if [ "$reverify" -eq 0 ] && [ "$head" != "$reviewed" ] \
 fi
 ruling_history_source=""
 if [ "$ruling_closed_verify_head" -eq 1 ]; then
-  ruling_match_sources=(current "$recorded_verify_findings")
-  ruling_searched="recorded verify findings at head $head"
+  ruling_match_sources=(current "$recorded_verify_output")
+  ruling_searched="verify output findings at head $head"
 elif [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
   ruling_history_source="$(t get findings_history 2>/dev/null || true)"
   if [ -n "$ruling_history_source" ] && [ -r "$ruling_history_source" ]; then
@@ -361,7 +371,7 @@ if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
   emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
 fi
 if [ "$ruling_closed_verify_head" -eq 1 ]; then
-  if ! ruling_refutes_prepare "$recorded_verify_findings" "$tmp/findings.md" "$tmp/findings-with-rulings.md"; then
+  if ! ruling_refutes_prepare "$recorded_verify_output" "$tmp/findings.md" "$tmp/findings-with-rulings.md"; then
     case "$ruling_refutes_prepare_failure" in
       drift)
         emit "VERIFY-FAIL reason=ruling-drift" 1 \
@@ -403,7 +413,7 @@ if [ "$ruling_closed_verify_head" -eq 1 ]; then
       ;;
   esac
   history_file="$(history_path "$knum")"
-  findings="$recorded_verify_findings"
+  findings="$recorded_verify_output"
   write_findings_history unverified "" "" 0
   t set reviewed "$head"
   t set head "$head"

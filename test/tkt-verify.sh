@@ -876,6 +876,7 @@ run_verify_rulings 960 961
 assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-closed-recorded-verify'
 [ "$(read_state reviewed)" = "$HEAD" ] || fail "archived rulings did not set reviewed to the covered head"
 [ "$(read_state round)" = 2 ] || fail "archived rulings advanced the review round"
+[ "$(read_state verify.findings)" = "$F" ] || fail "archived rulings changed the verify input used by --reverify"
 [ "$(read_state verdict_at)" != '2026-11-13T00:00:00Z' ] || fail "archived rulings did not stamp the verdict time"
 [ -r "$(read_state findings_history)" ] || fail "archived rulings did not write findings history"
 grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-960 refutes P1 src/main.sh:1' "${S%.state}.journal" || fail "archived ruling 960 was not journalled"
@@ -886,6 +887,7 @@ assert_no_review 'ruling-closed-recorded-verify'
 
 # A fully closing but non-archived comment is refused with the posting route.
 setup_case ruling-closed-unarchived
+set_state findings "$F"
 set_recorded_verify "$HEAD" "$F"
 write_ruling_comment 962 'refutes: P1 src/main.sh:1'
 run_verify_ruling 962
@@ -895,6 +897,35 @@ grep -Fq 'bin/post-ruling 1756 <file> --repo switchyard --run ' <<<"$OUT" || fai
 assert_no_review 'ruling-closed-unarchived'
 [ "$(read_state reviewed)" = "$OLD" ] || fail "unarchived ruling changed reviewed"
 ! grep -q 'ruling .* refutes ' "${S%.state}.journal" 2>/dev/null || fail "unarchived ruling was journalled"
+
+# A ruling may close a finding first raised in the verify output, even when
+# it was absent from the verify input kept for --reverify.
+setup_case ruling-closes-new-output-finding
+set_recorded_verify "$HEAD" "$F"
+recorded_output="$CASE_DIR/verify-output.md"
+printf 'P2 src/newly-raised.go:4 — new open finding\n' >"$recorded_output"
+set_state findings "$recorded_output"
+write_ruling_comment 965 'refutes: P2 src/newly-raised.go:4'
+write_ruling_archive 3 965 'refutes: P2 src/newly-raised.go:4'
+run_verify_ruling 965
+[ "$RC" = 0 ] || fail "ruling-closes-new-output-finding exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-closes-new-output-finding'
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "ruling did not review head with a newly raised output finding"
+[ "$(read_state verify.findings)" = "$F" ] || fail "ruling changed the verify input for --reverify"
+assert_no_review 'ruling-closes-new-output-finding'
+
+# A verify output row marked fixed is not an open P1/P2 for the close-all check.
+setup_case ruling-skips-fixed-output-row
+set_recorded_verify "$HEAD" "$F"
+recorded_output="$CASE_DIR/verify-output.md"
+printf 'P2 src/fixed.go:1: fixed.\nP2 src/open.go:2 — open finding\n' >"$recorded_output"
+set_state findings "$recorded_output"
+write_ruling_comment 966 'refutes: P2 src/open.go:2'
+write_ruling_archive 4 966 'refutes: P2 src/open.go:2'
+run_verify_ruling 966
+[ "$RC" = 0 ] || fail "ruling-skips-fixed-output-row exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-skips-fixed-output-row'
+assert_no_review 'ruling-skips-fixed-output-row'
 
 # A recorded verify with an open P2 falls through to the normal round limit.
 setup_case ruling-closed-p2-open

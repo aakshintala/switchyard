@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared parsing, matching and row-marking for issue-comment refutations.
-# Call after findings-history.sh and verify-section.sh; callers map
+# Call after findings-history.sh, review-verdict.sh and verify-section.sh; callers map
 # ruling_refutes_failure* and ruling_refutes_drift_* to their own refusal
 # format, and initialize the arrays ruling_refute_{ids,urls,prefixes,bases};
 # a bases entry is the newline-joined rows its refutes: line covers.
@@ -35,7 +35,7 @@ ruling_match_has() {
 # limits priorities (default 123); no open rows returns false.
 ruling_refutes_all_open_rows() {
   local findings_file="$1" history_file="$2" priorities="${3:-123}"
-  local source_kind source row base status severity refuted_bases
+  local source_kind source row base status severity refuted_bases status_row
   refuted_bases="$(IFS=$'\n'; printf '%s' "${ruling_refute_bases[*]+${ruling_refute_bases[*]}}")"
   ruling_open_rows=0
   ruling_all_open_rows_refuted=1
@@ -56,6 +56,9 @@ ruling_refutes_all_open_rows() {
       if [ "$source_kind" = history ]; then
         status="$(findings_row_status "$row")"
         [ -n "$status" ] || status=open
+      else
+        status_row="$(printf '%s' "$row" | sed -e 's/[[:space:]]*$//')"
+        finding_row_is_closed "" "$status_row" && status=closed
       fi
       [ "$status" = open ] || continue
       ruling_open_rows=$((ruling_open_rows + 1))
@@ -68,7 +71,7 @@ ruling_refutes_all_open_rows() {
 }
 
 ruling_match_file() {
-  local prefix="$1" path="$2" kind="$3" row base status entry candidate_source boundary_match key
+  local prefix="$1" path="$2" kind="$3" row base status entry candidate_source boundary_match key status_row
   # A ruling may copy the row's markup; compare both sides without it.
   prefix="$(normalize_finding_line "$prefix")"
   case "$kind" in history) candidate_source='posted round' ;; *) candidate_source='findings file' ;; esac
@@ -82,6 +85,9 @@ ruling_match_file() {
     if [ "$kind" = history ]; then
       status="$(findings_row_status "$row")"
       [ -n "$status" ] || status=open
+    else
+      status_row="$(printf '%s' "$row" | sed -e 's/[[:space:]]*$//')"
+      finding_row_is_closed "" "$status_row" && status=closed
     fi
     [ "$status" = open ] || continue
 

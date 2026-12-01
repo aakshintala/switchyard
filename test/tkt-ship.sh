@@ -505,7 +505,9 @@ reset_stub; setup_case patch-ruling-verify
 printf '4' >"$T/exitcodes"
 findings_path="$CDIR/findings.md"
 printf 'P2 src/a.go:1 — recorded finding\n' >"$findings_path"
-printf 'verify.head=%s\nfindings=%s\n' "$H" "$findings_path" >>"$S"
+old_verify_head="$(git -C "$WT" rev-parse HEAD^)"
+printf 'verify.head=%s\nverify.round=1\nfix_round.2.verify_head=%s\nfindings=%s\n' \
+  "$old_verify_head" "$H" "$findings_path" >>"$S"
 run_ship
 [ "$RC" -eq 1 ] || fail "patch-ruling-verify: exit $RC"
 expect_line1 "PATCH-CHANGED head=$H" patch-ruling-verify
