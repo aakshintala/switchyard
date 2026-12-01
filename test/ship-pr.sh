@@ -83,18 +83,10 @@ git -C "$T/template-seed" push -q "$TEMPLATE" main
 # --- feature branch, so a push is visible to gh-ci. --jq runs through jq.
 gh() {
   local many_rid="${3:-}" many_fields="" many_jq=""
-  # This exact main-push query is separate from the PR-head run-list fakes below.
+  # A main push-run query is logged; ship-pr must not make one (#2119, DECISION-2119-2).
   if [ "${1:-}" = run ] && [ "${2:-}" = list ] && [[ " $* " == *" --event push "* ]]; then
     printf 'gh %s\n' "$*" >>"$ST/gh.log"
-    if [ -e "$ST/red-main-run-fail" ]; then
-      echo 'gh: main push run list failed' >&2
-      return 1
-    fi
-    if [ -e "$ST/red-main-run-json" ]; then
-      cat "$ST/red-main-run-json"
-    else
-      printf '%s\n' '[{"databaseId":9001,"conclusion":"success","headSha":"0000000000000000000000000000000000000000","url":"https://github.com/O/N/actions/runs/9001"}]'
-    fi
+    printf '%s\n' '[{"databaseId":9001,"conclusion":"failure","headSha":"0000000000000000000000000000000000000000","url":"https://github.com/O/N/actions/runs/9001"}]'
     return 0
   fi
   # The stress case below intentionally exercises all 3,000 failed runs. Keep
@@ -163,19 +155,6 @@ gh() {
     sub="$1"; shift
     case "$sub" in
       list)
-        case " $* " in
-          *" --label red-main "*)
-            if [ -e "$ST/red-main-issue-list-fail" ]; then
-              echo 'gh: red-main issue list failed' >&2
-              exit 1
-            fi
-            if [ -e "$ST/red-main-issue-list-json" ]; then
-              cat "$ST/red-main-issue-list-json"
-            else
-              echo '[]'
-            fi
-            exit 0 ;;
-        esac
         [ ! -e "$ST/issue-list-fail" ] || { echo 'gh: issue list failed' >&2; exit 1; }
         rd issues '[]';;
       view)
@@ -439,19 +418,6 @@ gh() {
   case "$sub" in
     view)
       [ ! -e "$ST/view-fail" ] || exit 1
-      case " $* " in
-        *" --json closingIssuesReferences "*)
-          if [ -e "$ST/red-main-closing-fail" ]; then
-            echo 'gh: closingIssuesReferences read failed' >&2
-            exit 1
-          fi
-          if [ -e "$ST/red-main-closing-json" ]; then
-            cat "$ST/red-main-closing-json"
-          else
-            echo '{"closingIssuesReferences":[]}'
-          fi
-          exit 0 ;;
-      esac
       case " $* " in *" --json body "*) [ ! -e "$ST/body-fail" ] || exit 1;; esac
       case " $* " in *" --json labels "*) [ ! -e "$ST/pr-labels-fail" ] || exit 1;; esac
       if h="$(git --git-dir="$ORIGIN" rev-parse refs/heads/feature 2>/dev/null)"; then
@@ -634,14 +600,6 @@ run() {
   ERR="$(cat "$S/stderr.txt")"
 }
 ship() { run 7 --repo O/N --reviewed "$HEAD0" --worktree "$WT" "$@"; }
-RED_MAIN_URL='https://github.com/O/N/actions/runs/9901'
-red_main_run() {
-  jq -nc --arg conclusion "$1" --arg url "$RED_MAIN_URL" \
-    '[{databaseId:9901,conclusion:$conclusion,headSha:"1111111111111111111111111111111111111111",url:$url}]' \
-    >"$ST/red-main-run-json"
-}
-red_main_issues() { printf '%s\n' "$1" >"$ST/red-main-issue-list-json"; }
-red_main_closures() { printf '{"closingIssuesReferences":%s}\n' "$1" >"$ST/red-main-closing-json"; }
 untouched() {
   [ "$(origin_head)" = "$O0" ] || fail "$1: origin branch unchanged"
   [ "$(git -C "$WT" rev-parse HEAD)" = "$W0" ] || fail "$1: worktree HEAD unchanged"
@@ -2012,103 +1970,12 @@ ship; expect 0 "dirty worktree is kept"
 git -C "$C" rev-parse --verify -q refs/heads/feature >/dev/null || fail "dirty worktree branch remains"
 grep -q 'worktree kept: it is not clean after merge' <<<"$ERR" || fail "dirty worktree keep log: [$ERR]"
 
-# ===== red-main merge guard: only the issue labelled by the deciding role can fix red main
-setup; red_main_run success; ship; expect 0 "green main merges"
-grep -q '^gh pr merge' "$ST/gh.log" || fail "green main called gh pr merge"
-grep -qF 'gh run list --repo O/N --branch main --event push --status completed --limit 1 --json databaseId,conclusion,headSha,url' "$ST/gh.log" \
-  || fail "green main used the specified main push-run query"
-! grep -qF -- '--label red-main' "$ST/gh.log" || fail "green main does not read red-main issues"
-
-setup; red_main_run failure; red_main_issues '[]'; ship; expect 5 "red main without a red-main issue"
-expect_refused RED-MAIN
-if ! grep -Fq "$RED_MAIN_URL" <<<"$ERR" || ! grep -Fq 'no issue is labelled red-main' <<<"$ERR"; then
-  fail "no-label refusal names the red run and says none is labelled: [$ERR]"
-fi
-no_merge "red main without a red-main issue"
-
-setup; echo true >"$ST/draft"; red_main_run failure; red_main_issues '[]'; ship
-expect 5 "draft on red main without a red-main issue"; expect_refused RED-MAIN
-grep -qF 'no issue is labelled red-main; nothing merged, PR 7 is still marked ready' <<<"$ERR" \
-  || fail "draft red-main refusal says the PR is still marked ready: [$ERR]"
-grep -q '^gh pr ready 7 --repo O/N$' "$ST/gh.log" || fail "draft marked ready before the red-main refusal"
-! grep -q '^gh pr merge' "$ST/gh.log" || fail "draft on red main without a red-main issue: no merge call"
-
-setup; red_main_run failure; red_main_issues '[{"number":41},{"number":42}]'; ship
-expect 5 "red main with two red-main issues"; expect_refused RED-MAIN
-if ! grep -Fq "$RED_MAIN_URL" <<<"$ERR" || ! grep -Fq '#41, #42' <<<"$ERR"; then
-  fail "multiple-label refusal names the run and issue numbers: [$ERR]"
-fi
-no_merge "red main with two red-main issues"
-
-setup; red_main_run failure; red_main_issues '[{"number":41}]'; red_main_closures '[{"number":41}]'
-ship; expect 0 "red main with its labelled issue closed merges"
-grep -q '^gh pr merge' "$ST/gh.log" || fail "fix PR reached gh pr merge"
-
-setup; red_main_run failure; red_main_issues '[{"number":41}]'; red_main_closures '[{"number":42}]'
-ship; expect 5 "red main with an unrelated closing issue"; expect_refused RED-MAIN
-if ! grep -Fq "$RED_MAIN_URL" <<<"$ERR" || ! grep -Fq 'red-main issue #41' <<<"$ERR"; then
-  fail "non-fix refusal names the run and labelled issue: [$ERR]"
-fi
-no_merge "red main with an unrelated closing issue"
-
-for red_conclusion in timed_out startup_failure; do
-  setup; red_main_run "$red_conclusion"; red_main_issues '[]'; ship
-  expect 5 "red main conclusion $red_conclusion"; expect_refused RED-MAIN
-  grep -Fq "$RED_MAIN_URL" <<<"$ERR" || fail "$red_conclusion refusal names the red run: [$ERR]"
-  no_merge "$red_conclusion main"
-done
-for green_conclusion in cancelled success; do
-  setup; red_main_run "$green_conclusion"; ship
-  expect 0 "main conclusion $green_conclusion is green"
-  grep -q '^gh pr merge' "$ST/gh.log" || fail "$green_conclusion main called gh pr merge"
-done
-setup; printf '[]\n' >"$ST/red-main-run-json"; ship
-expect 0 "main with no completed push run is green"
-grep -q '^gh pr merge' "$ST/gh.log" || fail "no-run main called gh pr merge"
-
-# Each of the three guard reads fails closed on a command error and malformed JSON.
-setup; touch "$ST/red-main-run-fail"; ship
-expect 5 "red-main run-list command failure"; expect_refused RED-MAIN
-grep -Fq 'gh run list' <<<"$ERR" || fail "run-list command failure is named: [$ERR]"
-no_merge "red-main run-list command failure"
-setup; printf 'not-json\n' >"$ST/red-main-run-json"; ship
-expect 5 "red-main run-list malformed JSON"; expect_refused RED-MAIN
-grep -Fq 'gh run list' <<<"$ERR" || fail "malformed run-list JSON is named: [$ERR]"
-no_merge "red-main run-list malformed JSON"
-
-setup; red_main_run failure; touch "$ST/red-main-issue-list-fail"; ship
-expect 5 "red-main issue-list command failure"; expect_refused RED-MAIN
-grep -Fq 'gh issue list' <<<"$ERR" || fail "issue-list command failure is named: [$ERR]"
-no_merge "red-main issue-list command failure"
-setup; red_main_run failure; printf 'not-json\n' >"$ST/red-main-issue-list-json"; ship
-expect 5 "red-main issue-list malformed JSON"; expect_refused RED-MAIN
-grep -Fq 'gh issue list' <<<"$ERR" || fail "malformed issue-list JSON is named: [$ERR]"
-no_merge "red-main issue-list malformed JSON"
-
-setup; red_main_run failure; red_main_issues '[{"number":41}]'; touch "$ST/red-main-closing-fail"; ship
-expect 5 "red-main closing-issues command failure"; expect_refused RED-MAIN
-grep -Fq 'gh pr view closingIssuesReferences' <<<"$ERR" || fail "closing-issues command failure is named: [$ERR]"
-no_merge "red-main closing-issues command failure"
-setup; red_main_run failure; red_main_issues '[{"number":41}]'
-printf 'not-json\n' >"$ST/red-main-closing-json"; ship
-expect 5 "red-main closing-issues malformed JSON"; expect_refused RED-MAIN
-grep -Fq 'gh pr view closingIssuesReferences' <<<"$ERR" || fail "malformed closing-issues JSON is named: [$ERR]"
-no_merge "red-main closing-issues malformed JSON"
-
-# Main is re-read before a retry and strict-mode re-entry, not once per ship-pr run.
-setup; red_main_run failure; cp "$ST/red-main-run-json" "$ST/red-main-run-red.json"
-red_main_issues '[]'; red_main_run success
-merge_once "cat '$ST/red-main-run-red.json' >'$ST/red-main-run-json'"
-printf 'GraphQL transient failure' >"$ST/merge-fail-once"
-ship; expect 5 "main turns red before the GraphQL retry"; expect_refused RED-MAIN
-[ "$(grep -c '^gh pr merge' "$ST/gh.log")" -eq 1 ] || fail "retry was blocked before its second gh pr merge"
-
-test_reentry="cat '$ST/red-main-run-red.json' >'$ST/red-main-run-json'; $BUMP_MAIN"
-setup; red_main_run failure; cp "$ST/red-main-run-json" "$ST/red-main-run-red.json"
-red_main_issues '[]'; red_main_run success; merge_once "$test_reentry"
-printf '%s' "$OUTDATED" >"$ST/merge-fail-once"
-ship; expect 5 "main turns red before strict-mode re-entry"; expect_refused RED-MAIN
-[ "$(grep -c '^gh pr merge' "$ST/gh.log")" -eq 1 ] || fail "strict re-entry was blocked before its second gh pr merge"
+# ===== no red-main merge guard: a red post-merge backstop never blocks a merge
+# (Fiber docs/workflow.md; DECISION-2119-2 reverses #2122).
+setup; ship; expect 0 "red main push run does not block a merge"
+grep -q '^gh pr merge' "$ST/gh.log" || fail "red main: gh pr merge still called"
+! grep -qF -- '--event push' "$ST/gh.log" || fail "ship-pr reads main's push run"
+! grep -qF -- '--label red-main' "$ST/gh.log" || fail "ship-pr reads red-main issues"
 
 setup; ship; expect 0 "non-draft happy path"
 ! grep -q '^gh pr ready' "$ST/gh.log" || fail "non-draft never marked ready"
