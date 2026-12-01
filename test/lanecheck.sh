@@ -1869,6 +1869,23 @@ else
   fail "pr-shaped-claims-are-named-via-their-head-branch (log=$(cat "$T/fclog")) ($out)"
 fi
 
+# #2199: a plain rerun on an already-retired ticket skips the retirement block
+# but still reaches the claim cleanup, which needs the PR snapshot helpers.
+r=$(newrun C7r); lane "$r" 4162 fiber-4162-build h9r; grant "$r" 4162
+printf '%s\t4162\n' "$(old 2H)" > "$r/roster-done"
+: > "$T/fclog"; : > "$T/fcheld"
+printf '[{"number":4328,"headRefName":"contract/4162-kind-private","state":"MERGED","mergedAt":"2026-11-06T12:00:00Z"}]\n' > "$T/all-prs"
+held pr#4328 crates/contract/src/kind.rs
+out=$(FW_RUN=$r FW_FILE_CLAIM=$T/stub/file-claim FC_LOG=$T/fclog FC_HELD=$T/fcheld \
+  bash "$BIN/lanecheck" done 4162 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s' "$out" | grep -q '^already retired:' \
+   && printf '%s' "$out" | grep -q 'PR-SHAPED CLAIMS LEFT for pr#4328 on contract/4162-kind-private (1 path(s))' \
+   && ! printf '%s' "$out" | grep -qE 'command not found|unbound variable|UNRESOLVED'; then
+  ok rerun-on-retired-ticket-reaches-pr-claim-cleanup
+else
+  fail "rerun-on-retired-ticket-reaches-pr-claim-cleanup (rc=$grc; $out)"
+fi
+
 # Same scoping as the branch-shaped report, and it needs its own case because
 # the two reports decide membership by different means: the branch holder by its
 # own name, the PR holder by a branch fetched over the network. A `pr#` holder
