@@ -28,7 +28,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CACHE_HOME="$T/cache" TKT_BIN="$T/bin"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset TKT_FIX_DISPATCH FIBER_SESSION_ID DELEGATE_JOB_ID
+unset TKT_FIX_DISPATCH FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 REAL_GIT="$(command -v git)"
 cat >"$T/bin/git" <<EOF
@@ -2518,20 +2518,27 @@ cat >"$CDIR/plan.md" <<EOF
 \`printf recovery-gate-ran >> '$T/gate-ran'\`
 EOF
 rm -f "$T/gate-ran"
-# Both a dry run and a real recovery refuse the invalid in-session gate.
-fiber_message="tkt-fix: refusing closed-slot recovery gate inside a lane session (FIBER_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate"
-fiber_rc=0; fiber_out="$(FIBER_SESSION_ID=test-session bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || fiber_rc=$?
-[ "$fiber_rc" = 2 ] || fail "R1 Fiber-session --check refusal exited $fiber_rc: $fiber_out $(cat "$T/stderr")"
-grep -Fqx "$fiber_message" "$T/stderr" || fail "R1 Fiber-session --check refusal message is wrong: $(cat "$T/stderr")"
-! grep -q 'TKT tkt-fix CHECK-OK' <<<"$fiber_out" || fail "R1 Fiber-session --check emitted CHECK-OK: $fiber_out"
-[ ! -e "$T/gate-ran" ] || fail "R1 Fiber-session --check ran the gate"
-[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 Fiber-session --check pushed the commit"
-fiber_rc=0; fiber_out="$(FIBER_SESSION_ID=test-session bash "$TKT" "$S" --verify 2>"$T/stderr")" || fiber_rc=$?
-[ "$fiber_rc" = 2 ] || fail "R1 Fiber-session recovery refusal exited $fiber_rc: $fiber_out $(cat "$T/stderr")"
-grep -Fqx "$fiber_message" "$T/stderr" || fail "R1 Fiber-session recovery refusal message is wrong: $(cat "$T/stderr")"
-[ ! -e "$T/gate-ran" ] || fail "R1 Fiber-session recovery ran the gate"
-[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 Fiber-session recovery pushed the commit"
-! grep -q '^job|' "$T/calls.log" || fail "R1 Fiber-session recovery dispatched a fix job"
+# Both lane-session markers refuse a dry run and a real closed-slot recovery.
+touch "$T/log-git-pushes"
+: >"$T/git-pushes.log"
+: >"$T/calls.log"
+for marker in FIBER_SESSION_ID DELEGATE_SESSION_ID; do
+  marker_message="tkt-fix: refusing closed-slot recovery gate inside a lane session ($marker set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate"
+  marker_rc=0; marker_out="$(env "$marker=test-session" bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || marker_rc=$?
+  [ "$marker_rc" = 2 ] || fail "R1 $marker --check refusal exited $marker_rc: $marker_out $(cat "$T/stderr")"
+  grep -Fqx "$marker_message" "$T/stderr" || fail "R1 $marker --check refusal message is wrong: $(cat "$T/stderr")"
+  ! grep -q 'TKT tkt-fix CHECK-OK' <<<"$marker_out" || fail "R1 $marker --check refusal emitted CHECK-OK: $marker_out"
+  [ ! -e "$T/gate-ran" ] || fail "R1 $marker --check ran the gate"
+  [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 $marker --check pushed the commit"
+  marker_rc=0; marker_out="$(env "$marker=test-session" bash "$TKT" "$S" --verify 2>"$T/stderr")" || marker_rc=$?
+  [ "$marker_rc" = 2 ] || fail "R1 $marker recovery refusal exited $marker_rc: $marker_out $(cat "$T/stderr")"
+  grep -Fqx "$marker_message" "$T/stderr" || fail "R1 $marker recovery refusal message is wrong: $(cat "$T/stderr")"
+  [ ! -e "$T/gate-ran" ] || fail "R1 $marker recovery ran the gate"
+  [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 $marker recovery pushed the commit"
+  ! grep -q '^job|' "$T/calls.log" || fail "R1 $marker recovery dispatched a fix job"
+done
+[ ! -s "$T/git-pushes.log" ] || fail "R1 lane-session recovery refusal pushed: $(cat "$T/git-pushes.log")"
+rm -f "$T/log-git-pushes"
 cp -R "$CDIR/run" "$CDIR/check-before-run" || fail "R1 save CHECK-OK recovery run directory"
 cp "$S" "$CDIR/check-before.state" || fail "R1 save CHECK-OK recovery state"
 : >"$T/calls.log"
@@ -4157,6 +4164,18 @@ esac
 EOF
   chmod +x "$T/bin/delegate"
 }
+
+# A DELEGATE_SESSION_ID does not block a normal --verify fix-job dispatch.
+if want delegate-session-dispatch; then
+setup_case delegate-session-dispatch
+printf 'ask' >"$T/jobmode"
+marker_rc=0
+marker_out="$(DELEGATE_SESSION_ID=test-session bash "$TKT" "$S" --verify 2>"$T/stderr")" || marker_rc=$?
+[ "$marker_rc" = 1 ] || fail "DELEGATE_SESSION_ID fix dispatch exits 1 at the expected ASK (rc=$marker_rc): $marker_out $(cat "$T/stderr")"
+head -n 1 <<<"$marker_out" | grep -q '^TKT tkt-fix ASK id=' || fail "DELEGATE_SESSION_ID fix dispatch changed its ASK result: $marker_out"
+grep -q '^job|.*--slot fix1' "$T/calls.log" || fail "DELEGATE_SESSION_ID blocked --verify fix dispatch: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get job.fix1)" = j1 ] || fail "DELEGATE_SESSION_ID fix dispatch did not record the job"
+fi
 
 # F1 (P1). A fix job commits, then ends on ASK. The next
 # tkt-fix --resume <id> --prompt <file> dispatches through the real tkt-job:

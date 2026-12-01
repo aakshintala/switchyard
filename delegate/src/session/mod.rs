@@ -104,6 +104,18 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
+fn supervisor_command(executable: &Path, id: &str) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .args(["session", "__supervise", id])
+        // A session can outlive the job that started it, so it starts chain-free,
+        // like the bin/ session launchers (#1748, #1753). Its host inherits this ID.
+        .env("DELEGATE_SESSION_ID", id)
+        .env_remove("DELEGATE_JOB_ID")
+        .env_remove("DELEGATE_JOB_CHAIN");
+    command
+}
+
 fn usage(message: impl Into<String>) -> SessionError {
     SessionError {
         code: "usage",
@@ -385,13 +397,8 @@ fn start(args: &[String], json_mode: bool) -> Result<i32> {
 
     let executable = std::env::current_exe()
         .map_err(|error| failed(format!("could not locate delegate executable: {error}")))?;
-    let mut command = Command::new(executable);
+    let mut command = supervisor_command(&executable, &id);
     command
-        .args(["session", "__supervise", &id])
-        // A session can outlive the job that started it, so it starts chain-free,
-        // like the bin/ session launchers (#1748, #1753). The host inherits this.
-        .env_remove("DELEGATE_JOB_ID")
-        .env_remove("DELEGATE_JOB_CHAIN")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1038,6 +1045,27 @@ mod tests {
 
     fn words(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn supervisor_command_carries_its_session_id() {
+        let id = "session-123";
+        let command = supervisor_command(Path::new("delegate"), id);
+        assert!(command.get_envs().any(|(key, value)| {
+            key == std::ffi::OsStr::new("DELEGATE_SESSION_ID")
+                && value == Some(std::ffi::OsStr::new(id))
+        }));
+        assert_eq!(
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![
+                "session".to_string(),
+                "__supervise".to_string(),
+                id.to_string()
+            ]
+        );
     }
 
     #[test]

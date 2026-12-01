@@ -25,8 +25,12 @@ usage() {
 }
 [ $# -eq 1 ] || usage
 # DELEGATE_JOB_ID is refused by tkt_refuse_inside_delegate below.
-if [ -n "${FIBER_SESSION_ID:-}" ]; then
-  echo "tkt-ship: refusing to run inside a lane session (FIBER_SESSION_ID set; RULING-4954-51)" >&2
+session_marker=""
+if [ -n "${FIBER_SESSION_ID:-}" ]; then session_marker=FIBER_SESSION_ID
+elif [ -n "${DELEGATE_SESSION_ID:-}" ]; then session_marker=DELEGATE_SESSION_ID
+fi
+if [ -n "$session_marker" ]; then
+  echo "tkt-ship: refusing to run inside a lane session ($session_marker set; RULING-4954-51)" >&2
   exit 2
 fi
 state="$1"

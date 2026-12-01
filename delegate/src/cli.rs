@@ -116,6 +116,13 @@ fn flag<'a>(kv: &'a [(String, String)], name: &str) -> Option<&'a str> {
     kv.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
+fn set_job_supervisor_environment(command: &mut std::process::Command, id: &str, chain: &str) {
+    command
+        .env("DELEGATE_JOB_ID", id)
+        .env("DELEGATE_JOB_CHAIN", chain)
+        .env_remove("DELEGATE_SESSION_ID");
+}
+
 fn current_job_contains(id: &str) -> bool {
     std::env::var("DELEGATE_JOB_ID").is_ok_and(|own| !own.is_empty() && own == id)
         || std::env::var("DELEGATE_JOB_CHAIN")
@@ -497,8 +504,7 @@ fn launch(p: LaunchParams<'_>) -> Result<String, LaunchErr> {
     // debt: fiber workers do not see these (the hub daemon, not __supervise, owns their
     // tools); upgrade when fiber#4822 ships FIBER_SESSION_ID, map it to the job record
     // whose sessionId matches and extend DELEGATE_JOB_CHAIN from it.
-    cmd.env("DELEGATE_JOB_ID", &id)
-        .env("DELEGATE_JOB_CHAIN", chain);
+    set_job_supervisor_environment(&mut cmd, &id, &chain);
     let mut child = unsafe {
         cmd.args(&supervise_args)
             .stdin(Stdio::null())
@@ -1570,6 +1576,21 @@ fn settle_dead_supervisor(id: &str) {
 mod tests {
     use super::*;
     use crate::status_record::CliResume;
+
+    #[test]
+    fn job_supervisor_command_strips_delegate_session_id() {
+        let mut command = std::process::Command::new("delegate");
+        command.env("DELEGATE_SESSION_ID", "session-123");
+        set_job_supervisor_environment(&mut command, "job-456", "job-456");
+
+        assert!(command.get_envs().any(|(key, value)| {
+            key == std::ffi::OsStr::new("DELEGATE_SESSION_ID") && value.is_none()
+        }));
+        assert!(command.get_envs().any(|(key, value)| {
+            key == std::ffi::OsStr::new("DELEGATE_JOB_ID")
+                && value == Some(std::ffi::OsStr::new("job-456"))
+        }));
+    }
 
     #[test]
     fn canonicalizes_missing_tail_parent_components() {

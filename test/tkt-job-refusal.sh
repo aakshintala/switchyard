@@ -2,7 +2,7 @@
 # Every orchestrator tkt-* entry point refuses delegate context before reading
 # or changing ticket state. tkt-state remains an allowed worker tool.
 set -uo pipefail
-unset FIBER_SESSION_ID DELEGATE_JOB_ID
+unset FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

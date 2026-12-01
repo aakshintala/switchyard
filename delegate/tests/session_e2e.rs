@@ -86,6 +86,7 @@ impl Harness {
             .env("FAKE_DIR", &self.fake_dir)
             .env("FAKE_SCENARIO", scenario)
             .env("DELEGATE_SESSION_GRACE_MS", "300")
+            .env_remove("DELEGATE_SESSION_ID")
             .env_remove("TERM")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -460,9 +461,10 @@ fn start_drops_the_callers_job_chain() {
         ],
     );
     assert!(started.status.success(), "{started:?}");
+    let id = id_from(&started);
     assert_eq!(
         std::fs::read_to_string(h.fake_dir.join("job-env.txt")).unwrap(),
-        "DELEGATE_JOB_ID=<unset>\nDELEGATE_JOB_CHAIN=<unset>\n"
+        format!("DELEGATE_JOB_ID=<unset>\nDELEGATE_JOB_CHAIN=<unset>\nDELEGATE_SESSION_ID={id}\n")
     );
 }
 

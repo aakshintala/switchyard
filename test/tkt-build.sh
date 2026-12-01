@@ -24,7 +24,7 @@ mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases" "$T/inbox"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin" TKT_STOP_INBOX="$T/inbox"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs"
-unset DELEGATE_JOBS_DIR FIBER_SESSION_ID DELEGATE_JOB_ID
+unset DELEGATE_JOBS_DIR FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 [ -x "$REAL_BIN/tkt-job" ] || fail "real tkt-job missing"
 [ -x "$REAL_BIN/tkt-gate" ] || fail "real tkt-gate missing"
@@ -1338,6 +1338,20 @@ grep -Fq "Repair command: tkt-build $S --from gate" <<<"$OUT" || fail "rerun-rep
 [ -z "$(bash "$TKT_STATE" "$S" get pr 2>/dev/null || true)" ] || fail "rerun-repairs-open-pr: refusal does not write pr"
 [ -z "$(bash "$TKT_STATE" "$S" get head 2>/dev/null || true)" ] || fail "rerun-repairs-open-pr: refusal does not write head"
 
+setup_case gate-session-refusal
+build_origin_before="$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-528)"
+build_rc=0
+OUT="$(DELEGATE_SESSION_ID=test-session bash "$BUILD" "$S" 2>"$CDIR/stderr.txt")" || build_rc=$?
+RC=$build_rc
+[ "$RC" -eq 2 ] || fail "delegate-session full-gate refusal exits 2 (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+grep -Fqx 'tkt-build: refusing the full local gate inside a lane session (DELEGATE_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel'\''s clean-shell tkt-gate' "$CDIR/stderr.txt" \
+  || fail "delegate-session full-gate refusal message is wrong: $(cat "$CDIR/stderr.txt")"
+! grep -q '^gate|' "$T/calls.log" || fail "delegate-session full-gate refusal invoked tkt-gate"
+grep -q '^job|.*--slot lane' "$T/calls.log" || fail "DELEGATE_SESSION_ID blocked tkt-build lane dispatch: $(cat "$T/calls.log")"
+! grep -q '^review-start|' "$T/calls.log" || fail "delegate-session full-gate refusal dispatched reviews"
+! grep -q '^gh|pr merge' "$T/calls.log" || fail "delegate-session full-gate refusal merged a PR"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-528)" = "$build_origin_before" ] || fail "delegate-session full-gate refusal pushed the branch"
+
 # --- --from gate skips the lane; --from review skips the lane and the gate ---
 setup_case from-gate
 run_build --from gate
@@ -1351,8 +1365,8 @@ expect_state head "$H" from-gate
 setup_case from-review
 bash "$TKT_STATE" "$S" set pr 7 || fail "set pr"
 bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
-run_build --from review
-[ "$RC" -eq 0 ] || fail "from-review exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+OUT="$(DELEGATE_SESSION_ID=test-session bash "$BUILD" "$S" --from review 2>"$CDIR/stderr.txt")"; RC=$?
+[ "$RC" -eq 0 ] || fail "from-review with DELEGATE_SESSION_ID exits 0 (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "from-review"
 grep -q "^run|" "$T/calls.log" && fail "from-review: no delegated job dispatches"
 grep -q "^gate|" "$T/calls.log" && fail "from-review: the gate never runs"

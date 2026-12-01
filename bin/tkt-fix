@@ -1237,8 +1237,12 @@ fix_handoff_instruction="$(printf '%s\n' \
   'Do not run `gh pr edit`.')"
 if [ "$recover_unpushed" -eq 1 ]; then
   # DELEGATE_JOB_ID is already refused by tkt_refuse_inside_delegate above.
-  if [ -n "${FIBER_SESSION_ID:-}" ]; then
-    echo "tkt-fix: refusing closed-slot recovery gate inside a lane session (FIBER_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate" >&2
+  session_marker=""
+  if [ -n "${FIBER_SESSION_ID:-}" ]; then session_marker=FIBER_SESSION_ID
+  elif [ -n "${DELEGATE_SESSION_ID:-}" ]; then session_marker=DELEGATE_SESSION_ID
+  fi
+  if [ -n "$session_marker" ]; then
+    echo "tkt-fix: refusing closed-slot recovery gate inside a lane session ($session_marker set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate" >&2
     exit 2
   fi
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK gate and push recovered commits for $slot" 0; fi

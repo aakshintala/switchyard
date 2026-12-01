@@ -303,7 +303,7 @@ def main():
         "job-env.txt",
         "".join(
             f"{name}={os.environ.get(name, '<unset>')}\n"
-            for name in ("DELEGATE_JOB_ID", "DELEGATE_JOB_CHAIN")
+            for name in ("DELEGATE_JOB_ID", "DELEGATE_JOB_CHAIN", "DELEGATE_SESSION_ID")
         ),
     )
     write_file("host.pid", str(os.getpid()) + "\n")

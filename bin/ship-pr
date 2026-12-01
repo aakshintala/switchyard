@@ -203,6 +203,14 @@ if [ -n "${DELEGATE_JOB_ID:-}" ]; then
   echo "ship-pr: refusing to ship inside a lane session (DELEGATE_JOB_ID set; RULING-4954-51)" >&2
   exit 2
 fi
+session_marker=""
+if [ -n "${FIBER_SESSION_ID:-}" ]; then session_marker=FIBER_SESSION_ID
+elif [ -n "${DELEGATE_SESSION_ID:-}" ]; then session_marker=DELEGATE_SESSION_ID
+fi
+if [ -n "$session_marker" ]; then
+  echo "ship-pr: refusing to ship inside a lane session ($session_marker set; RULING-4954-51)" >&2
+  exit 2
+fi
 
 usage() {
   echo "usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--gate '<cmd>'] [--merge-check '<cmd>'] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--known-flake <ticket>...] [--by <who>] [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]" >&2

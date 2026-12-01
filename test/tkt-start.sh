@@ -4,7 +4,7 @@
 # differing by one flag or stub output run as table loops. HOME and TMPDIR
 # point inside a temp dir; nothing touches the network or $HOME/.agents.
 set -uo pipefail
-unset FIBER_SESSION_ID DELEGATE_JOB_ID
+unset FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TKT="$SCRIPT_DIR/../bin/tkt-start"
 fail() { echo "FAIL: $1" >&2; exit 1; }

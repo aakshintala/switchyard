@@ -2,7 +2,7 @@
 # Tests for tkt-drive using fake tkt-* and fence-grant commands.
 # Usage: bash test/tkt-drive.sh
 set -uo pipefail
-unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN FIBER_SESSION_ID
+unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN FIBER_SESSION_ID DELEGATE_SESSION_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -206,7 +206,7 @@ run_drive
 printf 'TKT tkt-build BLOCKED payload=unchanged\nbuild detail stays here\nTKT tkt-drive STOP tool=tkt-build verdict=BLOCKED\n' >"$CASE_DIR/expected.out"
 cmp -s "$CASE_DIR/expected.out" "$OUT" || fail "empty DELEGATE_JOB_ID changed normal output: $(cat "$OUT")"
 [ -s "$TEST_CALLS" ] || fail 'empty DELEGATE_JOB_ID did not continue normal tool execution'
-unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
+unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN DELEGATE_SESSION_ID
 
 # A delegate job must be refused before state, journal, tools or stop reports.
 reset_case delegate-job-refusal
@@ -224,7 +224,7 @@ cmp -s "$CASE_DIR/expected.err" "$ERR" || fail "delegate refusal message mismatc
 [ "$(find "$T/inbox" -type f | wc -l | tr -d ' ')" -eq 0 ] || fail 'delegate refusal wrote a stop report'
 cmp -s "$CASE_DIR/state.before" "$STATE" || fail 'delegate refusal changed state'
 cmp -s "$CASE_DIR/journal.before" "${STATE%.state}.journal" || fail 'delegate refusal changed journal'
-unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
+unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN DELEGATE_SESSION_ID
 
 # A missing plan is the normal pre-planning state, not a blocked lane.
 reset_case missing-plan

@@ -3,7 +3,7 @@
 # and a linked worktree), a stand-in gh and sleep (functions, no network). The real
 # gh-ci and pr-closes run against the stand-in gh.
 set -uo pipefail
-unset FIBER_SESSION_ID DELEGATE_JOB_ID
+unset FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SHIP="$SCRIPT_DIR/../bin/ship-pr"
@@ -674,6 +674,16 @@ grep -Fqx 'ship-pr: refusing to ship inside a lane session (DELEGATE_JOB_ID set;
 [ "$(wc -l <"$T/early-stderr" | tr -d ' ')" = 1 ] || fail "delegate-job refusal must write one stderr line: $(cat "$T/early-stderr")"
 [ ! -s "$T/early-calls" ] || fail "delegate-job refusal ran git or gh: $(cat "$T/early-calls")"
 ! grep -q '^gh pr merge' "$T/early-calls" 2>/dev/null || fail "delegate-job refusal called gh pr merge"
+: >"$T/early-calls"
+session_rc=0
+session_out="$(PATH="$EARLY_BIN:$BASE_PATH" DELEGATE_SESSION_ID=test-session bash "$SHIP" 2>"$T/session-stderr")" || session_rc=$?
+[ "$session_rc" -eq 2 ] || fail "delegate-session refusal exits 2 (rc=$session_rc): $session_out $(cat "$T/session-stderr")"
+[ -z "$session_out" ] || fail "delegate-session refusal wrote stdout: $session_out"
+grep -Fqx 'ship-pr: refusing to ship inside a lane session (DELEGATE_SESSION_ID set; RULING-4954-51)' "$T/session-stderr" \
+  || fail "delegate-session refusal message is wrong: $(cat "$T/session-stderr")"
+[ "$(wc -l <"$T/session-stderr" | tr -d ' ')" = 1 ] || fail "delegate-session refusal must write one stderr line: $(cat "$T/session-stderr")"
+[ ! -s "$T/early-calls" ] || fail "delegate-session refusal ran git or gh: $(cat "$T/early-calls")"
+! grep -q '^gh pr merge' "$T/early-calls" 2>/dev/null || fail "delegate-session refusal called gh pr merge"
 GATE_PANIC='echo gate-start; echo "thread prune::young_fork panicked at src/prune.rs:42:5:"; echo "assertion left == right failed"; echo "  left: 1"; echo " right: 2"; for i in $(seq 1 25); do echo "gate-tail-$i"; done; exit 1'
 assert_gate_panic_failure() {
   local label="$1" gate_file

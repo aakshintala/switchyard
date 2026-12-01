@@ -6,7 +6,7 @@
 # and $T/ghstate otherwise. Real git on throwaway repos for drift and diff
 # flags. HOME and TMPDIR point at temp dirs; nothing touches the network.
 set -uo pipefail
-unset FIBER_SESSION_ID DELEGATE_JOB_ID
+unset FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TKT="$SCRIPT_DIR/../bin/tkt-ship"
@@ -183,7 +183,7 @@ run_ship() {
 }
 
 # A lane-session marker refuses before tkt-ship calls ship-pr or merges.
-for marker in FIBER_SESSION_ID; do
+for marker in FIBER_SESSION_ID DELEGATE_SESSION_ID; do
   reset_stub
   setup_case "lane-session-$marker"
   marker_rc=0
@@ -195,6 +195,7 @@ for marker in FIBER_SESSION_ID; do
   [ "$(wc -l <"$CDIR/stderr" | tr -d ' ')" = 1 ] || fail "$marker refusal must write one stderr line: $(cat "$CDIR/stderr")"
   [ "$(cat "$T/count")" = 0 ] || fail "$marker refusal called ship-pr"
   ! grep -q '^ship-pr|' "$T/calls.log" || fail "$marker refusal called ship-pr: $(cat "$T/calls.log")"
+  ! grep -q '^gate|' "$T/calls.log" || fail "$marker refusal ran a gate: $(cat "$T/calls.log")"
   ! grep -q '^gh|pr merge' "$T/calls.log" || fail "$marker refusal called gh pr merge: $(cat "$T/calls.log")"
 done
 

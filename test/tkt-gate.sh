@@ -23,7 +23,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null T
-unset CARGO_SLOT_REAL FIBER_SESSION_ID DELEGATE_JOB_ID
+unset CARGO_SLOT_REAL FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 REAL_MKTEMP="$(command -v mktemp)"
 cat >"$T/bin/mktemp" <<EOF
 #!/usr/bin/env bash
@@ -268,14 +268,28 @@ setup_case fiber-session-refusal
 write_plan
 commit_file base.txt "base changed"
 H="$(git -C "$WT" rev-parse HEAD)"
-export FIBER_SESSION_ID=test-session
+export FIBER_SESSION_ID=test-session DELEGATE_SESSION_ID=test-delegate-session
 run_gate --expect-head "$H"
-unset FIBER_SESSION_ID
+unset FIBER_SESSION_ID DELEGATE_SESSION_ID
 [ "$RC" -eq 2 ] || fail "Fiber-session refusal exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 grep -Fqx 'tkt-gate: refusing the full local gate inside a lane session (FIBER_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel'\''s clean-shell tkt-gate' "$CDIR/stderr.txt" \
   || fail "Fiber-session refusal message is wrong: $(cat "$CDIR/stderr.txt")"
 [ ! -e "$T/gate-ran" ] || fail "Fiber-session refusal ran the gate"
 ! grep -q '^TKT tkt-gate ' <<<"$OUT" || fail "Fiber-session refusal emitted a gate verdict: $OUT"
+
+# A delegate-session marker also refuses the full local gate before running it.
+setup_case delegate-session-refusal
+write_plan
+commit_file base.txt "base changed"
+H="$(git -C "$WT" rev-parse HEAD)"
+export DELEGATE_SESSION_ID=test-session
+run_gate --expect-head "$H"
+unset DELEGATE_SESSION_ID
+[ "$RC" -eq 2 ] || fail "delegate-session refusal exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -Fqx 'tkt-gate: refusing the full local gate inside a lane session (DELEGATE_SESSION_ID set; RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel'\''s clean-shell tkt-gate' "$CDIR/stderr.txt" \
+  || fail "delegate-session refusal message is wrong: $(cat "$CDIR/stderr.txt")"
+[ ! -e "$T/gate-ran" ] || fail "delegate-session refusal ran the gate"
+! grep -q '^TKT tkt-gate ' <<<"$OUT" || fail "delegate-session refusal emitted a gate verdict: $OUT"
 
 # --- PASS: tip matches, the fence covers the change, the gate passes ---
 setup_case pass

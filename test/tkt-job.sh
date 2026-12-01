@@ -25,7 +25,7 @@ export JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs"
 mkdir -p "$T/home/.agents/bin"
 printf '{"providers":[]}\n' >"$T/quota.json"
 export QUOTA_FEED="file://$T/quota.json"
-unset DELEGATE_JOBS_DIR TKT_FIX_DISPATCH TKT_IDLE_MS FIBER_SESSION_ID DELEGATE_JOB_ID
+unset DELEGATE_JOBS_DIR TKT_FIX_DISPATCH TKT_IDLE_MS FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 [ -x "$REAL_BIN/fill-brief" ] || fail "real fill-brief missing"
 [ -x "$REAL_BIN/plan-gate" ] || fail "real plan-gate missing"
@@ -188,7 +188,7 @@ fresh_tree() {
 # New case directory with a worktree, run dir and base state file.
 # Sets CDIR, WT, H, S.
 setup_case() {
-  unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
+  unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN DELEGATE_SESSION_ID
   CDIR="$T/cases/$1"
   mkdir -p "$CDIR/run"
   rm -rf "$T/inbox" && mkdir -p "$T/inbox"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify test/run --since selects the changed suites in a throwaway Git repo.
 set -uo pipefail
-unset FIBER_SESSION_ID DELEGATE_JOB_ID
+unset FIBER_SESSION_ID DELEGATE_JOB_ID DELEGATE_SESSION_ID
 
 D="$(cd "$(dirname "$0")" && pwd)"
 fail() {
