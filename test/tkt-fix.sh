@@ -2505,12 +2505,27 @@ bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
 write_job_record j2 "$OLD" "$A"
 record_test_round 2 "$A"
 printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+cat >"$CDIR/plan.md" <<EOF
+# Plan
+
+## Files
+
+- \`base.txt\`
+- \`fix.txt\`
+
+## Gate
+
+\`printf recovery-gate-ran >> '$T/gate-ran'\`
+EOF
+cp -R "$CDIR/run" "$CDIR/check-before-run" || fail "R1 save CHECK-OK recovery run directory"
 cp "$S" "$CDIR/check-before.state" || fail "R1 save CHECK-OK recovery state"
 : >"$T/calls.log"
 check_rc=0; check_out="$(bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || check_rc=$?
 [ "$check_rc" = 0 ] || fail "R1 recovery --check exited $check_rc: $check_out $(cat "$T/stderr")"
-grep -Fq "TKT tkt-fix CHECK-OK push recovered commits for fix2" <<<"$check_out" || fail "R1 recovery --check did not name the push: $check_out"
+grep -Fq "TKT tkt-fix CHECK-OK gate and push recovered commits for fix2" <<<"$check_out" || fail "R1 recovery --check did not name its gate and push: $check_out"
 cmp -s "$CDIR/check-before.state" "$S" || fail "R1 recovery --check changed state bytes"
+diff -r "$CDIR/check-before-run" "$CDIR/run" || fail "R1 recovery --check wrote into run"
+[ ! -e "$T/gate-ran" ] || fail "R1 recovery --check ran the gate"
 [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 recovery --check pushed the commit"
 ! grep -q '^job|' "$T/calls.log" || fail "R1 recovery --check dispatched a fix job"
 out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "R1 exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
@@ -4905,6 +4920,14 @@ git -C "$WT" add outside.txt && git -C "$WT" -c user.email=t@t -c user.name=t co
 printf 'WT:%s' "$WT" >"$T/prhead"
 assert_fix_check_pair check-drift --verify
 
+setup_case check-drift-grant
+bash "$TKT_STATE" "$S" set round 2 >/dev/null || fail "seed granted check DRIFT round"
+printf 'outside fix slot\n' >"$WT/outside.txt"
+git -C "$WT" add outside.txt && git -C "$WT" -c user.email=t@t -c user.name=t commit -qm outside || fail "seed granted check DRIFT commit"
+printf 'WT:%s' "$WT" >"$T/prhead"
+write_ruling_comment 946 'grants: round 3'
+assert_fix_check_pair check-drift-grant --verify --ruling 946
+
 setup_case check-recover
 bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null || fail "seed check RECOVER"
 assert_fix_check_pair check-recover --verify
@@ -4919,11 +4942,13 @@ bash "$TKT_STATE" "$S" set fix_round.1.start "$OLD" >/dev/null || fail "seed che
 bash "$TKT_STATE" "$S" set fix_round.1.findings "$CDIR/findings.md" >/dev/null || fail "seed check round findings"
 before="$CDIR/check-before.state"
 cp "$S" "$before" || fail "save CHECK-OK baseline"
+rmdir "$CDIR/run" || fail "remove CHECK-OK run directory"
 : >"$T/calls.log"
 check_rc=0; out="$(bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || check_rc=$?
 [ "$check_rc" = 0 ] || fail "CHECK-OK fix exits $check_rc: $out $(cat "$T/stderr")"
 grep -Fq 'TKT tkt-fix CHECK-OK dispatch fix slot=fix1' <<<"$out" || fail "CHECK-OK fix names its next step: $out"
 cmp -s "$before" "$S" || fail "CHECK-OK fix changed state bytes"
+[ ! -e "$CDIR/run" ] || fail "CHECK-OK fix created or wrote the run directory"
 ! grep -q '^job|' "$T/calls.log" || fail "CHECK-OK fix dispatched a job"
 
 setup_case check-flag-error

@@ -129,7 +129,8 @@ if [ ! -r "$gate_lib" ]; then echo "tkt-fix: cannot read shared lib: $gate_lib" 
 tktjob="$bin_dir/tkt-job"; tktgate="$bin_dir/tkt-gate"; ghci="$bin_dir/gh-ci"; reviewpr="$bin_dir/review-pr"
 plangate="$bin_dir/plan-gate"
 fbrief="$HOME/.agents/skills/review-loop/briefs/fix.md"
-t() { "$tkt_state" "$state" "$@"; }
+tkt_state_file="$state"
+t() { "$tkt_state" "$tkt_state_file" "$@"; }
 
 # close_slot K: record slot fix<K> closed; the highest closed slot never drops.
 close_slot() {
@@ -307,6 +308,12 @@ lockdir="$state.lock"
 require_state_file tkt-fix "$state"
 take_state_lock tkt-fix "$lockdir"
 rmdir "$lockdir"
+if [ "$check_mode" -eq 1 ]; then
+  tmp="$(mktemp "${TMPDIR:-/tmp}/tkt-fix.XXXXXX")"; rm -f "$tmp"; mkdir "$tmp"
+  trap 'rm -rf "$tmp"' EXIT
+  tkt_state_file="$tmp/check.state"
+  cp "$state" "$tkt_state_file" || { echo "tkt-fix: cannot copy state for --check: $state" >&2; exit 2; }
+fi
 
 t require repo issue branch worktree run
 repo="$(t get repo)"; issue="$(t get issue)"; set_namebase "$repo" "$issue"; branch="$(t get branch)"
@@ -332,7 +339,7 @@ if [ "$verify" -eq 1 ] && [ -z "$verify_since" ]; then
   echo "tkt-fix: missing key: reviewed; pass --since <sha of the head the reviews covered>" >&2
   exit 2
 fi
-mkdir -p "$run"
+if [ "$check_mode" -ne 1 ]; then mkdir -p "$run"; fi
 round="$(t get round 2>/dev/null || printf '0')"; case "$round" in ''|*[!0-9]*) round=0;; esac
 fixslot="$(t get fixslot 2>/dev/null || printf '0')"; case "$fixslot" in ''|*[!0-9]*) fixslot=0;; esac
 part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
@@ -405,8 +412,10 @@ if [ -n "$collect_fix_job" ]; then
   [ -r "$findings" ] || { echo "tkt-fix: cannot read recorded round findings: fix_round.$knum.findings=$findings" >&2; exit 2; }
 fi
 history_file="$(history_path "$knum")"
-tmp="$(mktemp "${TMPDIR:-/tmp}/tkt-fix.XXXXXX")"; rm -f "$tmp"; mkdir "$tmp"
-trap 'rm -rf "$tmp"' EXIT
+if [ "$check_mode" -ne 1 ]; then
+  tmp="$(mktemp "${TMPDIR:-/tmp}/tkt-fix.XXXXXX")"; rm -f "$tmp"; mkdir "$tmp"
+  trap 'rm -rf "$tmp"' EXIT
+fi
 limited=0
 if [ "$round" -ge 2 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ]; then
   if [ -z "$resume" ]; then
@@ -572,7 +581,6 @@ collect_verify_precheck() {
     collect_verify_refuse "worktree HEAD does not match verify head: worktree=$actual verify=$recorded_head"
 
   if [ "$legacy" -eq 1 ]; then
-    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record legacy verify collection" 0; fi
     t set "fix_round.$latest_round.verify_job" "$collect_verify_job"
     t set "fix_round.$latest_round.verify_head" "$recorded_head"
     t set "fix_round.$latest_round.verify_slot" "$recorded_slot"
@@ -651,13 +659,11 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
     fi
   done
   if [ "$grant_accepted" -eq 1 ]; then
-    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record round grant" 0; fi
     record_round_grant "$grant_id" "$grant_url" "$grant_round" t
     limited=0
     ruling_notes+=("Recorded round grant: $grant_url (round $grant_round)")
   fi
   for ruling_index in "${!ruling_refute_ids[@]}"; do
-    if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record ruling refutations" 0; fi
     t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
   done
   for ruling_index in "${!ruling_ids[@]}"; do
@@ -720,9 +726,6 @@ if [ -z "$pr" ] || [ -z "$stored" ]; then
       exit 2
     fi
   fi
-  if [ "$check_mode" -eq 1 ] && { [ -z "$(t get pr 2>/dev/null || true)" ] || [ -z "$(t get head 2>/dev/null || true)" ]; }; then
-    emit "CHECK-OK record discovered PR identity" 0
-  fi
   [ -n "$(t get pr 2>/dev/null || true)" ] || t set pr "$pr"
   [ -n "$(t get head 2>/dev/null || true)" ] || t set head "$stored"
 fi
@@ -732,7 +735,6 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
   actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || { echo "tkt-fix: cannot read worktree HEAD: $worktree" >&2; exit 2; }
   if [ "$adopt_pending" -eq 1 ]; then
     if [ "$prhead" = "$adopt_head" ] && [ "$actual" = "$adopt_head" ]; then
-      if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK adopt completed fix slot=$slot" 0; fi
       t set head "$adopt_head"
       t journal "tkt-fix ADOPT $slot job=$adopt_job head=$adopt_before..$adopt_head"
       stored="$adopt_head"
@@ -754,7 +756,6 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
       if fjob="$(t get "job.fix$openk" 2>/dev/null || true)" && [ -n "$fjob" ] \
         && git -C "$worktree" merge-base --is-ancestor "$stored" "$prhead" 2>/dev/null \
         && [ "$actual" = "$prhead" ] && [ "$clean" -eq 1 ]; then
-        if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK update head for open fix slot fix$openk" 0; fi
         t set head "$prhead"
         t set fixopen 0
         keep=1
@@ -771,7 +772,6 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
           # the same way a normal job end does. fixopen stays on the open
           # slot: its commits are still unpushed, and the dispatch below
           # re-marks it to the slot that runs next.
-          if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK recover open fix slot fix$openk" 0; fi
           t set head "$actual"
           echo "tkt-fix: worktree is ahead of the PR head by open fix job fix$openk's unpushed commits" >&2
           keep=1
@@ -967,7 +967,6 @@ record_round_start() {
     echo "tkt-fix: cannot record round start: $path" >&2
     exit 2
   }
-  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix round start" 0; fi
   t set "$key" "$path"
   t journal "fix round start write fix$knum $path"
 }
@@ -1022,7 +1021,6 @@ verify_round_coverage() {
       if [ -z "$round_findings" ]; then
         round_findings="$run/$namebase$part_suffix-fix-round-$owner-findings.md"
         if [ -r "$round_findings" ]; then
-          if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix-round findings fix$owner" 0; fi
           t journal "fix round findings write $round_findings"
           t set "fix_round.$owner.findings" "$round_findings"
         fi
@@ -1238,6 +1236,7 @@ fix_handoff_instruction="$(printf '%s\n' \
   'Commit only; do not push, do not run `gh-ci wait`, and report `ready, not pushed`. tkt-fix waits on CI and pushes the fix head.' \
   'Do not run `gh pr edit`.')"
 if [ "$recover_unpushed" -eq 1 ]; then
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK gate and push recovered commits for $slot" 0; fi
   # Recovery replaces this run's dispatch, so a --resume on it never runs.
   if [ -n "$resume" ]; then
     rerun_mode="--no-verify"
@@ -1270,17 +1269,17 @@ if [ "$recover_unpushed" -eq 1 ]; then
     gerr="$(grep -i -m 5 -E 'error|panick' "$recovery_log" || true)"
     if [ -n "$gerr" ]; then gate_digest="$gate_digest"$'\n'"$gerr"; fi
     printf 'TKT tkt-gate FAIL rc=%s log=%s\n%s\n' "$gate_rc" "$recovery_log" "$gate_digest" >"$tmp/gate.out"
-    if [ "$check_mode" -eq 1 ]; then pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"; fi
     round=$((round + 1)); t set round "$round"; stamp_verdict_at t; close_slot "$knum"
     pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"
   fi
-  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK push recovered commits for $slot" 0; fi
   if ! push_out="$(git -C "$worktree" push origin "$branch" 2>&1)"; then emit "PUSH-FAIL" 1 "$push_out"; fi
   tkt_claim_pushed_hunks "$issue" "$worktree" "$repo"
   t set head "$recover_new_head"
   t set fixopen 0
   echo "tkt-fix: pushed unpushed fix job head $recover_old_head -> $recover_new_head" >&2
 else
+  dispatch_tmp_root="$run"
+  if [ "$check_mode" -eq 1 ]; then dispatch_tmp_root="$tmp"; fi
   if [ -n "$collect_fix_job" ]; then
     args=(--slot "$slot" --expect-commits)
   elif [ -n "$resume" ]; then
@@ -1325,7 +1324,7 @@ else
       if [ -n "$prompt" ]; then
         [ -r "$prompt" ] || { echo "tkt-fix: cannot read prompt: $prompt" >&2; exit 2; }
       fi
-      dispatch_findings="$(mktemp "$run/$namebase$part_suffix-fix-round-$knum-findings-context-XXXXXX")"
+      dispatch_findings="$(mktemp "$dispatch_tmp_root/$namebase$part_suffix-fix-round-$knum-findings-context-XXXXXX")"
       if ! {
         cat "$findings" \
           && { [ ! -s "$findings" ] || [ "$(tail -c 1 "$findings" | wc -l)" -gt 0 ] || printf '\n'; } \
@@ -1354,7 +1353,7 @@ else
       args+=(--gate-from-plan)
     fi
     args+=(--expect-commits)
-    fix_extra_file="$(mktemp "$run/$namebase$part_suffix-fix-round-$knum-extra-XXXXXX")"
+    fix_extra_file="$(mktemp "$dispatch_tmp_root/$namebase$part_suffix-fix-round-$knum-extra-XXXXXX")"
     if state_extra="$(t get extra 2>/dev/null)"; then
       case "$state_extra" in
         @*) cat "${state_extra#@}" >"$fix_extra_file" || exit 2;;
