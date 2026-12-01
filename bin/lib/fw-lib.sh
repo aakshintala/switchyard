@@ -69,7 +69,7 @@ print(" ".join(out))' 2>/dev/null
 # Prints Mac lane names; exit 1 when the command fails or output is unparseable.
 # Stderr of the claude command goes to ${FW_CLAUDE_ERR:-/dev/null}.
 fw_lane_names_mac() {
-  _fw_out=$("${FW_CLAUDE:-claude}" agents --json 2>"${FW_CLAUDE_ERR:-/dev/null}") || return 1
+  _fw_out=$("${FW_CLAUDE:-claude}" agents --json </dev/null 2>"${FW_CLAUDE_ERR:-/dev/null}") || return 1
   printf '%s' "$_fw_out" | _fw_lane_names_json || return 1
   return 0
 }

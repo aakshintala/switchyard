@@ -64,7 +64,7 @@ if ! "$delegate_cmd" session list --json >"$work/delegate.json" 2>"$work/delegat
   printf '{"sessions":[]}\n' >"$work/delegate.json"
 fi
 claude_ok=1
-if ! "$claude_cmd" agents --json >"$work/claude.json" 2>"$work/claude.err"; then
+if ! "$claude_cmd" agents --json </dev/null >"$work/claude.json" 2>"$work/claude.err"; then
   claude_ok=0
   printf '[]\n' >"$work/claude.json"
 fi
