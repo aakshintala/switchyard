@@ -24,7 +24,7 @@ mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases" "$T/inbox"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin" TKT_STOP_INBOX="$T/inbox"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs"
-unset DELEGATE_JOBS_DIR
+unset DELEGATE_JOBS_DIR FIBER_SESSION_ID
 
 [ -x "$REAL_BIN/tkt-job" ] || fail "real tkt-job missing"
 [ -x "$REAL_BIN/tkt-gate" ] || fail "real tkt-gate missing"

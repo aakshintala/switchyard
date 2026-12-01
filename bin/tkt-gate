@@ -615,6 +615,10 @@ if [ "$checks_only" -eq 0 ]; then
   if [ -n "$from_job" ]; then
     from_job_pass
   else
+    if [ -n "${FIBER_SESSION_ID:-}" ]; then
+      echo "tkt-gate: refusing the full local gate inside a Fiber session (RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate" >&2
+      exit 2
+    fi
   if [ "$takeover" -eq 1 ]; then
     gate_cmd="$takeover_gate"
   else

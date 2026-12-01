@@ -1236,6 +1236,10 @@ fix_handoff_instruction="$(printf '%s\n' \
   'Commit only; do not push, do not run `gh-ci wait`, and report `ready, not pushed`. tkt-fix waits on CI and pushes the fix head.' \
   'Do not run `gh pr edit`.')"
 if [ "$recover_unpushed" -eq 1 ]; then
+  if [ -n "${FIBER_SESSION_ID:-}" ]; then
+    echo "tkt-fix: refusing closed-slot recovery gate inside a Fiber session (RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate" >&2
+    exit 2
+  fi
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK gate and push recovered commits for $slot" 0; fi
   # Recovery replaces this run's dispatch, so a --resume on it never runs.
   if [ -n "$resume" ]; then

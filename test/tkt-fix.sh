@@ -28,7 +28,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CACHE_HOME="$T/cache" TKT_BIN="$T/bin"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset TKT_FIX_DISPATCH
+unset TKT_FIX_DISPATCH FIBER_SESSION_ID
 
 REAL_GIT="$(command -v git)"
 cat >"$T/bin/git" <<EOF
@@ -2517,6 +2517,21 @@ cat >"$CDIR/plan.md" <<EOF
 
 \`printf recovery-gate-ran >> '$T/gate-ran'\`
 EOF
+rm -f "$T/gate-ran"
+# Both a dry run and a real recovery refuse the invalid in-session gate.
+fiber_message="tkt-fix: refusing closed-slot recovery gate inside a Fiber session (RULING-4954-51); use tkt-gate --from-job <job id> for a job-end gate, or flywheel's clean-shell tkt-gate"
+fiber_rc=0; fiber_out="$(FIBER_SESSION_ID=test-session bash "$TKT" "$S" --verify --check 2>"$T/stderr")" || fiber_rc=$?
+[ "$fiber_rc" = 2 ] || fail "R1 Fiber-session --check refusal exited $fiber_rc: $fiber_out $(cat "$T/stderr")"
+grep -Fqx "$fiber_message" "$T/stderr" || fail "R1 Fiber-session --check refusal message is wrong: $(cat "$T/stderr")"
+! grep -q 'TKT tkt-fix CHECK-OK' <<<"$fiber_out" || fail "R1 Fiber-session --check emitted CHECK-OK: $fiber_out"
+[ ! -e "$T/gate-ran" ] || fail "R1 Fiber-session --check ran the gate"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 Fiber-session --check pushed the commit"
+fiber_rc=0; fiber_out="$(FIBER_SESSION_ID=test-session bash "$TKT" "$S" --verify 2>"$T/stderr")" || fiber_rc=$?
+[ "$fiber_rc" = 2 ] || fail "R1 Fiber-session recovery refusal exited $fiber_rc: $fiber_out $(cat "$T/stderr")"
+grep -Fqx "$fiber_message" "$T/stderr" || fail "R1 Fiber-session recovery refusal message is wrong: $(cat "$T/stderr")"
+[ ! -e "$T/gate-ran" ] || fail "R1 Fiber-session recovery ran the gate"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "R1 Fiber-session recovery pushed the commit"
+! grep -q '^job|' "$T/calls.log" || fail "R1 Fiber-session recovery dispatched a fix job"
 cp -R "$CDIR/run" "$CDIR/check-before-run" || fail "R1 save CHECK-OK recovery run directory"
 cp "$S" "$CDIR/check-before.state" || fail "R1 save CHECK-OK recovery state"
 : >"$T/calls.log"
