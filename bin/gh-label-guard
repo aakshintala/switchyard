@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 # gh-label-guard shim
-# Refuses a lane's attempt to add or remove needs-owner or needs-triage
-# through gh issue/pr edit/create, except issue create/new with needs-triage
-# only among guarded labels and an explicit approved --repo. Also refuses
-# absolute home paths in text posted by issue/pr commands and gh api fields.
+# Refuses absolute home paths in text posted by issue/pr commands and gh api fields.
 # Installed as `gh` in a directory placed first on a lane's PATH; see
 # autonomous-flywheel. Runs the real gh for everything else.
-import csv
 import errno
-import io
 import os
 import re
 import signal
@@ -16,9 +11,6 @@ import sys
 import tempfile
 
 MARKER = b"# gh-label-guard shim"
-REFUSAL = ("gh-label-guard: refused: a lane may not add or remove the "
-           "needs-owner or needs-triage label; send the question to your "
-           "orchestrator (flywheel) instead")
 PATH_REFUSAL = ("gh-label-guard: refused: text contains an absolute home path; "
                 "pipe it through ~/.agents/bin/lib/redact-paths")
 HOME_TOPS = ("home", "Users")
@@ -26,7 +18,6 @@ HOME_PATH = re.compile(
     rb"(?<![A-Za-z0-9._-])/(?:%s|%s)/[A-Za-z0-9._-]+/" %
     tuple(re.escape(top.encode("ascii")) for top in HOME_TOPS)
 )
-GUARDED_LABELS = ("needs-owner", "needs-triage")
 # Value flags in `gh issue edit|create --help` and `gh pr edit|create --help`
 # (union); every other flag in those four tables is boolean.
 VALUE_FLAGS = {
@@ -94,62 +85,6 @@ def exec_real(real, args):
     except OSError as err:
         code = 127 if err.errno == errno.ENOENT else 126
         fail(code, "cannot exec %s: %s" % (real, err.strerror))
-
-
-def label_names(value):
-    # gh CSV-splits the value (stripping quotes, keeping spaces, matching
-    # case-insensitively) and applies only the first record, as Go's
-    # csv.Reader.Read does under pflag's readAsCSV. A value that is not
-    # valid CSV names no label; gh rejects it itself.
-    try:
-        # strict=True, so an unterminated quote raises csv.Error as Go's
-        # csv.Reader does; without it Python would silently drop the quote.
-        # Read lazily: gh applies only the first record, so a malformed
-        # later record must not erase the labels the first record names.
-        return next(
-            (row for row in csv.reader(io.StringIO(value), strict=True)
-             if row),
-            [],
-        )
-    except csv.Error:
-        return []
-
-
-def guarded_labels(args):
-    # One pass over argv, mirroring pflag, so text inside an unrelated
-    # option's value is never read as a flag. A token `--` ends option
-    # parsing; `--name=VAL` carries its value; `--name VAL` takes the next
-    # token unconditionally when name is a value flag; a `-xyz` cluster is
-    # scanned letter by letter, the first value shorthand taking the rest of
-    # the token or the next token. An unknown flag is a boolean, and a value
-    # flag with no following token is ignored.
-    positionals, flags = option_values(args, VALUE_FLAGS, VALUE_SHORTHANDS)
-    if len(positionals) < 2:
-        return False
-    group, verb = positionals[0], positionals[1]
-    if group not in ("issue", "pr"):
-        return False
-    if verb == "edit":
-        watched = ("add-label", "remove-label")
-    elif verb in ("create", "new"):
-        watched = ("label", "l")
-    else:
-        return False
-    guarded = set()
-    for name, value in flags:
-        if name in watched:
-            for label in label_names(value):
-                lowered = label.lower()
-                if lowered in GUARDED_LABELS:
-                    guarded.add(lowered)
-    if not guarded:
-        return False
-    if group == "issue" and verb in ("create", "new") and guarded == {"needs-triage"}:
-        repos = [value for name, value in flags if name in ("repo", "R")]
-        if repos and all(repo in ("aakshintala/fiber", "aakshintala/switchyard")
-                         for repo in repos):
-            return False
-    return True
 
 
 def option_values(args, value_flags, value_shorthands):
@@ -281,9 +216,6 @@ def exec_real_with_stdin(real, args, stdin_data):
 
 def main():
     args = sys.argv[1:]
-    if guarded_labels(args):
-        sys.stderr.write(REFUSAL + "\n")
-        sys.exit(1)
     refused, stdin_data = guarded_home_paths(args)
     if refused:
         sys.stderr.write(PATH_REFUSAL + "\n")
