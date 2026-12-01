@@ -370,7 +370,7 @@ run_plan verify
 expect_verdict "TKT tkt-plan QUESTIONS log=*" "open questions stop"
 grep -Fq 'Which fallback applies when the primary path is missing?' <<<"$OUT" || fail "QUESTIONS prints the first question"
 grep -Fq 'Should the planner resume automatically after a plan-check failure?' <<<"$OUT" || fail "QUESTIONS prints the second question"
-grep -Fq "resolve the open questions in $CDIR/plan.md" <<<"$OUT" || fail "QUESTIONS routes the reader to resolve questions in the plan"
+grep -Fq "resolve each from the ticket or a surveyor answer on it, then rerun tkt-plan $S verify; for a question neither settles, report BLOCKED with the question for surveyor" <<<"$OUT" || fail "QUESTIONS routes the reader to the ticket or surveyor"
 grep -Fq "then rerun: tkt-plan $S verify" <<<"$OUT" || fail "QUESTIONS prints the verify route"
 expect_plan_verdict questions "$(cat "$CDIR/base")" "open questions stop"
 [ -z "$(state_get verifier_round)" ] || fail "QUESTIONS does not spend a Verifier round"
@@ -1950,7 +1950,7 @@ gh_before="$(gh_count)"
 run_plan verify
 [ "$RC" -eq 1 ] || fail "order round-limit exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 log=*" "order round-limit"
-grep -q "tkt-plan .* confirm --edits <file>" <<<"$OUT" || fail "order round-limit names the confirm command"
+grep -q "tkt-plan .* post" <<<"$OUT" || fail "order round-limit names the post command"
 [ "$(gh_count)" = "$gh_before" ] || fail "ROUND-LIMIT reads no ticket"
 
 setup_case order-confirmed
@@ -1961,7 +1961,7 @@ gh_before="$(gh_count)"
 run_plan verify
 [ "$RC" -eq 1 ] || fail "order confirmed exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT round=2 confirm=done log=*" "order confirmed"
-grep -q "confirm --edits <file>" <<<"$OUT" || fail "confirm=done names the confirm command"
+grep -q "tkt-plan .* post" <<<"$OUT" || fail "confirm=done names the post command"
 [ "$(gh_count)" = "$gh_before" ] || fail "confirm=done reads no ticket"
 
 setup_case order-stale
@@ -2056,7 +2056,7 @@ gh_before="$(gh_count)"
 run_plan confirm --edits "$CDIR/edits.md"
 [ "$RC" -eq 1 ] || fail "confirm-order exits 1"
 expect_verdict "TKT tkt-plan ROUND-LIMIT confirm=done log=*" "confirm-order"
-grep -q "confirm --edits <file>" <<<"$OUT" || fail "confirm-order names the confirm command"
+grep -q "tkt-plan .* post" <<<"$OUT" || fail "confirm-order names the post command"
 [ "$(gh_count)" = "$gh_before" ] || fail "a used confirm reads no ticket"
 
 # --- real templates: the filled verify and confirm briefs carry the ticket text ---
