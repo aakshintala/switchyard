@@ -212,6 +212,28 @@ write_ruling_comment() {
     >"$T/comment-$id.json"
 }
 
+write_ruling_archive() {
+  local number="$1" comment_id="$2" body="$3"
+  {
+    printf 'RULING-1756-%s\n\n' "$number"
+    printf '%s\n' "$body"
+    printf '\ncomment: %s\n' "$comment_id"
+  } >"$RUN/switchyard-1756-ruling-$number.md"
+}
+
+set_recorded_verify() {
+  set_state verify.head "$1"
+  set_state verify.findings "$2"
+  set_state verify.since "$OLD"
+  set_state verify.verdict FIX-INCOMPLETE
+  set_state verify.round 2
+  set_state verify.slot 2
+  set_state fixslot 2
+  set_state fix_round.2.start "$OLD"
+  set_state fix_round.2.head "$1"
+  set_state fix_round.2.findings "$2"
+}
+
 install_delegate_probe() {
   cat >"$T/bin/delegate" <<'EOF'
 #!/usr/bin/env bash
@@ -836,6 +858,99 @@ grep -Fq 'refutes: P1 src/main.sh:1' "$T/context-ruling-921.md" || fail "separat
 [ "$(read_state round)" = 3 ] || fail "separate refutes grant did not count round 3"
 [ "$(read_state grant.3)" = '920 https://github.com/switchyard/switchyard/issues/1756#issuecomment-920' ] || fail "separate refutes grant was not recorded"
 grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-921 refutes P1 src/main.sh:1' "${S%.state}.journal" || fail "separate refutes ruling was not journalled"
+
+# Archived rulings close P1/P2 findings from a verify already recorded at HEAD.
+setup_case ruling-closed-recorded-verify
+printf 'P1 src/main.sh:1 — initial finding\nP2 src/worker.sh:2 — another finding\nP3 src/docs.md:3 — non-blocking finding\n' >"$F"
+set_state findings "$F"
+set_state round 2
+set_recorded_verify "$HEAD" "$F"
+archive_top=Users
+archive_home="/$archive_top/fixture"
+write_ruling_comment 960 $'RULING-1756-1\n\nHost: ~/project/file\nrefutes: P1 src/main.sh:1'
+write_ruling_comment 961 $'RULING-1756-2\n\nrefutes: P2 src/worker.sh:2'
+write_ruling_archive 1 960 "$(printf 'Host: %s/project/file\nrefutes: P1 src/main.sh:1' "$archive_home")"
+write_ruling_archive 2 961 'refutes: P2 src/worker.sh:2'
+run_verify_rulings 960 961
+[ "$RC" = 0 ] || fail "ruling-closed-recorded-verify exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-closed-recorded-verify'
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "archived rulings did not set reviewed to the covered head"
+[ "$(read_state round)" = 2 ] || fail "archived rulings advanced the review round"
+[ "$(read_state verify.findings)" = "$F" ] || fail "archived rulings changed the verify input used by --reverify"
+[ "$(read_state verdict_at)" != '2026-11-13T00:00:00Z' ] || fail "archived rulings did not stamp the verdict time"
+[ -r "$(read_state findings_history)" ] || fail "archived rulings did not write findings history"
+grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-960 refutes P1 src/main.sh:1' "${S%.state}.journal" || fail "archived ruling 960 was not journalled"
+grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-961 refutes P2 src/worker.sh:2' "${S%.state}.journal" || fail "archived ruling 961 was not journalled"
+grep -Fq "tkt-verify FIX-OK ruling-closed reviewed=$HEAD" "${S%.state}.journal" || fail "ruling-closed FIX-OK was not journalled"
+assert_no_review 'ruling-closed-recorded-verify'
+! grep -q '^unverified=' "$S" || fail "ruling-closed-recorded-verify set unverified state"
+
+# A fully closing but non-archived comment is refused with the posting route.
+setup_case ruling-closed-unarchived
+set_state findings "$F"
+set_recorded_verify "$HEAD" "$F"
+write_ruling_comment 962 'refutes: P1 src/main.sh:1'
+run_verify_ruling 962
+[ "$RC" = 2 ] || fail "ruling-closed-unarchived exited $RC, want refusal: $OUT"
+assert_first_verdict 'RULING-REFUSED reason=not-archived comment=962' 'ruling-closed-unarchived'
+grep -Fq 'bin/post-ruling 1756 <file> --repo switchyard --run ' <<<"$OUT" || fail "unarchived refusal did not name post-ruling: $OUT"
+assert_no_review 'ruling-closed-unarchived'
+[ "$(read_state reviewed)" = "$OLD" ] || fail "unarchived ruling changed reviewed"
+! grep -q 'ruling .* refutes ' "${S%.state}.journal" 2>/dev/null || fail "unarchived ruling was journalled"
+
+# A ruling may close a finding first raised in the verify output, even when
+# it was absent from the verify input kept for --reverify.
+setup_case ruling-closes-new-output-finding
+set_recorded_verify "$HEAD" "$F"
+recorded_output="$CASE_DIR/verify-output.md"
+printf 'P2 src/newly-raised.go:4 — new open finding\n' >"$recorded_output"
+set_state findings "$recorded_output"
+write_ruling_comment 965 'refutes: P2 src/newly-raised.go:4'
+write_ruling_archive 3 965 'refutes: P2 src/newly-raised.go:4'
+run_verify_ruling 965
+[ "$RC" = 0 ] || fail "ruling-closes-new-output-finding exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-closes-new-output-finding'
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "ruling did not review head with a newly raised output finding"
+[ "$(read_state verify.findings)" = "$F" ] || fail "ruling changed the verify input for --reverify"
+assert_no_review 'ruling-closes-new-output-finding'
+
+# A verify output row marked fixed is not an open P1/P2 for the close-all check.
+setup_case ruling-skips-fixed-output-row
+set_recorded_verify "$HEAD" "$F"
+recorded_output="$CASE_DIR/verify-output.md"
+printf 'P2 src/fixed.go:1: fixed.\nP2 src/open.go:2 — open finding\n' >"$recorded_output"
+set_state findings "$recorded_output"
+write_ruling_comment 966 'refutes: P2 src/open.go:2'
+write_ruling_archive 4 966 'refutes: P2 src/open.go:2'
+run_verify_ruling 966
+[ "$RC" = 0 ] || fail "ruling-skips-fixed-output-row exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-skips-fixed-output-row'
+assert_no_review 'ruling-skips-fixed-output-row'
+
+# A recorded verify with an open P2 falls through to the normal round limit.
+setup_case ruling-closed-p2-open
+printf 'P1 src/main.sh:1 — initial finding\nP2 src/worker.sh:2 — still open\n' >"$F"
+set_state findings "$F"
+set_state round 2
+set_recorded_verify "$HEAD" "$F"
+write_ruling_comment 963 'refutes: P1 src/main.sh:1'
+write_ruling_archive 1 963 'refutes: P1 src/main.sh:1'
+run_verify_ruling 963
+[ "$RC" = 1 ] || fail "ruling-closed-p2-open exited $RC, want normal refusal: $OUT"
+assert_first_verdict ROUND-LIMIT 'ruling-closed-p2-open'
+[ "$(read_state reviewed)" = "$OLD" ] || fail "open P2 ruling advanced reviewed"
+assert_no_review 'ruling-closed-p2-open'
+
+# A ruling for another head keeps the existing verify path, without archive gating.
+setup_case ruling-closed-head-mismatch
+set_state round 1
+set_recorded_verify "$OLD" "$F"
+write_ruling_comment 964 'refutes: P1 src/main.sh:1'
+printf 'ok\n' >"$T/vermode"
+run_verify_ruling 964
+[ "$RC" = 0 ] || fail "ruling-closed-head-mismatch exited $RC, want normal FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-closed-head-mismatch'
+grep -q '^review-pr|' "$T/calls.log" || fail "head mismatch did not fall through to review-pr"
 
 # A PR-body finding stays filtered when a separate finding is refuted.
 setup_case ruling-refutes-body-finding

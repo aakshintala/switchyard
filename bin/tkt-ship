@@ -12,6 +12,8 @@
 # State key unverified: path passed to ship-pr as --unverified-fixes.
 # State plan value `takeover <ref>` has no plan file; it requires state key
 # gate and adds an informational ticket-review line to the PR body best-effort.
+# PATCH-CHANGED at the newest recorded verify head points to tkt-verify --ruling, not --unverified-fixes.
+# The shared recorded-verify-head helper compares tkt-verify's verify.round with tkt-fix's latest round record.
 set -euo pipefail
 
 usage() {
@@ -41,6 +43,10 @@ if [ ! -r "$namebase_lib" ]; then echo "tkt-ship: cannot read shared lib: $nameb
 require_state_file tkt-ship "$state"
 state="$(cd "$(dirname "$state")" 2>/dev/null && pwd)/$(basename "$state")"
 tkt_state="$script_dir/tkt-state"
+recorded_verify_head_lib="$script_dir/lib/recorded-verify-head.sh"
+if [ ! -r "$recorded_verify_head_lib" ]; then echo "tkt-ship: cannot read shared lib: $recorded_verify_head_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$recorded_verify_head_lib"
 bin_dir="${TKT_BIN:-$HOME/.agents/bin}"
 tkt() { "$tkt_state" "$state" "$@"; }
 for hold_key in owner_held surveyor_sequence; do
@@ -473,7 +479,19 @@ if [ "$rc" -eq 124 ]; then
 fi
 case "$rc" in
   3) emit "CONFLICT" 1 "$(tail -n 20 "$runlog")" ;;
-  4) emit "PATCH-CHANGED head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf unknown)" 1 "$(tail -n 20 "$runlog")" ;;
+  4)
+    patch_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf unknown)"
+    verify_head="$(recorded_verify_head "$state")"
+    ruling_hint=""
+    if [ -n "$verify_head" ] && [ "$patch_head" != unknown ] && [ "$verify_head" = "$patch_head" ]; then
+      findings_path="$(tkt get findings 2>/dev/null || true)"
+      if [ -n "$findings_path" ]; then
+        ruling_hint="Ruling route: $(printf 'tkt-verify %q --ruling <comment> --findings %q' "$state" "$findings_path")"
+      else
+        ruling_hint="Ruling route: tkt-verify $(printf '%q' "$state") --ruling <comment> --findings <file>"
+      fi
+    fi
+    emit "PATCH-CHANGED head=$patch_head" 1 "$(tail -n 20 "$runlog")" ${ruling_hint:+"$ruling_hint"} ;;
   5)
     family="$(sed -n 's/^ship-pr: refused //p' "$runlog" | tail -n 1)"
     case "$family" in BODY|LABEL|REVIEW|MUTANTS|KNOWN-FLAKE) ;; *) family=SHIP ;; esac

@@ -363,6 +363,8 @@ case "\$(cat "$T/vermode")" in
   bullet-incomplete) printf 'FIX-INCOMPLETE round=1\n- **P3 fix.txt:3 — non-blocking finding.**\n';;
   incomplete)
     printf 'FIX-INCOMPLETE round=2\nP1 open finding in fix.txt\nP2 second finding\n';;
+  p2-only-incomplete)
+    printf 'FIX-INCOMPLETE round=2\nP2 fix.txt:2 — one open finding\n';;
   history-one)
     printf 'FIX-INCOMPLETE round=1\nP1 finding raised in round 1\n';;
 esac
@@ -398,10 +400,12 @@ case " \$* " in *" pr list "*)
   *" headRefOid "*)
   content="\$(cat "$T/prhead")"
   case "\$content" in
-    WT:*) git -C "\${content#WT:}" rev-parse HEAD;;
-    ORIGIN:*) rest="\${content#ORIGIN:}"; git --git-dir="\${rest%:*}" rev-parse --verify "\${rest##*:}";;
-    *) printf '%s' "\$content";;
-  esac;;
+    WT:*) head_value="\$(git -C "\${content#WT:}" rev-parse HEAD)";;
+    ORIGIN:*) rest="\${content#ORIGIN:}"; head_value="\$(git --git-dir="\${rest%:*}" rev-parse --verify "\${rest##*:}")";;
+    *) head_value="\$content";;
+  esac
+  if [[ " \$* " == *" --jq .headRefOid "* ]]; then printf '%s\n' "\$head_value";
+  else printf '{"headRefOid":"%s"}\n' "\$head_value"; fi;;
 esac
 exit 0
 EOF
@@ -3336,7 +3340,7 @@ setup_case a5
 printf 'ask' >"$T/jobmode"
 out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "A5 call 1 exited 0"
 printf 'done' >"$T/jobmode"
-printf 'incomplete' >"$T/vermode"
+printf 'p2-only-incomplete' >"$T/vermode"
 : >"$T/calls.log"
 out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "A5 call 2 exited 0"
 rc=$?; [ "$rc" = "1" ] || fail "A5 call 2 exited $rc, want 1"
@@ -3355,6 +3359,27 @@ out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" && fail "A5 call 4 exited 0"
 rc=$?; [ "$rc" = "1" ] || fail "A5 call 4 exited $rc, want 1"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix ROUND-LIMIT round=2" || fail "A5 bad verdict: $(head -n 1 <<<"$out")"
 grep -q "job|" "$T/calls.log" && fail "A5 call 4 dispatched a job"
+
+# The state produced by tkt-fix's two incomplete verifies supplies its own
+# verify head and output findings to tkt-verify --ruling.
+fix_verify_head="$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)"
+fix_output="$(bash "$TKT_STATE" "$S" get findings)"
+[ "$fix_verify_head" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "A5 ruling fixture lost tkt-fix's verify head"
+[ "$(cat "$fix_output")" = 'P2 fix.txt:2 — one open finding' ] || fail "A5 ruling fixture did not retain exactly one open P2"
+! grep -q '^verify.head=' "$S" || fail "A5 ruling fixture unexpectedly has standalone verify.head metadata"
+! grep -q '^verify.findings=' "$S" || fail "A5 ruling fixture unexpectedly has standalone verify input metadata"
+jq -n --arg body 'refutes: P2 fix.txt:2' \
+  --arg issue_url 'https://api.github.com/repos/switchyard/issues/529' \
+  --arg html_url 'https://github.com/switchyard/switchyard/issues/529#issuecomment-990' \
+  '{body:$body,author_association:"OWNER",issue_url:$issue_url,html_url:$html_url,created_at:"2026-11-14T00:00:00Z"}' \
+  >"$T/comment-990.json"
+printf 'RULING-529-1\n\nrefutes: P2 fix.txt:2\n\ncomment: 990\n' >"$CDIR/run/switchyard-529-ruling-1.md"
+rc=0
+out="$(bash "$TKT_VERIFY" "$S" --findings "$CDIR/findings.md" --ruling 990 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "A5 archived ruling exited $rc, want FIX-OK: $out $(cat "$T/stderr")"
+grep -Fq "TKT tkt-verify FIX-OK reviewed=$fix_verify_head" <<<"$out" || fail "A5 ruling did not accept tkt-fix's recorded verify head: $out"
+[ "$(bash "$TKT_STATE" "$S" get reviewed)" = "$fix_verify_head" ] || fail "A5 ruling did not set reviewed to tkt-fix's verify head"
+! grep -q '^review-pr|' "$T/calls.log" || fail "A5 ruling invoked an unnecessary review: $(cat "$T/calls.log")"
 fi
 
 # A6. A resume of a slot below round still adds a round when it verifies.

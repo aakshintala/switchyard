@@ -1265,7 +1265,7 @@ jq '.status = "RUNNING"' "$T/tmp/delegate-jobs/stub-1.json" >"$T/tmp/delegate-jo
 printf 'a different prompt\n' >"$T/brief-changed.md"
 run_job --slot lane --brief "$T/brief-changed.md"
 [ "$RC" -eq 2 ] || fail "running job with different prompt exits 2 (rc=$RC)"
-grep -Fqx "ERROR slot lane holds job stub-1 from a different prompt; clear it (tkt-state $S set job.lane '') or use a new slot" "$CDIR/stderr.txt" || fail "running job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
+grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; a finished job is replaced automatically" "$CDIR/stderr.txt" || fail "running job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
 [ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "running job with different prompt dispatches no new job"
 [ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 1 ] || fail "running job with different prompt does not watch the old job again"
 
@@ -1300,7 +1300,7 @@ rm "$T/tmp/delegate-jobs/stub-1.json"
 printf 'a different prompt\n' >"$T/brief-changed.md"
 run_job --slot lane --brief "$T/brief-changed.md"
 [ "$RC" -eq 2 ] || fail "missing-record job with different prompt exits 2 (rc=$RC)"
-grep -Fqx "ERROR slot lane holds job stub-1 from a different prompt; clear it (tkt-state $S set job.lane '') or use a new slot" "$CDIR/stderr.txt" || fail "missing-record job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
+grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; a finished job is replaced automatically" "$CDIR/stderr.txt" || fail "missing-record job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
 [ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "missing-record job with different prompt dispatches no new job"
 [ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 1 ] || fail "missing-record job with different prompt does not watch the old job again"
 

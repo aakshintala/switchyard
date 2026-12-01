@@ -557,7 +557,7 @@ if [ -n "$stored" ] && [ -z "$resume" ]; then
           stored_prompt_hash=""
           ;;
         *)
-          echo "ERROR slot $slot holds job $stored from a different prompt; clear it (tkt-state $state set job.$slot '') or use a new slot" >&2
+          echo "ERROR slot $slot holds running job $stored with a different prompt: let it finish or run \`delegate cancel $stored\`, then rerun; a finished job is replaced automatically" >&2
           exit 2
           ;;
       esac
