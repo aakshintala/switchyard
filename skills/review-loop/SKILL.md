@@ -90,4 +90,4 @@ After round 2, no further round runs without a fresh grant; each accepted grant 
 
 If a ruling orders a full re-review, run `tkt-build <state> --from review --ruling <comment id>`; it validates the ticket comment and starts a fresh full review at the current head.
 
-When you answer findings yourself, follow "Answering the findings" in `code-review`. A commit `ci-triage` makes re-enters at step 3 on the same counter, with the CI failure it answers written into the findings file. A commit that only adds tests, such as one that kills a CI-reported mutant, skips step 3, and ships with `--unverified-fixes` and that failure in the findings file.
+When you answer findings yourself, follow "Answering the findings" in `code-review`. A commit `ci-triage` makes re-enters at step 3 on the same counter, with the CI failure it answers written into the findings file. Without state, a commit that only adds tests, such as one that kills a CI-reported mutant, skips step 3 and ships with `--unverified-fixes` and that failure in the findings file; with state it goes through step 3 like any fix round.
