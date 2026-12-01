@@ -55,9 +55,7 @@
 #        ship-pr warns once and ignores them. With --ticket-state, round grants
 #        must be present in state for every counted round past two, and every
 #        outside-plan entry must match the pinned diff; uncovered changed paths
-#        must appear in state outside_plan. Review-round comments (only those
-#        whose first line starts with `Review round closed`) remain the authority
-#        citation source; PR-body prose is not scanned.
+#        must appear in state outside_plan.
 #        When the repo defines a `mutants` label (`gh label list`), a draft PR
 #        must carry it before ship-pr marks it ready, so mutants run on the
 #        draft from the first push; a repo without the label is not checked,
