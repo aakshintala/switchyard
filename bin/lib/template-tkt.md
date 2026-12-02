@@ -79,6 +79,7 @@ Preflight and plan:
 - Planner brief, before the plan is returned: check every wait and test against docs/testing.md "Waits and timeouts" and "Running tests"; grep every caller of each changed function and write the count in the plan; check each invariant at its edges.
 - Planner brief: Gather in batches: put every grep, `git show` range and `sed` slice one question needs into a single Bash call.
 - Stale plans: run implement's stale-plan check (`git diff --stat <Base>...origin/main -- <Files>`) before the one advisory Verifier round, when applicable, and before the lane. Empty output means current even when the SHAs differ; never stop on a SHA mismatch alone.
+- Missing pin (surveyor RULING-2842-1, 2026-12-02): if the plan's `Base:` sha doesn't exist after `git fetch origin`, re-pin to current origin/main yourself. Check every source the plan cites at that sha, record the sha and each result in the PR body, and build the plan as written. If a cited quote has drifted, report the old and new text to flywheel and don't re-plan.
 - Verifier brief: a finding that needs an absurd input (a 65,530-column name, u16 saturation) is non-core unless a doc names the bound.
 
 Tests:

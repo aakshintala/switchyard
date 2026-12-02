@@ -199,8 +199,29 @@ allow 'gh pr edit 17 -b body'
 allow 'gh pr edit -F body.txt'
 allow 'gh pr edit --add-label mutants'
 allow 'gh pr edit --add-label=mutants'
-allow 'gh pr comment'
+# An own-PR comment needs a checkable body; grant and ruling markers go to
+# the reviewer (#2225).
+no_opinion 'gh pr comment'
 allow 'gh pr comment 17 --body comment'
+printf 'plain progress note\n' >"$T/pr-plain.md"
+allow "gh pr comment 17 --body-file $T/pr-plain.md"
+pr_marker=0
+for marker in 'grants: round 3' 'RULING-4954-51 text' 'DECISION-2225-1 text' \
+    'RATIFIED DECISION-2225-1' 'refutes: P1 src/a.go:1' 'ACK RULING-4954-51' \
+    'note
+  grants: round 4' 'note
+refutes: P2 x'; do
+  pr_marker=$((pr_marker + 1))
+  no_opinion "gh pr comment 17 --body '$marker'"
+  printf '%s\n' "$marker" >"$T/pr-marker-$pr_marker.md"
+  no_opinion "gh pr comment 17 --body-file $T/pr-marker-$pr_marker.md"
+  no_opinion "gh pr comment 17 -F $T/pr-marker-$pr_marker.md"
+done
+no_opinion 'gh pr comment 17 -b "ACK RULING-4954-51"'
+no_opinion 'gh pr comment 17 --body="DECISION-2225-1"'
+no_opinion "gh pr comment 17 --body-file $T/missing-body.md"
+no_opinion 'gh pr comment 17 --body-file -'
+no_opinion 'gh pr comment 17 --body comment -F -'
 allow 'gh pr ready'
 allow 'gh pr ready 17'
 allow 'gh issue comment 42 --body comment'
@@ -331,6 +352,66 @@ no_opinion 'gh pr edit 18 --add-label mutants'
 no_opinion 'gh pr edit --repo aakshintala/switchyard --title title'
 no_opinion 'gh pr comment 17 --repo aakshintala/switchyard --body comment'
 no_opinion 'gh pr ready 18'
+
+# gh pr view reads the lane's own PR with read-only flags.
+allow 'gh pr view'
+allow 'gh pr view feature-2125'
+allow 'gh pr view 17'
+allow 'gh pr view --json number,state'
+allow 'gh pr view --json=number -q .number'
+allow 'gh pr view 17 --json reviews --jq .reviews'
+allow 'gh pr view --jq=.number --json number'
+allow 'gh pr view -q.number --json number'
+allow 'gh pr view --comments'
+no_opinion 'gh pr view 18'
+no_opinion 'gh pr view other-branch'
+no_opinion 'gh pr view https://github.com/owner/repo/pull/17'
+no_opinion 'gh pr view 17 17'
+no_opinion 'gh pr view --web'
+no_opinion 'gh pr view -w'
+no_opinion 'gh pr view 17 --json number --web'
+no_opinion 'gh pr view --comments=true'
+no_opinion 'gh pr view --json'
+no_opinion 'gh pr view -q'
+no_opinion 'gh pr view -- 17'
+no_opinion 'gh pr view --template x'
+no_opinion 'gh pr view --repo owner/repo'
+no_opinion 'gh pr view -R owner/repo'
+GH_NO_PR=1 no_opinion 'gh pr view 17'
+GH_HEAD=other-branch no_opinion 'gh pr view 17'
+PATH="$BASE_PATH" no_opinion 'gh pr view' "$T/outside" 'lane-allow: not-lane-worktree'
+
+# A repo flag is allowed on gh pr view and gh pr create only when it names
+# the origin remote's GitHub repo, in https or ssh form.
+for origin in https://github.com/owner/repo.git https://github.com/owner/repo \
+  git@github.com:owner/repo.git ssh://git@github.com/owner/repo.git; do
+  git -C "$REPO" remote add origin "$origin" || fail "cannot add origin $origin"
+  allow 'gh pr view --repo owner/repo'
+  allow 'gh pr view 17 -R owner/repo --json number'
+  allow 'gh pr view -Rowner/repo'
+  allow 'gh pr create --repo owner/repo --title title'
+  allow 'gh pr create -R owner/repo'
+  allow 'gh pr create --repo=owner/repo --head feature-2125'
+  no_opinion 'gh pr view --repo other/repo'
+  no_opinion 'gh pr view --repo owner/repo --repo owner/repo'
+  no_opinion 'gh pr view --repo owner/repo --web'
+  no_opinion 'gh pr create --repo other/repo'
+  no_opinion 'gh pr create -R owner/repo-fork'
+  no_opinion 'gh pr create --repo owner/repo -R owner/repo'
+  no_opinion 'gh pr create --repo owner/repo --head another-branch'
+  no_opinion 'gh pr create --repo owner/repo --label bug'
+  no_opinion 'gh pr create --repo'
+  # Other repo-scoped PR commands keep refusing any repo flag.
+  no_opinion 'gh pr edit --repo owner/repo --title title'
+  git -C "$REPO" remote remove origin || fail 'cannot remove origin'
+done
+for origin in https://gitlab.com/owner/repo.git /srv/git/owner/repo.git; do
+  git -C "$REPO" remote add origin "$origin" || fail "cannot add origin $origin"
+  no_opinion 'gh pr create --repo owner/repo'
+  no_opinion 'gh pr view --repo owner/repo'
+  git -C "$REPO" remote remove origin || fail 'cannot remove origin'
+done
+
 no_opinion 'gh issue comment 43 --body comment'
 no_opinion 'gh issue comment 42 --repo aakshintala/fiber --body comment'
 no_opinion 'gh issue create --title missing-label --repo aakshintala/fiber'
@@ -439,10 +520,27 @@ for changed in \
   "${START_CALL/--env CARGO_BUILD_JOBS=3/--env CARGO_BUILD_JOBS=64}" \
   "${START_CALL/--model fix=test/--model fix=other}" \
   "${START_CALL/--spec $T\/spec.md/--spec $T/other-spec.md}" \
-  "$START_CALL --model review=test" \
   "${START_CALL/ --merge-gate ci/}" \
   "${START_CALL/--model lane=test --model fix=test/--model fix=test --model lane=test}"; do
   [ "$changed" != "$START_CALL" ] || fail "start variant did not change: [$changed]"
+  no_opinion "$changed" "$T/outside"
+done
+# The lane template appends one --model ROLE=ID pair per role after the Start
+# line; only such pairs, only at the end, are accepted.
+MODELS=' --model lane=anthropic/claude-opus:high --model fix=openai/gpt-5.5:medium --model review=test --model overbuild=test --model verify=test --model verifier=test --model preflight=test --model planner=fiber/codex/x'
+allow "$START_CALL$MODELS" "$T/outside"
+for changed in \
+  "$START_CALL --model reviewer=test" \
+  "$START_CALL --model review='a b'" \
+  "$START_CALL --model 'review=a;b'" \
+  "$START_CALL --model 'review=\$x'" \
+  "$START_CALL --model=review=test" \
+  "$START_CALL --model review=-x" \
+  "$START_CALL --model review" \
+  "$START_CALL --model" \
+  "$START_CALL$MODELS --merge-gate ci" \
+  "$START_CALL --env X=1" \
+  "${START_CALL/ --files/ --model review=test --files}"; do
   no_opinion "$changed" "$T/outside"
 done
 RECORDED_START_CALL="${START_CALL/--repo owner\/repo/--repo wrong/repo}"
@@ -544,10 +642,10 @@ rm -f "$INBOX_CALLS" "$INBOX_STDIN"
 cmp -s "$T/report.md" "$INBOX_STDIN" || fail 'lane-do did not pass report bytes on stdin'
 
 lane_do_refuse() {
-  local rc expected='lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer'
+  local rc expected='lane-do: lane-allow has no rule for this command (not a denial); run the command directly and the normal permission reviewer decides'
   rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
   if [ "${1:-}" = git ] && [ "${2:-}" = worktree ] && [ "${3:-}" = add ]; then
-    expected='lane-do: lane-allow had no opinion; run lane-do tkt-start to create a ticket worktree, or run the command without lane-do to send it to the reviewer'
+    expected='lane-do: lane-allow has no rule for this command (not a denial); run lane-do tkt-start to create a ticket worktree, or run the command directly and the normal permission reviewer decides'
   fi
   if (cd "$REPO" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
     fail "lane-do allowed unexpectedly: [$*]"

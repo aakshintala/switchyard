@@ -41,7 +41,11 @@ write_gate_script() {
     printf '#!/usr/bin/env bash\n'
     printf '# Written by %s.\n' "$note"
     printf 'log=%s\n' "$log"
-    printf '( set -e; %s%s ) > "$log" 2>&1\n' "$env_prefix" "$gate_cmd"
+    # A lane under the Fiber harness exports its own session identity. Fiber's
+    # tests start their own hub, and a client that inherits these variables is
+    # treated as a connection from inside a session (command_rejected
+    # from_session), which failed hub and delegation tests on 2026-12-02.
+    printf '( set -e; unset FIBER_SESSION_ID FIBER_HUB_SESSION; %s%s ) > "$log" 2>&1\n' "$env_prefix" "$gate_cmd"
     printf 'rc=$?\n'
     printf 'if [ "$rc" -eq 0 ] && grep -qiE "no tests (to run|ran)" "$log"; then rc=4; fi\n'
     printf 'if [ "$rc" -ne 0 ]; then\n'

@@ -252,14 +252,12 @@ for i in "${!old_ids[@]}"; do
 done
 # Register the exact Start argv on the box before starting its lane. The
 # worktree path is the record key; no lane-controlled environment value selects it.
-if ! launch_meta=$(python3 - "$tmp" "$n" <<'PY'
-import hashlib
-import json
-import re
+if ! launch_meta=$(python3 - "$tmp" "$n" "$script_dir/lane-launch-record" <<'PY'
 import shlex
+import subprocess
 import sys
 
-path, expected_issue = sys.argv[1:]
+path, expected_issue, recorder = sys.argv[1:]
 text = open(path, encoding="utf-8").read()
 starts = [line for line in text.splitlines() if line.startswith("- Start: `")]
 if not starts:
@@ -273,26 +271,11 @@ try:
     args = shlex.split(command)
 except ValueError as exc:
     raise SystemExit(f"cannot parse Start command: {exc}")
-if args[:2] == ["lane-do", "tkt-start"]:
-    args = args[2:]
-elif args[:1] == ["tkt-start"]:
-    args = args[1:]
-else:
-    raise SystemExit("Start command must run tkt-start")
-def only_value(flag):
-    hits = [i for i, token in enumerate(args) if token == flag]
-    if len(hits) != 1 or hits[0] + 1 >= len(args) or not args[hits[0] + 1]:
-        raise SystemExit(f"Start command needs exactly one {flag} with a value")
-    return args[hits[0] + 1]
-issue, branch, worktree = (only_value(flag) for flag in ("--issue", "--branch", "--worktree"))
-if issue != expected_issue or not re.fullmatch(r"[0-9]+", issue):
-    raise SystemExit("Start command issue does not match the launch ticket")
-if not worktree.startswith("/") or branch in ("main", "master"):
-    raise SystemExit("Start command has an unsafe worktree or branch")
-# lane-allow permits tkt-start only with exactly this argv.
-record = {"argv": args}
-print(hashlib.sha256(worktree.encode("utf-8")).hexdigest())
-print(json.dumps(record, separators=(",", ":")))
+# lane-launch-record validates the Start argv and prints its key and record,
+# the same check every launcher runs.
+raise SystemExit(subprocess.run(
+    [sys.executable, recorder, "--print", "--issue", expected_issue, "--"] + args,
+    check=False).returncode)
 PY
 ); then
   echo "boxlaunch: cannot make a lane-start record from $tmp" >&2

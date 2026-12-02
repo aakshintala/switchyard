@@ -215,11 +215,35 @@ def has_repo_override(args):
     return malformed or bool(found)
 
 
-def create_pr_allowed(args, branch):
+GITHUB_REMOTE = re.compile(
+    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+
+
+def origin_repo(cwd):
+    """The owner/name of the worktree's GitHub origin remote, or None."""
+    url = git_config(cwd, "remote.origin.url")
+    if url is None or not url[0] or "\n" in url[1]:
+        return None
+    match = GITHUB_REMOTE.match(url[1])
+    return match.group(1) if match else None
+
+
+def own_repo_values(cwd, repos):
+    """No repo flag, or exactly one naming the origin remote's repo."""
+    if not repos:
+        return True
+    own = origin_repo(cwd)
+    return len(repos) == 1 and own is not None and repos[0] == own
+
+
+def create_pr_allowed(args, branch, cwd):
     _, found, malformed = option_values(
         args, GH_VALUE_FLAGS, {"H": "head", "R": "repo", "l": "label"},
         {"head", "repo", "label"})
-    if malformed or any(name == "repo" for name, _ in found):
+    if malformed:
+        return False
+    if not own_repo_values(cwd, [value for name, value in found if name == "repo"]):
         return False
     heads = [value for name, value in found if name == "head"]
     label_values = [value for name, value in found if name == "label"]
@@ -376,8 +400,12 @@ def parse_target(args, required, known_values, short_values):
     return int(positionals[0]), True
 
 
-def issue_comment_body_allowed(cwd, args):
-    bodies = []
+def comment_bodies(cwd, args):
+    """Return the comment bodies a gh comment command posts, or None.
+
+    None means a body that can't be checked: an unreadable file or stdin.
+    """
+    sources = []
     i = 0
     while i < len(args):
         token = args[i]
@@ -385,30 +413,41 @@ def issue_comment_body_allowed(cwd, args):
             break
         if token in ("--body", "--body-file", "-b", "-F"):
             if i + 1 < len(args):
-                bodies.append((token in ("--body-file", "-F"), args[i + 1]))
+                sources.append((token in ("--body-file", "-F"), args[i + 1]))
                 i += 1
         elif token.startswith("--body="):
-            bodies.append((False, token.partition("=")[2]))
+            sources.append((False, token.partition("=")[2]))
         elif token.startswith("--body-file="):
-            bodies.append((True, token.partition("=")[2]))
+            sources.append((True, token.partition("=")[2]))
         elif token.startswith("-b") and len(token) > 2:
-            bodies.append((False, token[2:]))
+            sources.append((False, token[2:]))
         elif token.startswith("-F") and len(token) > 2:
-            bodies.append((True, token[2:]))
+            sources.append((True, token[2:]))
         i += 1
 
-    for is_file, value in bodies:
-        if is_file:
-            path = os.path.expanduser(value)
-            if not os.path.isabs(path):
-                path = os.path.join(cwd, path)
-            try:
-                with open(path, encoding="utf-8") as body_file:
-                    body = body_file.read()
-            except (OSError, UnicodeError):
-                return False
-        else:
-            body = value
+    bodies = []
+    for is_file, value in sources:
+        if not is_file:
+            bodies.append(value)
+            continue
+        if value == "-":
+            return None
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            path = os.path.join(cwd, path)
+        try:
+            with open(path, encoding="utf-8") as body_file:
+                bodies.append(body_file.read())
+        except (OSError, UnicodeError):
+            return None
+    return bodies
+
+
+def issue_comment_body_allowed(cwd, args):
+    bodies = comment_bodies(cwd, args)
+    if bodies is None:
+        return False
+    for body in bodies:
         # A role signature: a line ending in, starting with, or labelling
         # with a role parenthetical. A role named mid-sentence stays allowed.
         if re.search(r"(?m)^[*_. \t]*[^\n]*\((?:surveyor|flywheel)\)[*_. \t]*$", body):
@@ -423,6 +462,21 @@ def issue_comment_body_allowed(cwd, args):
     return True
 
 
+# Grant and ruling markers that tkt-fix, tkt-verify and the team read as
+# authority: RULING- and DECISION- ids anywhere (RATIFIED DECISION- included),
+# and grants: or refutes: at a line start.
+AUTHORITY_MARKER = re.compile(
+    r"(?:RULING|DECISION)-\w|(?m:^[ \t]*(?:grants|refutes):)")
+
+
+def pr_comment_body_allowed(cwd, args):
+    """An own-PR comment body with no authority marker; no body is refused."""
+    bodies = comment_bodies(cwd, args)
+    if not bodies:
+        return False
+    return not any(AUTHORITY_MARKER.search(body) for body in bodies)
+
+
 def pr_action_allowed(cwd, branch, action, args):
     if has_repo_override(args):
         return False
@@ -434,7 +488,7 @@ def pr_action_allowed(cwd, branch, action, args):
         requested, valid = parse_target(
             args, False, {"body", "body-file", "repo"},
             {"b": "body", "F": "body-file", "R": "repo"})
-        if not valid:
+        if not valid or not pr_comment_body_allowed(cwd, args):
             return False
         explicit = requested
     elif action == "ready":
@@ -445,6 +499,57 @@ def pr_action_allowed(cwd, branch, action, args):
         return False
     pr = read_own_pr(cwd, branch, True)
     return pr is not None and (explicit is None or explicit == pr["number"])
+
+
+def pr_view_allowed(cwd, branch, args):
+    # Read-only views of the lane's own PR: --json, -q/--jq and --comments.
+    # --web, any other flag and a repo other than origin's are refused.
+    value_long = {"json", "jq", "repo"}
+    value_short = {"q": "jq", "R": "repo"}
+    repos = []
+    positionals = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token.startswith("--"):
+            name, separator, value = token[2:].partition("=")
+            if name == "comments" and not separator:
+                i += 1
+                continue
+            if name not in value_long:
+                return False
+            if not separator:
+                if i + 1 >= len(args):
+                    return False
+                i += 1
+                value = args[i]
+        elif token.startswith("-") and len(token) > 1:
+            name = value_short.get(token[1])
+            if name is None:
+                return False
+            if len(token) > 2:
+                value = token[2:]
+            elif i + 1 < len(args):
+                i += 1
+                value = args[i]
+            else:
+                return False
+        else:
+            positionals.append(token)
+            i += 1
+            continue
+        if name == "repo":
+            repos.append(value)
+        i += 1
+    if len(positionals) > 1 or not own_repo_values(cwd, repos):
+        return False
+    if not positionals or positionals[0] == branch:
+        return True
+    target = positionals[0]
+    if not target.isdigit() or int(target) < 1:
+        return False
+    pr = read_own_pr(cwd, branch, False)
+    return pr is not None and int(target) == pr["number"]
 
 
 def issue_comment_allowed(cwd, branch, args):
@@ -612,8 +717,30 @@ def only_value(args, flag):
     return args[hits[0] + 1]
 
 
+# tkt-start's --model roles; keep in step with model_roles in bin/tkt-start.
+TKT_START_MODEL_ROLES = frozenset((
+    "lane", "fix", "map", "verifier", "verify", "review", "overbuild",
+    "preflight", "planner"))
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]*")
+
+
+def start_model_suffix(tail):
+    # The lane template appends --model ROLE=ID pairs after the brief's Start
+    # line. Spend stays bounded: delegate refuses a model outside its allowed
+    # pool at dispatch. tkt-start parses only the two-token form.
+    if len(tail) % 2:
+        return False
+    for flag, value in zip(tail[::2], tail[1::2]):
+        role, sep, model = value.partition("=")
+        if (flag != "--model" or not sep or role not in TKT_START_MODEL_ROLES
+                or not MODEL_ID.fullmatch(model)):
+            return False
+    return True
+
+
 def tkt_start_allowed(args):
-    # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs.
+    # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs,
+    # plus trailing --model ROLE=ID pairs.
     if forbidden_tkt_arguments(args):
         return False
     branch = only_value(args, "--branch")
@@ -633,7 +760,13 @@ def tkt_start_allowed(args):
             record = json.load(source)
     except (OSError, UnicodeError, ValueError):
         return False
-    if record != {"argv": list(args)}:
+    if not (isinstance(record, dict) and list(record) == ["argv"]
+            and isinstance(record["argv"], list)):
+        return False
+    recorded = record["argv"]
+    if list(args[:len(recorded)]) != recorded:
+        return False
+    if not start_model_suffix(args[len(recorded):]):
         return False
 
     if os.path.lexists(worktree):
@@ -853,7 +986,9 @@ def allowed(args, cwd):
             return True
         return len(refs) == 1 and refs[0] in (branch, "HEAD:" + branch)
     if len(args) >= 3 and args[:3] == ["gh", "pr", "create"]:
-        return create_pr_allowed(args[3:], branch)
+        return create_pr_allowed(args[3:], branch, os.path.realpath(cwd))
+    if len(args) >= 3 and args[:3] == ["gh", "pr", "view"]:
+        return pr_view_allowed(os.path.realpath(cwd), branch, args[3:])
     if len(args) >= 3 and args[:2] == ["gh", "pr"]:
         action = args[2]
         if action in ("edit", "comment", "ready"):
