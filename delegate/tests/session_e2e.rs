@@ -693,6 +693,70 @@ fn session_model_rulings_are_checked_before_start_and_shown_by_status() {
 }
 
 #[test]
+fn start_cwd_flag_runs_the_host_there_and_rejects_a_non_directory() {
+    // #2246: a lane session starts in its worktree, not the starter's cwd.
+    let h = Harness::new();
+    let brief = h.brief_file(b"HOLD");
+    let brief = brief.to_str().unwrap();
+    let inbox = h.inbox.to_str().unwrap();
+    let not_a_dir = h.base.join("not-a-dir");
+    std::fs::write(&not_a_dir, b"file").unwrap();
+    for bad in [h.base.join("missing"), not_a_dir] {
+        let bad = bad.to_str().unwrap();
+        let refused = h.invoke(&model_ruling::args_with_model_ruling(&[
+            "start", "--model", MODEL, "--brief", brief, "--inbox", inbox, "--cwd", bad, "--json",
+        ]));
+        assert_json_error(&refused, 2, "usage");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains(&format!("cwd {bad} is not a directory")),
+            "{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert!(!h.root().exists(), "bad --cwd created a session directory");
+        assert!(
+            !h.fake_dir.join("host.pid").exists(),
+            "bad --cwd spawned a host process"
+        );
+    }
+
+    let work = h.base.join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let work_str = work.to_str().unwrap().to_string();
+    // The flag is canonicalised to an absolute path the way `run --cwd` is.
+    let dotted = format!("{work_str}/sub/..");
+    let started = h.invoke(&model_ruling::args_with_model_ruling(&[
+        "start", "--model", MODEL, "--brief", brief, "--inbox", inbox, "--cwd", &dotted,
+    ]));
+    let id = id_from(&started);
+    let state = h.wait_state(&id, "first turn", |value| value["activeTurnId"].is_string());
+    assert_eq!(state["cwd"], work_str.as_str());
+    assert_eq!(
+        std::fs::read_to_string(h.fake_dir.join("cwd.txt")).unwrap(),
+        format!("{}\n", std::fs::canonicalize(&work).unwrap().display())
+    );
+    let requests = std::fs::read_to_string(h.fake_dir.join("requests.jsonl")).unwrap();
+    let session_start: Value = requests
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| frame["method"] == "session/start")
+        .expect("session/start request");
+    assert_eq!(session_start["params"]["workspaceRoot"], work_str.as_str());
+
+    let status = h.invoke(&["status", &id, "--json"]);
+    assert!(status.status.success());
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["session"]["cwd"], work_str.as_str());
+    let plain = h.invoke(&["status", &id]);
+    assert!(plain.status.success());
+    assert!(
+        String::from_utf8_lossy(&plain.stdout).contains(&format!(" cwd={work_str}")),
+        "{}",
+        String::from_utf8_lossy(&plain.stdout)
+    );
+}
+
+#[test]
 fn start_rejects_an_effort_suffix_and_starts_a_bare_id() {
     let h = Harness::new();
     let suffixed = format!("{MODEL}:high");

@@ -308,7 +308,7 @@ fn hold_step(trigger: bool, deadline_passed: bool, release: bool) -> HoldStep {
 fn start(args: &[String], json_mode: bool) -> Result<i32> {
     let (values, positional) = parse_flags(
         args,
-        &["--model", "--model-ruling", "--brief", "--inbox"],
+        &["--model", "--model-ruling", "--brief", "--inbox", "--cwd"],
         &["--json"],
     )
     .map_err(usage)?;
@@ -354,9 +354,16 @@ fn start(args: &[String], json_mode: bool) -> Result<i32> {
         crate::cli::check_resolved_model(&deps.config, model).map_err(|error| usage(error.0))?;
     crate::cli::check_model_allowed(&deps.config, &resolved, model_ruling).map_err(usage)?;
     let brief = read_brief(brief_path).map_err(usage)?;
-    let cwd = std::env::current_dir()
-        .map_err(|error| failed(format!("could not resolve cwd: {error}")))?;
-    let cwd = crate::util::resolve_path(&cwd.to_string_lossy());
+    // The host process starts in this directory (#2246); without --cwd it is
+    // the starter's own cwd, as before.
+    let cwd = match flag(&values, "--cwd") {
+        Some(dir) => crate::cli::resolve_cwd(Some(dir)).map_err(usage)?,
+        None => {
+            let cwd = std::env::current_dir()
+                .map_err(|error| failed(format!("could not resolve cwd: {error}")))?;
+            crate::util::resolve_path(&cwd.to_string_lossy())
+        }
+    };
     let inbox = crate::util::resolve_path(inbox_path);
     let paths = state::Paths::new(state::Paths::default_root());
     let id = crate::util::random_uuid();
@@ -700,10 +707,11 @@ fn status(args: &[String], json_mode: bool) -> Result<i32> {
             .map(|url| format!(" model-ruling={url}"))
             .unwrap_or_default();
         println!(
-            "{} {} model={}{}",
+            "{} {} model={} cwd={}{}",
             current.id,
             status_name(&current.status),
             current.model,
+            current.cwd,
             ruling
         );
     }
