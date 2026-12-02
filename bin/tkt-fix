@@ -672,12 +672,37 @@ verify_only_refuse() {
 # pushed, but no verify job was recorded for the round (review-pr failed
 # before it started one). Sets verify_only_slot and verify_only_head.
 verify_only_precheck() {
-  local recorded_job recorded_head recorded_slot slot_number slot_head openk
+  local recorded_job recorded_rec recorded_st recorded_pid recorded_live recorded_head recorded_slot slot_number slot_head openk
   [ "$round" -ge 1 ] || verify_only_refuse "no completed tkt-fix round to verify"
   recorded_job="$(t get "fix_round.$round.verify_job" 2>/dev/null || true)"
-  [ -z "$recorded_job" ] || verify_only_refuse \
-    "round $round already has verify job $recorded_job" \
-    "collect it with: tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$recorded_job")"
+  # A recorded job refuses only while it can still give a verdict: its delegate
+  # record is DONE or DONE_WITH_CONCERNS, or RUNNING under a live supervisor.
+  # A job with no record, or one that ended without a verdict (ERROR, STALLED,
+  # CANCELLED, BLOCKED, NEEDS_CONTEXT), is replaced by the new verify. A job
+  # with no record but a review-pr state, or an unknown status, still refuses.
+  recorded_st=""
+  if [ -n "$recorded_job" ]; then
+    recorded_live=1
+    case "$recorded_job" in -*|*/*|.|..) ;; *)
+      recorded_rec="$(bash "$script_dir/job-record" "$recorded_job" 2>/dev/null || true)"
+      if [ -n "$recorded_rec" ] && [ -f "$recorded_rec" ]; then
+        recorded_st="$(jq -r '.result.status // .status // ""' "$recorded_rec" 2>/dev/null || true)"
+        case "$recorded_st" in
+          ERROR|STALLED|CANCELLED|BLOCKED|NEEDS_CONTEXT) recorded_live=0 ;;
+          RUNNING)
+            recorded_pid="$(jq -r '.supervisorPid // empty' "$recorded_rec" 2>/dev/null || true)"
+            case "$recorded_pid" in ''|*[!0-9]*) recorded_live=0 ;;
+              *) kill -0 "$recorded_pid" 2>/dev/null || recorded_live=0 ;;
+            esac ;;
+        esac
+      elif [ ! -f "${TMPDIR:-/tmp}/review-pr/$recorded_job" ]; then
+        recorded_live=0
+      fi ;;
+    esac
+    [ "$recorded_live" -eq 0 ] || verify_only_refuse \
+      "round $round already has verify job $recorded_job${recorded_st:+ (status $recorded_st)}" \
+      "collect it with: tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$recorded_job")"
+  fi
   openk="$(t get fixopen 2>/dev/null || printf '0')"; case "$openk" in ''|*[!0-9]*) openk=0;; esac
   [ "$openk" -eq 0 ] || verify_only_refuse "fix slot fix$openk is still open; collect it with: tkt-fix $(printf '%q' "$state") --verify --collect-fix <job id>"
   recorded_slot="$(t get "fix_round.$round.verify_slot" 2>/dev/null || true)"
@@ -691,6 +716,8 @@ verify_only_precheck() {
   [ -z "$recorded_head" ] || [ "$recorded_head" = "$slot_head" ] || \
     verify_only_refuse "verify head $recorded_head does not match slot $recorded_slot produced head $slot_head"
   require_heads_at verify_only_refuse "$slot_head" "verify-only round $round"
+  [ -z "$recorded_job" ] || \
+    t journal "tkt-fix verify-only replaces verify job $recorded_job round=$round status=${recorded_st:-no-record}"
   verify_only_slot="$recorded_slot"
   verify_only_head="$slot_head"
 }

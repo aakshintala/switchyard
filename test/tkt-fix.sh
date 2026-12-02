@@ -2044,10 +2044,29 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PRECONDITION verify-model=unknown-mod
 cmp -s "$CDIR/before.state" "$S" || fail "verify-only unknown model changed state"
 ! grep -q '^review-pr|' "$T/calls.log" || fail "verify-only unknown model called review-pr"
 
-# The recovery verifies the slot head with the given model and finishes the round.
+# A recorded verify job that can no longer give a verdict does not block the
+# recovery: one with no review-pr state or delegate record, or one RUNNING
+# under a dead supervisor. An open fix slot stands in for a later refusal, so
+# each case shows the precheck got past the recorded job.
+mkdir -p "$TMPDIR/delegate-jobs"
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.1.verify_job ghost-verify-job >/dev/null
+[ ! -e "$TMPDIR/review-pr/ghost-verify-job" ] && [ ! -e "$TMPDIR/delegate-jobs/ghost-verify-job.json" ] \
+  || fail "verify-only: ghost job unexpectedly has a record"
+JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" expect_verify_only_refused verify-only-ghost-job 'fix slot fix1 is still open'
+printf '{"status":"RUNNING","supervisorPid":999999999}\n' >"$TMPDIR/delegate-jobs/dead-verify-job.json"
+bash "$TKT_STATE" "$S" set fix_round.1.verify_job dead-verify-job >/dev/null
+expect_verify_only_refused verify-only-dead-running-job 'fix slot fix1 is still open'
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+
+# The recovery verifies the slot head with the given model and finishes the
+# round. The recorded verify job ended ERROR before it reviewed, so it gives no
+# verdict; the new verify replaces it and the journal names the replaced job.
+printf '{"status":"ERROR","result":{"status":"ERROR"}}\n' >"$TMPDIR/delegate-jobs/error-verify-job.json"
+bash "$TKT_STATE" "$S" set fix_round.1.verify_job error-verify-job >/dev/null
 printf 'ok' >"$T/vermode"
 : >"$T/calls.log"; : >"$T/model-check.log"
-run_rc=0; out="$(bash "$TKT" "$S" --verify-only --verify-model other-verify-model 2>"$T/stderr")" || run_rc=$?
+run_rc=0; out="$(JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" bash "$TKT" "$S" --verify-only --verify-model other-verify-model 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 0 ] || fail "verify-only exited $run_rc: $out $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$fixed_head" || fail "verify-only applies FIX-OK: $out"
 grep -Fq 'model-check other-verify-model' "$T/model-check.log" || fail "verify-only did not check its model"
@@ -2058,11 +2077,25 @@ grep -Fq "review-pr|run 7 --repo switchyard --cwd $WT --head $fixed_head --model
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "verify-only added a round"
 [ "$(bash "$TKT_STATE" "$S" get reviewed)" = "$fixed_head" ] || fail "verify-only did not set reviewed"
 [ "$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job)" = verify-job-1 ] || fail "verify-only did not record its verify job"
+grep -Fq 'tkt-fix verify-only replaces verify job error-verify-job round=1 status=ERROR' "${S%.state}.journal" \
+  || fail "verify-only did not journal the replaced job: $(cat "${S%.state}.journal")"
 
-# Once the round records a verify job, --verify-only refuses and names --collect-verify.
+# Once the round records a collectable verify job, --verify-only refuses and
+# names --collect-verify: verify-job-1 has review-pr state.
+[ -f "$TMPDIR/review-pr/verify-job-1" ] || fail "verify-only: verify-job-1 has no review-pr state"
 expect_verify_only_refused verify-only-recorded 'round 1 already has verify job verify-job-1'
 grep -Fq "collect it with: tkt-fix $S --collect-verify verify-job-1" <<<"$vo_out" \
   || fail "recorded-job refusal omits the --collect-verify route: $vo_out"
+# A delegate record that is DONE still holds a verdict, so it refuses and
+# names --collect-verify; so does one RUNNING under a live supervisor.
+printf '{"status":"DONE"}\n' >"$TMPDIR/delegate-jobs/record-only-verify-job.json"
+bash "$TKT_STATE" "$S" set fix_round.1.verify_job record-only-verify-job >/dev/null
+expect_verify_only_refused verify-only-recorded-delegate 'round 1 already has verify job record-only-verify-job (status DONE)'
+grep -Fq "collect it with: tkt-fix $S --collect-verify record-only-verify-job" <<<"$vo_out" \
+  || fail "DONE-record refusal omits the --collect-verify route: $vo_out"
+printf '{"status":"RUNNING","supervisorPid":%s}\n' "$$" >"$TMPDIR/delegate-jobs/live-verify-job.json"
+bash "$TKT_STATE" "$S" set fix_round.1.verify_job live-verify-job >/dev/null
+expect_verify_only_refused verify-only-live-running-job 'round 1 already has verify job live-verify-job (status RUNNING)'
 fi
 
 # A collect-verify with an empty state findings key reads the findings its
