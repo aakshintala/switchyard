@@ -4784,7 +4784,7 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=3' || fail "roundgr
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-one next call dispatched a fix job"
 fi
 
-# A grant also lifts the limit on a closed-slot recovery push.
+# A grant lets recovery pass its gate but is spent only by a fix dispatch.
 if want roundgrant-closed-recovery; then
 setup_case roundgrant-closed-recovery
 set_closed_round 2
@@ -4797,10 +4797,18 @@ write_ruling_comment 944 'grants: round 3'
 printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
 out="$(bash "$TKT" "$S" --verify --ruling 944 2>"$T/stderr")" || fail "roundgrant-closed-recovery exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$A" || fail "roundgrant-closed-recovery did not verify: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-closed-recovery did not consume round 3"
-[ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-closed-recovery did not record grant.3"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-closed-recovery spent a round without dispatch"
+[ -z "$(bash "$TKT_STATE" "$S" get grant.3 2>/dev/null || true)" ] || fail "roundgrant-closed-recovery consumed grant.3"
 [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$A" ] || fail "roundgrant-closed-recovery did not push the owned commit"
-! grep -q '^job|' "$T/calls.log" || fail "roundgrant-closed-recovery dispatched a new fix job"
+! grep -q '^job|' "$T/calls.log" || fail "roundgrant-closed-recovery dispatched a fix job during recovery"
+printf 'done' >"$T/jobmode"
+: >"$T/calls.log"
+out="$(bash "$TKT" "$S" --verify --ruling 944 --findings "$CDIR/findings.md" 2>"$T/stderr")" || fail "roundgrant-closed-recovery grant retry exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-closed-recovery grant retry did not finish: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-closed-recovery dispatched grant did not advance round 3"
+[ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-closed-recovery dispatch did not record grant.3"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-closed-recovery grant did not dispatch fix4"
+grep -q '^job|.*--slot fix4 ' "$T/calls.log" || fail "roundgrant-closed-recovery grant used the wrong slot: $(cat "$T/calls.log")"
 fi
 
 # An abnormal fix end does not count the grant's round, so the same grant retries.

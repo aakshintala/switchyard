@@ -680,9 +680,7 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
     fi
   done
   if [ "$grant_accepted" -eq 1 ]; then
-    record_round_grant "$grant_id" "$grant_url" "$grant_round" t
     limited=0
-    ruling_notes+=("Recorded round grant: $grant_url (round $grant_round)")
   fi
   for ruling_index in "${!ruling_refute_ids[@]}"; do
     t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
@@ -979,7 +977,7 @@ handle_verify_result() {
   case "$fixline" in
     FIX-OK*)
       t set reviewed "$verify_head"
-      stamp_verdict_at t
+      if [ "$recover_unpushed" -ne 1 ] || [ "$grant_accepted" -eq 0 ]; then stamp_verdict_at t; fi
       write_findings_history verified "$verify_output" "$verify_rounds"
       write_findings "$verify_output"
       emit "FIX-OK reviewed=$verify_head" 0 "head=$verify_head" "round=$round" ${notes[@]+"${notes[@]}"} ;;
@@ -989,7 +987,7 @@ handle_verify_result() {
           "FIX-INCOMPLETE verify output contains no bare P0/P1/P2/P3 finding rows; rerun verification with finding rows"
       fi
       open="$REVIEW_INCOMPLETE_ROWS"
-      stamp_verdict_at t
+      if [ "$recover_unpushed" -ne 1 ] || [ "$grant_accepted" -eq 0 ]; then stamp_verdict_at t; fi
       write_findings_history verified "$verify_output" "$verify_rounds"
       write_findings "$verify_output"
       if [ "$REVIEW_INCOMPLETE_HAS_OPEN_P12" = 0 ]; then t set reviewed "$verify_head"; fi
@@ -1333,7 +1331,10 @@ if [ "$recover_unpushed" -eq 1 ]; then
     gerr="$(grep -i -m 5 -E 'error|panick' "$recovery_log" || true)"
     if [ -n "$gerr" ]; then gate_digest="$gate_digest"$'\n'"$gerr"; fi
     printf 'TKT tkt-gate FAIL rc=%s log=%s\n%s\n' "$gate_rc" "$recovery_log" "$gate_digest" >"$tmp/gate.out"
-    round=$((round + 1)); t set round "$round"; stamp_verdict_at t; close_slot "$knum"
+    if [ "$grant_accepted" -eq 0 ]; then
+      round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+    fi
+    close_slot "$knum"
     pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"
   fi
   if ! push_out="$(git -C "$worktree" push origin "$branch" 2>&1)"; then emit "PUSH-FAIL" 1 "$push_out"; fi
@@ -1435,6 +1436,8 @@ else
   if [ "$grant_dispatch" -eq 1 ]; then
     t set round "$round"
     t set "fix_round.$knum.grant" "$grant_id"
+    record_round_grant "$grant_id" "$grant_url" "$grant_round" t
+    ruling_notes+=("Recorded round grant: $grant_url (round $grant_round)")
   fi
   t set fixopen "$knum" # this job's commits may land ahead of head
   if [ "$adopt_pending" -eq 0 ]; then
@@ -1514,7 +1517,7 @@ if [ "$grc" -eq 1 ]; then
   case "$(head -n 1 "$tmp/gate.out")" in
     "TKT tkt-gate STOP-LIST "*) close_slot "$knum" ;;
     *)
-      if [ "$round_granted" -eq 0 ]; then
+      if [ "$round_granted" -eq 0 ] && { [ "$recover_unpushed" -ne 1 ] || [ "$grant_accepted" -eq 0 ]; }; then
         round=$((round + 1)); t set round "$round"; stamp_verdict_at t
       fi
       close_slot "$knum" ;;
@@ -1584,7 +1587,7 @@ fi
 
 # A successful gate counts the round before scoped verification. A granted
 # dispatch already advanced it.
-if [ "$round_granted" -eq 0 ]; then
+if [ "$round_granted" -eq 0 ] && { [ "$recover_unpushed" -ne 1 ] || [ "$grant_accepted" -eq 0 ]; }; then
   round=$((round + 1)); t set round "$round"; stamp_verdict_at t
 fi
 close_slot "$knum"
