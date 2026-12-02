@@ -83,6 +83,7 @@ impl Harness {
             .args(args)
             .env("HOME", &self.home)
             .env("MUSE_BIN", muse_bin.unwrap_or(&self.fake))
+            .env("DELEGATE_HOST_PROFILE", support::muse_host_profile())
             .env("FAKE_DIR", &self.fake_dir)
             .env("FAKE_SCENARIO", scenario)
             .env("DELEGATE_SESSION_GRACE_MS", "300")

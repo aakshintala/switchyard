@@ -186,7 +186,6 @@ const EXPECTED_IDS: &[&str] = &[
     "fiber/codex/gpt-6.1-sol",
     "fiber/codex/gpt-6.1-terra",
     "fiber/opencode-go/muse-spark-1.3-contributor",
-    "muse/muse-spark-1.3-contributor",
     "openai/gpt-6-astra",
     "openai/gpt-6-luna:medium",
     "openai/gpt-6-luna:xhigh",

@@ -481,7 +481,6 @@ mod tests {
             "codex/gpt-6.1-terra",
             "fiber/codex/gpt-6.1-sol",
             "openai/gpt-6.1-terra",
-            "muse/muse-spark-1.3-contributor",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-sonnet-5",
@@ -634,10 +633,6 @@ mod tests {
                 "fiber/opencode-go/muse-spark-1.3-contributor",
                 vec!["standard", "strong"],
             ),
-            (
-                "muse/muse-spark-1.3-contributor",
-                vec!["standard", "strong"],
-            ),
             ("claude-sonnet-5-5", vec!["strong"]),
             ("claude-haiku-5-5", vec!["standard", "strong"]),
             ("grok-4.7-high", vec!["strong"]),
@@ -659,8 +654,7 @@ mod tests {
             assert_eq!(models[id].tiers, tiers, "{id}");
         }
         assert!(models["claude-fable-5-1"].tiers.is_empty());
-        assert_eq!(models["muse/muse-wonder-1.0"].backend, "muse");
-        assert!(models["muse/muse-wonder-1.0"].tiers.is_empty());
+        assert!(models.keys().all(|id| !id.starts_with("muse/")));
         let fiber_opencode: Vec<_> = models
             .iter()
             .filter(|(id, _)| id.starts_with("fiber/opencode-go/"))

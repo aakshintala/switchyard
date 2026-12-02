@@ -3232,16 +3232,36 @@ fn cancel_with_a_separator_id_reads_nothing_outside() {
     );
 }
 
+/// The bundled catalogue has no `muse/*` row (#2248), so muse runs get a
+/// test-only row from a host profile in `dir`, plus any `museSandbox` value.
+fn muse_profile(dir: &Path, sandbox: Option<bool>) -> PathBuf {
+    let mut profile = serde_json::json!({
+        "models": {
+            "muse/muse-spark-1.3-contributor": {
+                "label": "Muse test row",
+                "backend": "muse",
+                "price": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+            }
+        }
+    });
+    if let Some(sandbox) = sandbox {
+        profile["museSandbox"] = Value::Bool(sandbox);
+    }
+    let path = dir.join("host-profile.json");
+    std::fs::write(&path, profile.to_string()).unwrap();
+    path
+}
+
 /// The Muse sandbox default and host-profile override are documented in
 /// delegate/README.md:48 and delegate/README.md:56.
 #[test]
 fn muse_run_applies_the_host_sandbox_switch() {
-    let cases: [(&str, Option<&str>, bool); 3] = [
+    let cases: [(&str, Option<bool>, bool); 3] = [
         ("muse-sandbox-default", None, true),
-        ("muse-sandbox-off", Some("{\"museSandbox\":false}"), true),
-        ("muse-sandbox-on", Some("{\"museSandbox\":true}"), false),
+        ("muse-sandbox-off", Some(false), true),
+        ("muse-sandbox-on", Some(true), false),
     ];
-    for (name, profile_json, expect_disabled) in cases {
+    for (name, sandbox, expect_disabled) in cases {
         let e = Env::new(name);
         let dir_str = e.dir.to_str().unwrap().to_string();
         let fixture_src = format!(
@@ -3264,20 +3284,8 @@ fn muse_run_applies_the_host_sandbox_switch() {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let profile_path = match profile_json {
-            Some(body) => {
-                let path = e.dir.join("host-profile.json");
-                std::fs::write(&path, body).unwrap();
-                path.to_str().unwrap().to_string()
-            }
-            // Isolate from the developer machine's real host profile.
-            None => e
-                .dir
-                .join("nonexistent-profile.json")
-                .to_str()
-                .unwrap()
-                .to_string(),
-        };
+        // Isolate from the developer machine's real host profile.
+        let profile_path = muse_profile(&e.dir, sandbox).to_str().unwrap().to_string();
         let out = e.delegate_env(
             &["run", "--model", "muse/muse-spark-1.3-contributor"],
             Some("do the thing"),
@@ -3344,7 +3352,7 @@ fn muse_run_exports_job_identity_to_the_muse_agent() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let profile = e.dir.join("nonexistent-profile.json");
+    let profile = muse_profile(&e.dir, None);
     let out = e.delegate_env(
         &["run", "--model", "muse/muse-spark-1.3-contributor"],
         Some("do the thing"),
@@ -3398,7 +3406,7 @@ cat {}
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let profile = e.dir.join("nonexistent-profile.json");
+    let profile = muse_profile(&e.dir, None);
     let out = e.delegate_env(
         &["run", "--model", "muse/muse-spark-1.3-contributor"],
         Some(&prompt),
@@ -3457,7 +3465,7 @@ fn muse_reminder_loop_stalls_on_the_idle_watchdog() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let profile = e.dir.join("nonexistent-profile.json");
+    let profile = muse_profile(&e.dir, None);
     let out = e.delegate_env(
         &["run", "--model", "muse/muse-spark-1.3-contributor"],
         Some("loop forever"),

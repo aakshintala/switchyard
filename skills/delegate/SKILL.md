@@ -175,7 +175,7 @@ job reads `CANCELLED`, and `tkt-job` prints it as `WALL-CAP`. `text` is the agen
 Use `delegate session` for a long-running Muse or pi sub-orchestrator. No subscription backs the Muse backend (#2248); its session docs stay because the code does. Each session runs on the machine where you invoke the command. Delegate does not connect to remote hosts; call it through `ssh` when needed.
 
 ```bash
-delegate session start --model muse/muse-spark-1.3-contributor \
+delegate session start --model openai/gpt-6.1-sol \
   --model-ruling https://github.com/example/repo/issues/1#issuecomment-1 \
   --brief /abs/brief.md --inbox /abs/inbox --json
 delegate session status <id> --json
@@ -270,7 +270,7 @@ Errors produce `{"ok":false,"error":{"code":"...","message":"..."}}` on stdout a
 Use this form to start a session on a remote machine through SSH:
 
 ```bash
-ssh box 'cd /abs/worktree && delegate session start --model muse/muse-spark-1.3-contributor --model-ruling https://github.com/example/repo/issues/1#issuecomment-1 --brief /abs/brief.md --inbox ~/flywheel-inbox --json'
+ssh box 'cd /abs/worktree && delegate session start --model openai/gpt-6.1-sol --model-ruling https://github.com/example/repo/issues/1#issuecomment-1 --brief /abs/brief.md --inbox ~/flywheel-inbox --json'
 ```
 
 The command still runs locally on the box. `delegate` has no `--host` option. Keep `--inbox` on that machine; the caller can pull its files separately.

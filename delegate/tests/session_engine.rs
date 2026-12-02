@@ -2209,6 +2209,7 @@ impl PrepublishRoot {
             .current_dir(&self.base)
             .env("HOME", &self.home)
             .env("MUSE_BIN", support::muse_host_fake())
+            .env("DELEGATE_HOST_PROFILE", support::muse_host_profile())
             .env("FAKE_DIR", &self.fake_dir)
             .env("FAKE_SCENARIO", scenario)
             .env("DELEGATE_SESSION_GRACE_MS", "300")
