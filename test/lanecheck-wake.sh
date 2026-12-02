@@ -1147,4 +1147,30 @@ else
   fail "final-assistant-status-hold-waits-without-wake (rc=$lrc out=$out sends=$(cat "$T/send-commands"))"
 fi
 
+# The same delegate job can reappear under a new PID while its state-file job id
+# stays stable. A consumed job must not get a second WAKE from that process scan.
+r=$(newrun consumed-job-id)
+lane "$r" 2205 fiber-2205-build sid-2205
+printf 'repo=example/switchyard\nissue=2205\njob.lane=job-2205\n' >"$r/fiber-2205.state"
+set_session sid-2205 2205 turn-consumed-job completed 2205000
+set_logs turn-consumed-job 2200000 2205000 'STATUS: RUNNING'
+printf '90 1 01:00:00 delegate __supervise\n100 90 00:30 muse serve\n101 100 00:12 /bin/bash /repo/bin/tkt-build %s/fiber-2205.state\n' "$r" >"$T/box-procs"
+: >"$T/send-commands"
+out1=$(run_lanecheck "$r" 2200); lrc=$?
+printf '90 1 01:00:00 delegate __supervise\n100 90 00:30 muse serve\n102 100 00:12 /bin/bash /repo/bin/tkt-build %s/fiber-2205.state\n' "$r" >"$T/box-procs"
+out2=$(run_lanecheck "$r" 2201); lrc2=$?
+set_processes
+out3=$(run_lanecheck "$r" 2202); lrc3=$?
+out4=$(run_lanecheck "$r" 2203); lrc4=$?
+wakes=$(printf '%s\n%s\n%s\n' "$out2" "$out3" "$out4" | grep -c '^WAKE 2205 ' || true)
+sends=$(grep -c 'delegate session send' "$T/send-commands" || true)
+
+if [ "$lrc" -eq 0 ] && [ "$lrc2" -eq 0 ] && [ "$lrc3" -eq 0 ] && [ "$lrc4" -eq 0 ] \
+   && [ "$wakes" -eq 1 ] && [ "$sends" -eq 1 ] \
+   && grep -Fq '"consumed_jobs": ["id:job-2205"]' "$r/lanecheck-wake.json"; then
+  ok consumed-job-id-is-woken-once-across-pid-change
+else
+  fail "consumed-job-id-is-woken-once-across-pid-change (rc=$lrc/$lrc2/$lrc3/$lrc4 wakes=$wakes sends=$sends; $out1; $out2; $out3; $out4)"
+fi
+
 exit "$rc"

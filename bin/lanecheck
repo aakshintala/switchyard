@@ -1763,6 +1763,7 @@ def lane_state(key):
     value.setdefault("finished", [])
     value.setdefault("actions", [])
     value.setdefault("handled", [])
+    value.setdefault("consumed_jobs", [])
     return value
 
 
@@ -1949,6 +1950,14 @@ def job_id_for_process(job, ticket):
 
 def job_reference(job):
     return job.get("job_id")
+
+
+def finished_job_key(job):
+    job_id = job_reference(job)
+    if job_id:
+        return "id:" + str(job_id)
+    return "pid:{}|cmd:{}|end:{}".format(
+        job.get("pid"), job.get("cmd"), job.get("finishedAt"))
 
 
 def job_started_at_ms(job_id, store):
@@ -2416,7 +2425,9 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
             lane_record["finished"] = [job for job in finished
                                        if f"{job.get('pid')}:{job.get('cmd')}" not in current_ids]
             lane_record["running"] = current_jobs
-        finished_jobs = lane_record["finished"]
+        finished_jobs = [job for job in lane_record["finished"]
+                         if finished_job_key(job) not in lane_record["consumed_jobs"]]
+        lane_record["finished"] = finished_jobs
         turn_lines = None
         turn_started_ms = turn_ended_ms = None
         status_lines = []
@@ -2553,7 +2564,8 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         elif not working and finished_jobs and deleg and not parked and not jobq:
             job = finished_jobs[0]
             job_id = job_reference(job)
-            action_id = f"job:{job['pid']}:{job['cmd']}"
+            consumed_key = finished_job_key(job)
+            action_id = "job:" + consumed_key
             rc_text = job.get("rc") or "unknown"
             if job_id:
                 reason = f"job {job_id} ({job['cmd']}) finished (exit {rc_text})"
@@ -2572,6 +2584,8 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
                 print(f"{label} {n} {host} {sess} — {reason} ({count}/2 this rolling hour)")
                 lane_record["finished"] = [saved for saved in lane_record["finished"]
                                             if saved is not job]
+                if consumed_key not in lane_record["consumed_jobs"]:
+                    lane_record["consumed_jobs"].append(consumed_key)
                 save_wake_state()
                 wake_done = True
             elif result == "busy":
