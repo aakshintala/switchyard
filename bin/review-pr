@@ -95,6 +95,10 @@ while [ -L "$script_path" ]; do
   case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+namebase_lib="$script_dir/lib/namebase.sh"
+if [ ! -r "$namebase_lib" ]; then echo "review-pr: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$namebase_lib"
 . "$script_dir/lib/verify-section.sh"
 . "$script_dir/lib/review-verdict.sh"
 . "$script_dir/lib/findings-history.sh"
@@ -545,6 +549,8 @@ cmd_start() {
       *) usage;;
     esac
   done
+  model="$(tkt_normalize_model_id "$model")"
+  omodel="$(tkt_normalize_model_id "$omodel")"
 
   ruling_ids=()
   if [ "${#ruling_requested[@]}" -gt 0 ]; then

@@ -4,6 +4,15 @@
 #   namebase_lib="$script_dir/lib/namebase.sh"
 # Every function returns 0 unless stated, and is safe under `set -euo pipefail`.
 
+# tkt_normalize_model_id ID: remove Fiber's invalid prefix from Claude model IDs;
+# Codex and opencode-go IDs retain their `fiber/` routing prefix.
+tkt_normalize_model_id() {
+  case "$1" in
+    fiber/claude-*|fiber/claude/*) printf '%s\n' "${1#fiber/}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 # tkt_get_model EMIT KEY GETTER...: read one model key through GETTER, store
 # its value in MODEL_VALUE, and route duplicate-key status 3 through EMIT.
 # GETTER receives its remaining arguments and must print the value on stdout;
@@ -14,7 +23,7 @@ tkt_get_model() {
   output="$("$@" 2>&1)" || status=$?
   if [ "$status" -eq 3 ]; then "$emit_fn" "MODEL-AMBIGUOUS key=$key" 2 "$output"; fi
   [ "$status" -eq 0 ] || return "$status"
-  MODEL_VALUE="$output"
+  MODEL_VALUE="$(tkt_normalize_model_id "$output")"
 }
 
 # require_state_file SCRIPT STATE: exit 2 with a caller-specific diagnostic when

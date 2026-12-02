@@ -1845,7 +1845,19 @@ if [ -z "${CASE:-}" ] || [ "$CASE" = model-family-fix-override ]; then
     || fail "model-family-fix-override changed the round"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify) exit 0;; esac
+if [ -z "${CASE:-}" ] || [ "$CASE" = model-fiber-verify ]; then
+  setup_case model-fiber-verify
+  bash "$TKT_STATE" "$S" set model.verify fiber/claude-haiku-5-5 >/dev/null
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "model-fiber-verify exited $?: $out $(cat "$T/stderr")"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' \
+    || fail "model-fiber-verify did not finish FIX-OK: $out"
+  grep -Fq -- '--model claude-haiku-5-5' "$T/calls.log" \
+    || fail "model-fiber-verify did not pass the canonical Claude model to review-pr: $(cat "$T/calls.log")"
+  ! grep -Fq -- '--model fiber/claude-haiku-5-5' "$T/calls.log" \
+    || fail "model-fiber-verify passed the invalid fiber/ Claude prefix: $(cat "$T/calls.log")"
+fi
+
+case "${CASE:-}" in punct-verify|collect-verify|model-fiber-verify) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok

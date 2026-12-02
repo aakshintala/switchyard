@@ -213,6 +213,7 @@ model_for_start() {
   for arg in ${models[@]+"${models[@]}"}; do
     if [ "${arg%%=*}" = "$role" ]; then model="${arg#*=}"; fi
   done
+  model="$(tkt_normalize_model_id "$model")"
   MODEL_FOR_START="$model"
 }
 for scoped_role in verify review; do
@@ -507,7 +508,7 @@ if [ "$takeover_given" -eq 1 ]; then
 fi
 if [ "$spec_issue_given" -eq 1 ]; then tkt set spec_issue "$spec_issue"; fi
 for m in ${models[@]+"${models[@]}"}; do
-  model_role="${m%%=*}"; model_key="model.$model_role"; model_id="${m#*=}"
+  model_role="${m%%=*}"; model_key="model.$model_role"; model_id="$(tkt_normalize_model_id "${m#*=}")"
   old_model=""; old_model_found=0
   if read_state_model "$model_role"; then old_model="$STATE_MODEL"; old_model_found=1; fi
   tkt set "$model_key" "$model_id"

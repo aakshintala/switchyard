@@ -124,6 +124,7 @@ if [ ! -r "$namebase_lib" ]; then
 fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
+model="$(tkt_normalize_model_id "$model")"
 plan_gate_lib="$script_dir/lib/plan-gate-args.sh"
 plan_tokens_lib="$script_dir/lib/plan-tokens.sh"
 if [ ! -r "$plan_tokens_lib" ]; then echo "tkt-job: cannot read shared lib: $plan_tokens_lib" >&2; exit 2; fi

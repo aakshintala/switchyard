@@ -99,6 +99,8 @@ namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-fix: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
+fixmodel="$(tkt_normalize_model_id "$fixmodel")"
+verifymodel="$(tkt_normalize_model_id "$verifymodel")"
 ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
 if [ ! -r "$ruling_comment_lib" ]; then echo "tkt-fix: cannot read shared lib: $ruling_comment_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090

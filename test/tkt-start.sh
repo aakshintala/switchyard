@@ -1834,6 +1834,17 @@ cmp -s "$S" "$CDIR/state.before" || fail "partmissingn: state changed"
 [ ! -e "$S.lock" ] || fail "partmissingn: lock was not released"
 fi
 
+# Claude IDs are canonical bare delegate model names, never fiber/-prefixed.
+if [ "${TKT_START_TEST_ONLY:-}" = claude-model-canonical ]; then
+  setup claude-model-canonical ONE AGAINST
+  run_start --no-preflight --model verify=fiber/claude-haiku-5-5
+  want "SKIPPED filing=" 0 claude-model-canonical
+  [ "$(grep -c '^model\.verify=claude-haiku-5-5$' "$RUN/widget-42.state" || true)" -eq 1 ] \
+    || fail "claude-model-canonical: state does not store the canonical Claude model"
+  ! grep -q '^model\.verify=fiber/claude-' "$RUN/widget-42.state" \
+    || fail "claude-model-canonical: state retained the invalid fiber/ Claude prefix"
+fi
+
 # An unlabelled ticket takes the lane path without planner or preflight.
 if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = shortpath ]; then
 setup short-path-unlabelled ONE AGAINST
