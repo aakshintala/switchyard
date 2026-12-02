@@ -93,4 +93,10 @@ python3 "$RECORD" --issue 2465 -- "${START[@]}" --model lane=x || fail 'rewrite 
 "$ALLOW" "$start_cmd --model lane=x" "$T/outside" || fail 'lane-allow refused the rewritten record'
 "$ALLOW" "$start_cmd" "$T/outside" 2>/dev/null && fail 'lane-allow still allowed the replaced argv'
 
+# An existing permissive directory is tightened to 700.
+chmod 755 "$DIR"
+python3 "$RECORD" --issue 2465 -- "${START[@]}" || fail 'write into a 755 directory refused'
+mode=$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$DIR")
+[ "$mode" = 0o700 ] || fail "existing record directory left at $mode, want 0o700"
+
 echo 'lane-launch-record: all cases passed'

@@ -71,6 +71,8 @@ def write_record(key, line):
     directory = os.path.join(home, ".cache", "agents", "lane-launch")
     os.umask(0o077)
     os.makedirs(directory, exist_ok=True)
+    # makedirs leaves an existing directory's mode alone; tighten it.
+    os.chmod(directory, 0o700)
     fd, tmp = tempfile.mkstemp(prefix=key + ".", suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
