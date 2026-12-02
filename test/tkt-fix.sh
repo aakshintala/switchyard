@@ -4923,6 +4923,38 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-pr did no
 run_ruling_refutes_pr
 fi
 
+# A grant posted on this ticket's PR is accepted when the legacy state has no
+# stored PR number; branch lookup must resolve that PR before fetching rulings.
+if want roundgrant-pr-unset; then
+setup_case roundgrant-pr-unset
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+drop_state_key pr
+jq -n --argjson number 7 --arg head "$OLD" '[{number:$number,headRefOid:$head}]' >"$T/prlist"
+write_ruling_comment 938 'grants: round 3' 7
+jq '.html_url = "https://github.com/switchyard/switchyard/pull/7#issuecomment-938"' \
+  "$T/comment-938.json" >"$T/comment-938.json.tmp" \
+  && mv "$T/comment-938.json.tmp" "$T/comment-938.json" || fail "roundgrant-pr-unset mark the comment as PR-posted"
+out="$(bash "$TKT" "$S" --verify --ruling 938 2>"$T/stderr")" \
+  || fail "roundgrant-pr-unset exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-pr-unset did not finish: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-pr-unset did not count round 3"
+[ "$(bash "$TKT_STATE" "$S" get pr)" = 7 ] || fail "roundgrant-pr-unset did not resolve and store the branch PR"
+fi
+
+# A comment on a different PR stays outside the accepted source set when the
+# stored PR key is absent and branch lookup found this ticket's PR #7.
+if want roundgrant-pr-unset-other; then
+setup_case roundgrant-pr-unset-other
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+drop_state_key pr
+jq -n --argjson number 7 --arg head "$OLD" '[{number:$number,headRefOid:$head}]' >"$T/prlist"
+write_ruling_comment 939 'grants: round 3' 8
+jq '.html_url = "https://github.com/switchyard/switchyard/pull/8#issuecomment-939"' \
+  "$T/comment-939.json" >"$T/comment-939.json.tmp" \
+  && mv "$T/comment-939.json.tmp" "$T/comment-939.json" || fail "roundgrant-pr-unset-other mark the comment as PR-posted"
+expect_fix_grant_refused roundgrant-pr-unset-other issue 939
+fi
+
 # Legacy states use the latest available review-verdict timestamp.
 if want roundgrant-legacy; then
 setup_case roundgrant-legacy

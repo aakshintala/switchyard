@@ -620,6 +620,14 @@ ruling_refuse() {
 if [ "${#ruling_requested[@]}" -gt 0 ]; then
   ruling_history_source="$(t get findings_history 2>/dev/null || true)"
   ruling_alt_pr="$(t get pr 2>/dev/null || true)"
+  if [ -z "$ruling_alt_pr" ]; then
+    # Legacy states may lack pr. Resolve the only alternate ruling source from
+    # this ticket's branch, using the same repository and branch as PR setup.
+    if ruling_pr_list="$(gh pr list --head "$branch" --repo "$repo" --state open --json number,headRefOid 2>/dev/null)" \
+      && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$ruling_pr_list"; then
+      ruling_alt_pr="$(jq -r '.[0].number // empty | tostring' <<<"$ruling_pr_list" 2>/dev/null || true)"
+    fi
+  fi
   for ruling_id in ${ruling_requested[@]+"${ruling_requested[@]}"}; do
     case "$ruling_id" in
       ''|*[!0-9]*) ruling_refuse bad-id "$ruling_id" ;;
