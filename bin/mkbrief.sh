@@ -70,15 +70,8 @@ if [ "${TKT:-}" = 1 ]; then
   printf '%s\n' "Ticket #$n. Read it with gh issue view $n. Closing line: $closing." > "$R/fiber-$n-spec.md"
   fill="s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g"
 else
-  # A forgotten TKT=1 is invisible after the fact. The Claude template writes
-  # to the same path as the state-mode one, so the brief looks built and a muse
-  # lane dispatched with it is reading instructions for a harness it is not.
-  # Every lane has run on muse since the no-Claude ruling (2026-11-04), which
-  # makes template.md dead by default rather than a choice, so it now has to be
-  # asked for by name. Refusing, not warning: the two outputs are
-  # indistinguishable once written, which is the whole defect.
-  [ "${CLAUDE_TPL:-}" = 1 ] || { echo "no TKT=1: that builds the Claude template (template.md) to the same path as the lane brief. Pass TKT=1 (with PI=1 for a muse lane), or CLAUDE_TPL=1 if you really mean the Claude template." >&2; exit 2; }
-  tpl=$T/lib/template.md; fill="s|__HOME__|$home_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g"
+  echo "no TKT=1: pass TKT=1 (with PI=1 for a muse lane)." >&2
+  exit 2
 fi
 filled=$(sed -e "$fill" "$tpl")
 # No placeholder reaches a launched brief. #4111 shipped a brief naming a

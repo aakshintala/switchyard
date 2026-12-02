@@ -4275,6 +4275,67 @@ grep -q "review-pr|run 7" "$T/calls.log" || fail "G recovery did not verify"
 grep -q "tkt-fix: pushed unpushed fix job head $OLD -> $NEW" "$T/stderr" || fail "G recovery stderr missing old and new heads: $(cat "$T/stderr")"
 fi
 
+# G5. Closed-slot recovery maps a bare scripts/check gate before pushing,
+# then the next --resume invocation dispatches the fix job without re-gating
+# the recovered head (fiber#5228 re-gated the same red head on every rerun).
+if want G5; then
+setup_case g5
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+mkdir -p "$WT/scripts"
+export CHECK_ARGS="$T/check-args"
+cat >"$WT/scripts/check" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$CHECK_ARGS"
+[[ " $* " == *' --rules-by-path '* ]]
+EOF
+chmod +x "$WT/scripts/check"
+git -C "$WT" add scripts/check
+git -C "$WT" -c user.email=t@t -c user.name=t commit -qm 'test: add check gate stub'
+git -C "$WT" push -q origin HEAD:tkt-529
+OLD="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set head "$OLD" >/dev/null
+bash "$TKT_STATE" "$S" set reviewed "$OLD" >/dev/null
+cat >"$CDIR/plan.md" <<'EOF'
+# Plan
+
+## Files
+
+- `base.txt`
+- `fix.txt`
+- `scripts/check`
+
+## Gate
+
+scripts/check
+EOF
+bash "$TKT_STATE" "$S" set gate.script scripts/check >/dev/null
+cat >"$T/bin/file-claim" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$T/bin/file-claim"
+printf 'stalled' >"$T/jobmode"
+first_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || first_rc=$?
+[ "$first_rc" = "1" ] || fail "G5 first call exited $first_rc, want 1: $(head -n 1 <<<"$out")"
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+NEW="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+write_job_record j1 "$OLD" "$NEW"
+: >"$T/calls.log"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "G5 recovery exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "G5 recovery did not verify: $(head -n 1 <<<"$out")"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$NEW" ] || fail "G5 recovery did not push"
+grep -Fxq -- '--rules-by-path' "$T/check-args" || fail "G5 recovery gate omitted --rules-by-path: $(cat "$T/check-args")"
+grep -q '^job|' "$T/calls.log" && fail "G5 recovery dispatched a fix job"
+printf 'fresh round context\n' >"$CDIR/prompt.md"
+printf 'done' >"$T/jobmode"
+: >"$T/calls.log"
+rm -f "$T/check-args"
+out="$(bash "$TKT" "$S" --verify --findings "$CDIR/findings.md" --resume j1 --prompt "$CDIR/prompt.md" 2>"$T/stderr")" || fail "G5 next fix invocation exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+grep -q 'job|.*--resume j1' "$T/calls.log" || fail "G5 next invocation did not dispatch the fix job: $(cat "$T/calls.log")"
+[ ! -s "$T/check-args" ] || fail "G5 next invocation re-gated the recovered head: $(cat "$T/check-args")"
+fi
+
 # G2. A failed gate on a closed job's unpublished commit exits with the gate
 # verdict and leaves the remote branch untouched.
 if want G2; then

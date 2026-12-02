@@ -75,6 +75,15 @@ ISSUE=99001
 BRANCH=bin/99001-x
 printf 'Notes line one.\nResolves #%s\n' "$ISSUE" >"$TMP_ROOT/notes.md"
 
+TKT= PI= CLAUDE_TPL=1 HOME="$LAUNCH_HOME" CLOSING="Resolves #$ISSUE" FW_PARENT='flywheel [test00]' FW_RUN='' FW_REPO="$ROOT" \
+  FW_WORKTREE_ROOT="$LAUNCH_HOME/work/fiber-worktrees" FW_LIB='' POOL_FILE="$ROOT/bin/lib/pool.md" \
+  TPL_DIR="$ROOT/bin" RUN_DIR="$TKT_ROOT/runt" TAG="$ISSUE" SKIP_PATHS=1 \
+  bash "$MKBRIEF" "$ISSUE" "$BRANCH" "$TMP_ROOT/notes.md" >"$TMP_ROOT/no-tkt.out" 2>"$TMP_ROOT/no-tkt.err"
+rc=$?
+[ "$rc" -eq 2 ] || fail "mkbrief refuses missing TKT=1 even with CLAUDE_TPL=1 (rc=$rc)"
+[ ! -s "$TMP_ROOT/no-tkt.out" ] || fail "missing TKT=1 refusal prints no stdout"
+[ "$(cat "$TMP_ROOT/no-tkt.err")" = 'no TKT=1: pass TKT=1 (with PI=1 for a muse lane).' ] || fail "missing TKT=1 refusal is clear and has no CLAUDE_TPL hint"
+
 build_brief() {
   kind="$1"
   template="$ROOT/bin/lib/template-$kind.md"

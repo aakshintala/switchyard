@@ -1189,9 +1189,10 @@ else
     echo "tkt-fix: missing gate: no Gate command in plan $plan (key: plan); set it with: tkt-plan $state set <plan file>" >&2
     exit 2
   }
-  # A missing Fix gate (exit 3) is the normal fallback: keep plan-gate's note off stderr.
+  # A missing Fix gate (exit 3) is the normal fallback; its diagnostic stays off stderr.
   if fix_gate_cmd="$("$plangate" --fix ${plan_gate_argv[@]+"${plan_gate_argv[@]}"} "$plan" 2>"$tmp/fix-gate.err")"; then
     fix_gate_rc=0
+    [ ! -s "$tmp/fix-gate.err" ] || cat "$tmp/fix-gate.err" >&2
   else
     fix_gate_rc=$?
     if [ "$fix_gate_rc" -ne 3 ]; then
@@ -1454,8 +1455,8 @@ if [ "$grc" -ne 0 ]; then
   pass tkt-gate "$tmp/gate.out" "$grc" "$tmp/gate.err"
 fi
 
-# A checks-only PASS proves only the local checks. Credit a job-end full gate
-# separately, and only when its record covers this exact pushed PR head.
+# A checks-only PASS proves only its narrow local checks. Credit the plan's
+# job-end local-check command separately, and only when its record covers this exact pushed PR head.
 if [ "$recover_unpushed" -ne 1 ] && [ "$gate_retry_credited" -ne 1 ]; then
   credit_reason=""
   credit_job="$(t get "job.$slot" 2>/dev/null || true)"

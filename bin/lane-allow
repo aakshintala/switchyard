@@ -780,8 +780,8 @@ def worktree_top(cwd):
 
 def ship_pr_allowed(cwd, branch, args):
     # An allow-list of ship-pr's flags. The others can widen what ship-pr
-    # merges (--known-flake, --unverified-fixes, --allow-commit-closes, ...)
-    # or run a command (--gate, --merge-check), so they go to the reviewer.
+    # merges (--unverified-fixes, --allow-commit-closes, ...) or run a command
+    # (--merge-check), so they go to the reviewer.
     # ship-pr takes `--flag value` only, never `--flag=value`.
     if not args or not args[0].isdigit() or int(args[0]) < 1:
         return False

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gate-credit: verify a fix job's full-gate record before tkt-fix credits it.
+# gate-credit: verify a job-end local-check record before tkt-fix credits it.
 # A credit hashes the exact command line tkt-gate would run, including the
 # ticket's optional environment prefix.
 
@@ -16,7 +16,7 @@ gate_credit_refuse() {
 # gate_credit_check RECORD JOURNAL JOB_CHAIN EXPECTED_CMD ENV HEAD
 # JOB_CHAIN is newline-separated ids oldest to newest, as job_walk_superseded prints them.
 # Prints one refusal reason to stderr and returns 1 unless the job record and
-# the newest chain id's own gate journal row prove the expected full gate at HEAD.
+# the newest chain id's own gate journal row prove the expected plan local-check command at HEAD.
 # An older id's row never stands in for the newest: a resume outside tkt-job can
 # change the gate and journal no row, so the record and the row must be one job's.
 gate_credit_check() {

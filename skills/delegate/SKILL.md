@@ -46,7 +46,7 @@ Every brief carries exactly one of these lines, verbatim:
 
 Use the implement skill's Commands table for `tkt-*` verdict routing.
 
-A brief without one is incomplete. A worker brief with a gate also carries, verbatim: "Run the gate in the foreground. Inside a job, never run the full gate (fiber's `scripts/check`) in one tool call. Run the narrowest affected test set (the plan's task gates); delegate's gate runs the full check at job end. Run every process in the foreground."
+A brief without one is incomplete. A worker brief with a gate also carries, verbatim: "Run the workflow doc's local-check subset as a speedup (Fiber: `scripts/check --rules-by-path`). CI on the exact head plus the review verdict gates the merge. Run the gate in the foreground. Inside a job, run only the narrowest affected test set (the plan's task gates). Run every process in the foreground."
 
 A brief that says something is absent (unwritten, missing, not done) names the read that showed it: "none of the 5 comments is the classification", not "the ticket has 5 comments". A count says nothing about what the items contain. When you cannot name the read, ask the worker whether the thing exists instead of asserting it, since a worker handed a false premise builds on it.
 
@@ -54,10 +54,10 @@ A brief that says something is absent (unwritten, missing, not done) names the r
 
 ```bash
 delegate run --model fiber/codex/gpt-6-luna:medium --cwd /abs/repo \
-  --gate 'scripts/check' < brief.md
+  --gate '<workflow doc local-check command>' < brief.md
 ```
 
-The gate is the repo's own gate command (its workflow doc names it, e.g. `scripts/check` or `cargo nextest run`), exactly as CI runs it.
+The workflow doc names the gate command; a plan's `## Gate` holds it as one line.
 
 `run` prints the job id and returns; the job runs in a detached supervisor.
 A Claude model id may carry a trailing `:<level>` (`low|medium|high|xhigh|max`), passed to `claude` as `--effort` (e.g. `claude-sonnet-5-5:high`).

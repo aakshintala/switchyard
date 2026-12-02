@@ -252,6 +252,14 @@ expect_resume_calls() {
 }
 set_issue_labels() { ISSUE_LABELS_SET=1; printf '%s\n' "$1" >"$T/issue-labels"; }
 if [ -z "${TKT_START_TEST_ONLY:-}" ]; then
+# Retired local-gate merge mode is refused before state creation.
+setup merge-gate-retired ONE AGAINST
+run_start --no-preflight --merge-gate gate
+[ "$RC" -eq 2 ] || fail "merge-gate-retired: exit $RC, want 2"
+grep -Fq 'tkt-start: --merge-gate gate is retired by #2204' "$CDIR/stderr" \
+  || fail "merge-gate-retired: stderr cites #2204: $(cat "$CDIR/stderr")"
+[ ! -e "$RUN/widget-42.state" ] || fail "merge-gate-retired: state was written before refusal"
+
 # A missing worktree needs a repository checkout as its starting point.
 setup norepo ONE AGAINST
 mkdir -p "$T/nonrepo"
@@ -320,11 +328,19 @@ after_state="$(cksum "$S")"
 [ "$before_state" = "$after_state" ] || fail "takeover-planned: refusal changed state ($before_state -> $after_state)"
 
 setup takeover ONE AGAINST
+mkdir -p "$CLONE/scripts"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$CLONE/scripts/check"
+chmod +x "$CLONE/scripts/check"
+git -C "$CLONE" add scripts/check || fail "takeover: stage workflow gate"
+git -C "$CLONE" -c user.email=t@t -c user.name=t commit -q -m 'add workflow gate' || fail "takeover: commit workflow gate"
+git -C "$CLONE" push -q origin HEAD:main || fail "takeover: push workflow gate"
 run_start --no-preflight --takeover '#123' --gate 'bash scripts/check'
 want "SKIPPED filing=" 0 takeover
 S="$RUN/widget-42.state"
 grep -qxF 'plan=takeover #123' "$S" || fail "takeover: state does not record the source in plan"
-grep -qxF 'gate=bash scripts/check' "$S" || fail "takeover: state does not record the gate"
+grep -qxF 'gate=bash scripts/check --rules-by-path' "$S" || fail "takeover: state does not record the mapped local-check command"
+[ "$(grep -Fc "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" "$CDIR/stderr")" -eq 1 ] \
+  || fail "takeover: mapping notice reaches stderr exactly once: $(cat "$CDIR/stderr")"
 grep -qxF 'fence=f.txt' "$S" || fail "takeover: --files did not seed the takeover fence"
 claim_host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf unknown)"
 grep -qxF "file-claim|claim --lane fiber-42 --paths --repo acme/widget --worktree $claim_host:$WT -- f.txt" "$T/calls.log" \

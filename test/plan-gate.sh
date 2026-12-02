@@ -140,14 +140,39 @@ expect_allowlist_err() {
   ! grep -q 'by hand' "$T/err.txt" || fail "$1: does not say by hand: [$(cat "$T/err.txt")]"
 }
 
-expect_script_out "script with an argument" "scripts/check" '## Gate\n\nscripts/check --base abc\n' 'scripts/check --base abc'
-expect_script_out "script with a leading CARGO_BUILD_JOBS" "scripts/check" '## Gate\n\nCARGO_BUILD_JOBS=3 scripts/check\n' 'CARGO_BUILD_JOBS=3 scripts/check'
-expect_script_out "script with ./ prefix" "scripts/check" '## Gate\n\n./scripts/check\n' './scripts/check'
-expect_script_out "script run by bash" "scripts/check" '## Gate\n\nbash scripts/check --base abc\n' 'bash scripts/check --base abc'
-expect_script_out "script with several allowed assignments" "scripts/check" '## Gate\n\nRUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/x NEXTEST_TEST_THREADS=4 scripts/check\n' 'RUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/x NEXTEST_TEST_THREADS=4 scripts/check'
-expect_script_out "script with a leading CARGO_TARGET_DIR" "scripts/check" '## Gate\n\nCARGO_TARGET_DIR=/tmp/x scripts/check\n' 'CARGO_TARGET_DIR=/tmp/x scripts/check'
-expect_script_out "script with a leading FIBER_OLDER_BIN" "scripts/check" '## Gate\n\nFIBER_OLDER_BIN=/tmp/older/fiber scripts/check\n' 'FIBER_OLDER_BIN=/tmp/older/fiber scripts/check'
-expect_script_out "script with a leading TMPDIR" "scripts/check" '## Gate\n\nTMPDIR=/tmp/x scripts/check\n' 'TMPDIR=/tmp/x scripts/check'
+# A legacy full-gate plan maps to the rules-by-path subset and warns on stderr.
+printf '%b' '## Gate\n\nscripts/check\n' >"$T/plan.md"
+out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "bare full gate maps successfully"
+[ "$out" = 'scripts/check --rules-by-path' ] || fail "bare full gate maps immediately after CMD: [$out]"
+[ "$(cat "$T/err.txt")" = "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" ] || fail "bare full gate notice: [$(cat "$T/err.txt")]"
+expect_script_out "rules-by-path with base" "scripts/check" '## Gate\n\nscripts/check --rules-by-path --base origin/main\n' 'scripts/check --rules-by-path --base origin/main'
+printf '%b' '## Gate\n\nscripts/check --base origin/main --rules-by-path\n' >"$T/plan.md"
+stdout="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" && fail "misordered rules-by-path exits 1"
+[ -z "$stdout" ] || fail "misordered rules-by-path prints nothing"
+[ "$(cat "$T/err.txt")" = 'plan-gate: the Gate line must put --rules-by-path immediately after scripts/check: scripts/check --base origin/main --rules-by-path' ] || fail "misordered rules-by-path: [$(cat "$T/err.txt")]"
+# An already-running rules-by-path gate passes through without a notice.
+printf '%b' '## Gate\n\nscripts/check --rules-by-path --base origin/main\n' >"$T/plan.md"
+out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "existing rules-by-path gate passes through"
+[ "$out" = 'scripts/check --rules-by-path --base origin/main' ] || fail "existing rules-by-path gate changed: [$out]"
+[ ! -s "$T/err.txt" ] || fail "existing rules-by-path gate writes no notice"
+# A plan-gate call without --script leaves unrelated gates untouched.
+printf '%b' '## Gate\n\nbash test/run\n' >"$T/plan.md"
+out="$(bash "$GATE" "$T/plan.md" 2>"$T/err.txt")" || fail "plan-gate without script accepts bash test/run"
+[ "$out" = 'bash test/run' ] || fail "plan-gate without script changed bash test/run: [$out]"
+[ ! -s "$T/err.txt" ] || fail "plan-gate without script writes no notice"
+# A prefixed full gate maps the option after the script and preserves its arguments.
+printf '%b' '## Gate\n\nCARGO_BUILD_JOBS=3 scripts/check --base X\n' >"$T/plan.md"
+out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "prefixed full gate maps successfully"
+[ "$out" = 'CARGO_BUILD_JOBS=3 scripts/check --rules-by-path --base X' ] || fail "prefixed full gate mapping: [$out]"
+[ "$(cat "$T/err.txt")" = "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" ] || fail "prefixed full gate notice: [$(cat "$T/err.txt")]"
+
+expect_script_out "script with a leading CARGO_BUILD_JOBS" "scripts/check" '## Gate\n\nCARGO_BUILD_JOBS=3 scripts/check --rules-by-path\n' 'CARGO_BUILD_JOBS=3 scripts/check --rules-by-path'
+expect_script_out "script with ./ prefix" "scripts/check" '## Gate\n\n./scripts/check --rules-by-path\n' './scripts/check --rules-by-path'
+expect_script_out "script run by bash" "scripts/check" '## Gate\n\nbash scripts/check --rules-by-path --base abc\n' 'bash scripts/check --rules-by-path --base abc'
+expect_script_out "script with several allowed assignments" "scripts/check" '## Gate\n\nRUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/x NEXTEST_TEST_THREADS=4 scripts/check --rules-by-path\n' 'RUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/x NEXTEST_TEST_THREADS=4 scripts/check --rules-by-path'
+expect_script_out "script with a leading CARGO_TARGET_DIR" "scripts/check" '## Gate\n\nCARGO_TARGET_DIR=/tmp/x scripts/check --rules-by-path\n' 'CARGO_TARGET_DIR=/tmp/x scripts/check --rules-by-path'
+expect_script_out "script with a leading FIBER_OLDER_BIN" "scripts/check" '## Gate\n\nFIBER_OLDER_BIN=/tmp/older/fiber scripts/check --rules-by-path\n' 'FIBER_OLDER_BIN=/tmp/older/fiber scripts/check --rules-by-path'
+expect_script_out "script with a leading TMPDIR" "scripts/check" '## Gate\n\nTMPDIR=/tmp/x scripts/check --rules-by-path\n' 'TMPDIR=/tmp/x scripts/check --rules-by-path'
 expect_script_err "hand-expanded steps" "scripts/check" '## Gate\n\ncargo fmt --check && cargo nextest run\n' 'cargo fmt --check && cargo nextest run'
 expect_script_err "screen-ratchet subcommand" "scripts/check" '## Gate\n\ncargo xtask screen-ratchet\n' 'cargo xtask screen-ratchet'
 expect_script_err "hand-written steps keep the old message" "scripts/check" '## Gate\n\nmake check\n' 'make check'
@@ -158,7 +183,11 @@ expect_script_err "different script" "scripts/check" '## Gate\n\nscripts/other\n
 expect_script_err "operator glued to an assignment value" "scripts/check" '## Gate\n\nCARGO_BUILD_JOBS=1|| scripts/check\n' 'CARGO_BUILD_JOBS=1|| scripts/check'
 expect_script_err "semicolon glued to an assignment value" "scripts/check" '## Gate\n\nCARGO_BUILD_JOBS=1;scripts/check\n' 'CARGO_BUILD_JOBS=1;scripts/check'
 expect_script_err "quoted assignment value" "scripts/check" "## Gate\n\nSCCACHE_DIR='/tmp/x' scripts/check\n" "SCCACHE_DIR='/tmp/x' scripts/check"
-expect_script_out "plain assignment value" "scripts/check" '## Gate\n\nSCCACHE_DIR=/tmp/x scripts/check\n' 'SCCACHE_DIR=/tmp/x scripts/check'
+# A plain assignment remains valid and receives the mapped local-check option.
+printf '%b' '## Gate\n\nSCCACHE_DIR=/tmp/x scripts/check\n' >"$T/plan.md"
+out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "plain assignment value maps successfully"
+[ "$out" = 'SCCACHE_DIR=/tmp/x scripts/check --rules-by-path' ] || fail "plain assignment mapping: [$out]"
+grep -q '^plan-gate: NOTICE mapped full gate ' "$T/err.txt" || fail "plain assignment mapping notice: [$(cat "$T/err.txt")]"
 
 # without --script the hand-expanded line still passes
 expect_out "no --script accepts a hand-expanded line" '## Gate\n\ncargo fmt --check && cargo nextest run\n' 'cargo fmt --check && cargo nextest run'

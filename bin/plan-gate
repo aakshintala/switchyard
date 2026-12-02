@@ -17,17 +17,27 @@
 #        heading, the command exits 3 with nothing on stdout; other invalid
 #        sections exit 1. The default heading is `## Gate` and keeps its
 #        existing exit codes.
-#        With --script CMD, the command must run the repo's gate script CMD as
-#        its workflow doc writes it. Leading NAME=VALUE assignments are allowed
-#        only for the names in allowed_vars below. Each such VALUE must be an
-#        unquoted plain word of [A-Za-z0-9_./:@%+,=-]: a quoted value or one
-#        with a shell metacharacter (such as `1||` or `1;`) is rejected, since
-#        it can hide an operator from the word check. Then the command must
-#        start with CMD (or ./CMD, or bash CMD or bash ./CMD) at a word
-#        boundary. Any other command exits 1 with the same stdout and stderr
-#        rules.
+#        With --script CMD, the command must run CMD --rules-by-path, with any
+#        further arguments such as --base REV after it. Leading NAME=VALUE
+#        assignments are allowed only for names in the shared allowlist. Each
+#        VALUE must be an unquoted plain word of
+#        [A-Za-z0-9_./:@%+,=-]. A command that runs CMD without
+#        --rules-by-path is mapped by inserting the option after CMD and prints
+#        the mapped command to stdout plus one NOTICE line to stderr. Any other
+#        command exits 1 with the same stdout and stderr rules.
 #        Exit 2 on bad usage or an unreadable plan file.
 set -euo pipefail
+
+script_path="$0"
+case "$script_path" in */*) ;; *) script_path="$(command -v "$script_path")" ;; esac
+while [ -L "$script_path" ]; do
+  link_dir="$(cd "$(dirname "$script_path")" && pwd)"
+  link="$(readlink "$script_path")"
+  case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
+done
+script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+# shellcheck disable=SC1090
+. "$script_dir/lib/plan-gate-args.sh"
 
 usage() {
   echo "usage: plan-gate [--fix] [--script CMD] PLAN_FILE" >&2
@@ -124,49 +134,8 @@ case "$cmd" in
 esac
 
 if [ -n "$script" ]; then
-  # starts_with_cmd STR: STR begins with CMD or ./CMD at a word boundary.
-  starts_with_cmd() {
-    case "$1" in
-      "$script"|"$script"[[:space:]]*|"./$script"|"./$script"[[:space:]]*) return 0 ;;
-    esac
-    return 1
-  }
-  allowed_vars='CARGO_BUILD_JOBS CARGO_INCREMENTAL CARGO_TARGET_DIR FIBER_OLDER_BIN NEXTEST_TEST_THREADS RUSTC_WRAPPER SCCACHE_* KACHE_* TMPDIR'
-  rest="$cmd"
-  while :; do
-    first="${rest%%[[:space:]]*}"
-    case "$first" in
-      [A-Za-z_]*=*) ;;
-      *) break ;;
-    esac
-    name=${first%%=*}
-    case " $allowed_vars " in
-      *" $name "*|*" ${name%%_*}_* "*) ;;
-      *)
-        echo "plan-gate: the $section_heading line sets $name, which is not in the allowed variable list ($allowed_vars): $cmd" >&2
-        exit 1 ;;
-    esac
-    case "${first#*=}" in
-      *[!A-Za-z0-9_./:@%+,=-]*) rest="" ; break ;;
-    esac
-    rest="${rest#"$first"}"
-    rest="${rest#"${rest%%[![:space:]]*}"}"
-  done
-  ok=0
-  if starts_with_cmd "$rest"; then
-    ok=1
-  else
-    case "$rest" in
-      bash[[:space:]]*)
-        b="${rest#bash}"
-        b="${b#"${b%%[![:space:]]*}"}"
-        starts_with_cmd "$b" && ok=1 ;;
-    esac
-  fi
-  if [ "$ok" -eq 0 ]; then
-    echo "plan-gate: the $section_heading line must run the gate script $script as the workflow doc writes it, not its steps by hand: $cmd" >&2
-    exit 1
-  fi
+  mapped_cmd="$(plan_gate_map_command "$script" "$cmd" "$section_heading")" || exit 1
+  cmd="$mapped_cmd"
 fi
 
 printf '%s\n' "$cmd"
