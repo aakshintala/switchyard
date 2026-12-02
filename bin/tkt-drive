@@ -157,6 +157,8 @@ claim_paths_overlap() {
   local requested="$1" held="$2"
   [ -n "$requested" ] && [ -n "$held" ] || return 1
   [ "$requested" = "$held" ] && return 0
+  case "$held" in $requested) return 0 ;; esac
+  case "$requested" in $held) return 0 ;; esac
   case "$requested" in "$held"/*) return 0 ;; esac
   case "$held" in "$requested"/*) return 0 ;; esac
   return 1

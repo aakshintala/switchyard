@@ -292,6 +292,34 @@ grep -Fxq 'TKT tkt-drive STOP tool=file-claim verdict=STOP' "$OUT" || fail "swee
 assert_file_claim_calls 1
 assert_no_merge
 
+# A plan glob matching a concrete sweep hold stops before build.
+reset_case sweep-hold-plan-glob
+cat >"$PLAN" <<'PLANEOF'
+## Files
+- `src/*.rs`
+PLANEOF
+printf 'src/read.rs\tsweep-88\tlane\t12\thost:/tmp/sweep-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "sweep claim matching a plan glob should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'HELD src/*.rs by lane sweep-88' "$OUT" || fail "sweep plan-glob hold line missing: $(cat "$OUT")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep plan-glob hold continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
+# A sweep hold glob also matches a literal plan path.
+reset_case sweep-hold-claim-glob
+cat >"$PLAN" <<'PLANEOF'
+## Files
+- `src/read.rs`
+PLANEOF
+printf 'src/*.rs\tsweep-88\tlane\t12\thost:/tmp/sweep-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "sweep claim glob matching a literal plan path should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'HELD src/read.rs by lane sweep-88' "$OUT" || fail "sweep claim-glob hold line missing: $(cat "$OUT")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep claim-glob hold continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
 # A fiber lane overlap is advisory, so the plan still reaches the build.
 reset_case fiber-overlap
 printf 'src/read.txt\tfiber-88\tlane\t12\thost:/tmp/fiber-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
