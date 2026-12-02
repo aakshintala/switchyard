@@ -199,8 +199,29 @@ allow 'gh pr edit 17 -b body'
 allow 'gh pr edit -F body.txt'
 allow 'gh pr edit --add-label mutants'
 allow 'gh pr edit --add-label=mutants'
-allow 'gh pr comment'
+# An own-PR comment needs a checkable body; grant and ruling markers go to
+# the reviewer (#2225).
+no_opinion 'gh pr comment'
 allow 'gh pr comment 17 --body comment'
+printf 'plain progress note\n' >"$T/pr-plain.md"
+allow "gh pr comment 17 --body-file $T/pr-plain.md"
+pr_marker=0
+for marker in 'grants: round 3' 'RULING-4954-51 text' 'DECISION-2225-1 text' \
+    'RATIFIED DECISION-2225-1' 'refutes: P1 src/a.go:1' 'ACK RULING-4954-51' \
+    'note
+  grants: round 4' 'note
+refutes: P2 x'; do
+  pr_marker=$((pr_marker + 1))
+  no_opinion "gh pr comment 17 --body '$marker'"
+  printf '%s\n' "$marker" >"$T/pr-marker-$pr_marker.md"
+  no_opinion "gh pr comment 17 --body-file $T/pr-marker-$pr_marker.md"
+  no_opinion "gh pr comment 17 -F $T/pr-marker-$pr_marker.md"
+done
+no_opinion 'gh pr comment 17 -b "ACK RULING-4954-51"'
+no_opinion 'gh pr comment 17 --body="DECISION-2225-1"'
+no_opinion "gh pr comment 17 --body-file $T/missing-body.md"
+no_opinion 'gh pr comment 17 --body-file -'
+no_opinion 'gh pr comment 17 --body comment -F -'
 allow 'gh pr ready'
 allow 'gh pr ready 17'
 allow 'gh issue comment 42 --body comment'

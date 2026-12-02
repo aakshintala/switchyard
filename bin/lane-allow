@@ -400,8 +400,12 @@ def parse_target(args, required, known_values, short_values):
     return int(positionals[0]), True
 
 
-def issue_comment_body_allowed(cwd, args):
-    bodies = []
+def comment_bodies(cwd, args):
+    """Return the comment bodies a gh comment command posts, or None.
+
+    None means a body that can't be checked: an unreadable file or stdin.
+    """
+    sources = []
     i = 0
     while i < len(args):
         token = args[i]
@@ -409,30 +413,41 @@ def issue_comment_body_allowed(cwd, args):
             break
         if token in ("--body", "--body-file", "-b", "-F"):
             if i + 1 < len(args):
-                bodies.append((token in ("--body-file", "-F"), args[i + 1]))
+                sources.append((token in ("--body-file", "-F"), args[i + 1]))
                 i += 1
         elif token.startswith("--body="):
-            bodies.append((False, token.partition("=")[2]))
+            sources.append((False, token.partition("=")[2]))
         elif token.startswith("--body-file="):
-            bodies.append((True, token.partition("=")[2]))
+            sources.append((True, token.partition("=")[2]))
         elif token.startswith("-b") and len(token) > 2:
-            bodies.append((False, token[2:]))
+            sources.append((False, token[2:]))
         elif token.startswith("-F") and len(token) > 2:
-            bodies.append((True, token[2:]))
+            sources.append((True, token[2:]))
         i += 1
 
-    for is_file, value in bodies:
-        if is_file:
-            path = os.path.expanduser(value)
-            if not os.path.isabs(path):
-                path = os.path.join(cwd, path)
-            try:
-                with open(path, encoding="utf-8") as body_file:
-                    body = body_file.read()
-            except (OSError, UnicodeError):
-                return False
-        else:
-            body = value
+    bodies = []
+    for is_file, value in sources:
+        if not is_file:
+            bodies.append(value)
+            continue
+        if value == "-":
+            return None
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            path = os.path.join(cwd, path)
+        try:
+            with open(path, encoding="utf-8") as body_file:
+                bodies.append(body_file.read())
+        except (OSError, UnicodeError):
+            return None
+    return bodies
+
+
+def issue_comment_body_allowed(cwd, args):
+    bodies = comment_bodies(cwd, args)
+    if bodies is None:
+        return False
+    for body in bodies:
         # A role signature: a line ending in, starting with, or labelling
         # with a role parenthetical. A role named mid-sentence stays allowed.
         if re.search(r"(?m)^[*_. \t]*[^\n]*\((?:surveyor|flywheel)\)[*_. \t]*$", body):
@@ -447,6 +462,21 @@ def issue_comment_body_allowed(cwd, args):
     return True
 
 
+# Grant and ruling markers that tkt-fix, tkt-verify and the team read as
+# authority: RULING- and DECISION- ids anywhere (RATIFIED DECISION- included),
+# and grants: or refutes: at a line start.
+AUTHORITY_MARKER = re.compile(
+    r"(?:RULING|DECISION)-\w|(?m:^[ \t]*(?:grants|refutes):)")
+
+
+def pr_comment_body_allowed(cwd, args):
+    """An own-PR comment body with no authority marker; no body is refused."""
+    bodies = comment_bodies(cwd, args)
+    if not bodies:
+        return False
+    return not any(AUTHORITY_MARKER.search(body) for body in bodies)
+
+
 def pr_action_allowed(cwd, branch, action, args):
     if has_repo_override(args):
         return False
@@ -458,7 +488,7 @@ def pr_action_allowed(cwd, branch, action, args):
         requested, valid = parse_target(
             args, False, {"body", "body-file", "repo"},
             {"b": "body", "F": "body-file", "R": "repo"})
-        if not valid:
+        if not valid or not pr_comment_body_allowed(cwd, args):
             return False
         explicit = requested
     elif action == "ready":
