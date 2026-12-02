@@ -618,8 +618,9 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
     grep '^refutes:' "$ruling_body" >"$ruling_refutes_file" || true
     grep '^grants:' "$ruling_body" >"$ruling_grants_file" || true
     if [ -s "$ruling_refutes_file" ]; then
-      if ! jq -e --arg repo "$repo" --arg issue "$issue" '
+      if ! jq -e --arg repo "$repo" --arg issue "$issue" --arg pr "$ruling_alt_pr" '
         (.issue_url | endswith("/repos/" + $repo + "/issues/" + $issue))
+          or (($pr != "") and (.issue_url | endswith("/repos/" + $repo + "/issues/" + $pr)))
       ' "$ruling_json" >/dev/null 2>&1; then
         ruling_refuse issue "$ruling_id"
       fi

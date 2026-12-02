@@ -781,11 +781,15 @@ fi
 
 write_ruling_comment() {
   local id="$1" body="$2" ruling_issue="${3:-$(bash "$TKT_STATE" "$S" get issue)}" author_association="${4:-OWNER}" created_at="${5:-2026-11-14T00:00:00Z}"
-  local ruling_repo
+  local ruling_repo html_url
   ruling_repo="$(bash "$TKT_STATE" "$S" get repo)"
+  html_url="https://github.com/switchyard/switchyard/issues/$ruling_issue#issuecomment-$id"
+  if [ "$ruling_issue" = "$(bash "$TKT_STATE" "$S" get pr 2>/dev/null || true)" ]; then
+    html_url="https://github.com/switchyard/switchyard/pull/$ruling_issue#issuecomment-$id"
+  fi
   jq -n --arg body "$body" --arg author_association "$author_association" \
     --arg issue_url "https://api.github.com/repos/$ruling_repo/issues/$ruling_issue" \
-    --arg html_url "https://github.com/switchyard/switchyard/issues/$ruling_issue#issuecomment-$id" \
+    --arg html_url "$html_url" \
     --arg created_at "$created_at" \
     '{body:$body, author_association:$author_association, issue_url:$issue_url, html_url:$html_url, created_at:$created_at}' \
     >"$T/comment-$id.json"
@@ -812,11 +816,11 @@ expect_findings_empty_refusal() {
 }
 
 run_ruling_refutes_row() {
-  local name="$1" row="$2" prefix="$3" run_rc=0 out history
+  local name="$1" row="$2" prefix="$3" ruling_issue="${4:-$(bash "$TKT_STATE" "$S" get issue)}" run_rc=0 out history
   setup_case "$name"
   printf 'P1 fix.txt:1 — a\n%s\n' "$row" >"$CDIR/findings.md"
   bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
-  write_ruling_comment 99 "refutes: $prefix"
+  write_ruling_comment 99 "refutes: $prefix" "$ruling_issue"
   printf 'ruling' >"$T/vermode"
   out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
   [ "$run_rc" = 1 ] || fail "$name exited $run_rc, want 1: $out $(cat "$T/stderr")"
@@ -827,6 +831,15 @@ run_ruling_refutes_row() {
   grep -F "$row [tkt-history:" "$history" | grep -Fq 'status=closed in fix round 1' || \
     fail "$name did not close its row in history: $(cat "$history")"
 }
+
+run_ruling_refutes_pr() {
+  run_ruling_refutes_row roundgrant-refutes-pr 'P1 base.txt:1 — a' 'P1 base.txt:1' 7
+}
+
+if [ "${CASE:-}" = roundgrant-refutes-pr ]; then
+  run_ruling_refutes_pr
+  exit 0
+fi
 
 run_ruling_no_match_row() {
   local name="$1" row="$2" prefix="$3"
@@ -4800,7 +4813,7 @@ grep -Fq 'only one grants-bearing ruling per run' <<<"$out" || fail "roundgrant-
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-multiple-comments changed round"
 fi
 
-# A grant may live on the PR; refutations remain ticket-only.
+# A grant and a refutation may both live on the PR.
 if want roundgrant-pr; then
 setup_case roundgrant-pr
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
@@ -4808,10 +4821,7 @@ write_ruling_comment 938 'grants: round 3' 7
 out="$(bash "$TKT" "$S" --verify --ruling 938 2>"$T/stderr")" || fail "roundgrant-pr exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-pr did not finish: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-pr did not count round 3"
-setup_case roundgrant-refutes-pr
-bash "$TKT_STATE" "$S" set round 2 >/dev/null
-write_ruling_comment 939 'refutes: P1 base.txt:1' 7
-expect_fix_grant_refused refutes-on-pr issue 939
+run_ruling_refutes_pr
 fi
 
 # Legacy states use the latest available review-verdict timestamp.
