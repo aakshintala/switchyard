@@ -190,8 +190,11 @@ def mutants_label_values(value):
     return labels
 
 
-def option_values(args, value_flags, short_values, targets):
-    """Return positional args, selected option values and a malformed bit."""
+def option_values(args, value_flags, short_values, targets, spans=None):
+    """Return positional args, selected option values and a malformed bit.
+
+    spans, when given, collects the (first, last) token index of each value.
+    """
     positionals = []
     found = []
     malformed = False
@@ -199,6 +202,7 @@ def option_values(args, value_flags, short_values, targets):
     i = 0
     while i < len(args):
         token = args[i]
+        start, count = i, len(found)
         if options_done:
             positionals.append(token)
         elif token == "--":
@@ -238,14 +242,10 @@ def option_values(args, value_flags, short_values, targets):
                 j += 1
         else:
             positionals.append(token)
+        if spans is not None and len(found) > count:
+            spans.append((start, i))
         i += 1
     return positionals, found, malformed
-
-
-def has_repo_override(args):
-    _, found, malformed = option_values(
-        args, GH_VALUE_FLAGS, {"R": "repo"}, {"repo"})
-    return malformed or bool(found)
 
 
 GITHUB_REMOTE = re.compile(
@@ -268,6 +268,25 @@ def own_repo_values(cwd, repos):
         return True
     own = origin_repo(cwd)
     return len(repos) == 1 and own is not None and repos[0] == own
+
+
+def without_own_repo(cwd, args, short_values):
+    """args minus a lone -R/--repo naming origin's repo, or None to refuse.
+
+    short_values names the command's other short value flags, so a flag value
+    that looks like -R is not taken for a repo flag.
+    """
+    spans = []
+    _, found, malformed = option_values(
+        args, GH_VALUE_FLAGS, dict(short_values, R="repo"), {"repo"}, spans)
+    if malformed or not own_repo_values(cwd, [value for _, value in found]):
+        return None
+    if not found:
+        return args
+    first, last = spans[0]
+    if not args[first].startswith(("-R", "--repo")):
+        return None
+    return args[:first] + args[last + 1:]
 
 
 def create_pr_allowed(args, branch, cwd):
@@ -511,7 +530,10 @@ def pr_comment_body_allowed(cwd, args):
 
 
 def pr_action_allowed(cwd, branch, action, args):
-    if has_repo_override(args):
+    short = {"edit": {"t": "title", "b": "body", "F": "body-file"},
+             "comment": {"b": "body", "F": "body-file"}}.get(action, {})
+    args = without_own_repo(cwd, args, short)
+    if args is None:
         return False
     if action == "edit":
         valid, explicit = parse_pr_edit(args)
@@ -586,7 +608,8 @@ def pr_view_allowed(cwd, branch, args):
 
 
 def issue_comment_allowed(cwd, branch, args):
-    if has_repo_override(args):
+    args = without_own_repo(cwd, args, {"b": "body", "F": "body-file"})
+    if args is None:
         return False
     requested, valid = parse_target(
         args, True, {"body", "body-file", "repo"},
