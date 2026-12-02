@@ -400,8 +400,9 @@ GH_NO_PR=1 no_opinion 'gh pr view 17'
 GH_HEAD=other-branch no_opinion 'gh pr view 17'
 PATH="$BASE_PATH" no_opinion 'gh pr view' "$T/outside" 'lane-allow: not-lane-worktree'
 
-# A repo flag is allowed on gh pr view and gh pr create only when it names
-# the origin remote's GitHub repo, in https or ssh form.
+# A repo flag is allowed on gh pr view, create, edit, comment and ready and
+# gh issue comment only when it names the origin remote's GitHub repo, in
+# https or ssh form.
 for origin in https://github.com/owner/repo.git https://github.com/owner/repo \
   git@github.com:owner/repo.git ssh://git@github.com/owner/repo.git; do
   git -C "$REPO" remote add origin "$origin" || fail "cannot add origin $origin"
@@ -420,14 +421,37 @@ for origin in https://github.com/owner/repo.git https://github.com/owner/repo \
   no_opinion 'gh pr create --repo owner/repo --head another-branch'
   no_opinion 'gh pr create --repo owner/repo --label bug'
   no_opinion 'gh pr create --repo'
-  # Other repo-scoped PR commands keep refusing any repo flag.
-  no_opinion 'gh pr edit --repo owner/repo --title title'
+  allow 'gh pr edit --repo owner/repo --title title'
+  allow 'gh pr edit 17 -R owner/repo -b body'
+  allow 'gh pr edit -Rowner/repo --title title'
+  allow 'gh pr comment 17 --repo owner/repo --body comment'
+  allow 'gh pr comment -R owner/repo -b comment'
+  allow 'gh pr ready --repo=owner/repo'
+  allow 'gh pr ready -R owner/repo 17'
+  allow 'gh issue comment 42 --repo owner/repo --body comment'
+  allow 'gh issue comment -R owner/repo 42 -b comment'
+  no_opinion 'gh pr edit --repo other/repo --title title'
+  no_opinion 'gh pr edit -R owner/repo -R owner/repo --title title'
+  no_opinion 'gh pr edit --title title --repo'
+  no_opinion 'gh pr edit -t -R owner/repo -b body'
+  no_opinion 'gh pr comment 17 --repo other/repo --body comment'
+  no_opinion 'gh pr comment 17 --repo owner/repo --repo owner/repo --body comment'
+  no_opinion 'gh pr comment 17 --body comment -R'
+  no_opinion 'gh pr ready -R other/repo'
+  no_opinion 'gh pr ready --repo owner/repo --repo=owner/repo'
+  no_opinion 'gh pr ready --repo'
+  no_opinion 'gh pr ready --undo -R owner/repo'
+  no_opinion 'gh issue comment 42 --repo other/repo --body comment'
+  no_opinion 'gh issue comment 42 -R owner/repo -R owner/repo --body comment'
+  no_opinion 'gh issue comment 42 --body comment --repo'
   git -C "$REPO" remote remove origin || fail 'cannot remove origin'
 done
 for origin in https://gitlab.com/owner/repo.git /srv/git/owner/repo.git; do
   git -C "$REPO" remote add origin "$origin" || fail "cannot add origin $origin"
   no_opinion 'gh pr create --repo owner/repo'
   no_opinion 'gh pr view --repo owner/repo'
+  no_opinion 'gh pr edit --repo owner/repo --title title'
+  no_opinion 'gh issue comment 42 --repo owner/repo --body comment'
   git -C "$REPO" remote remove origin || fail 'cannot remove origin'
 done
 
