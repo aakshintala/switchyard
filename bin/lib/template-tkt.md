@@ -69,6 +69,7 @@ Briefs you send:
 
 Preflight and plan:
 - `Flaky test:` and `Flaky tests:` tickets (owner ruling 2026-10-15, #1460 comment 6205839732): the ticket's repro is the plan on the short path: no planner, no Verifier, report "plan: skipped (short path)". "Cause: open" is deliberate: the repro test picks among the candidates. At most one review; CI checks the rest. Flakes in one crate share a lane.
+- Repro loops (fiber #5303): a session-starting test refuses any Fiber ancestor, a job's own commands included. Loop it as a job gate: `tkt-job <state> --slot reproN --brief ~/.agents/bin/lib/brief-repro.md --gate '<Narrowed-runs prebuild> && for i in $(seq 20); do echo "RUN $i"; <env> cargo nextest run -p main --test <bin> <test> || exit 1; done'`.
 - Planning path: a ticket with `needs-plan` runs preflight and planner, then one advisory Verifier round. Without the label, skip preflight, planner and Verifier; write the plan from the ticket. `--no-preflight` remains accepted but does not override the label.
 - Always, skip path included: the output-text grep covers `*.snap`, `copy_package(` and `package("<name>"` for provider packages, and `crates/main/src/completion_tests.rs` for CLI or completion.
 - A plan carries a `Base: <full sha>` line (planning skill). Its Files sweep adds binary tests pinning event-kind lists for a new per-session event; a new dependency gets `cargo deny check` on a scratch branch in preflight.
