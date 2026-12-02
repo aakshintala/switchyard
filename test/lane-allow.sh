@@ -537,6 +537,10 @@ printf 'brief\n' >"$JOB_RUN/brief.md"
 printf 'brief\n' >"$REPO/brief.md"
 printf 'outside\n' >"$T/outside-brief.md"
 JOB="$HOME/.agents/bin/tkt-job"
+# The run directory must be the --run of the lane's launch record, keyed by
+# the state's worktree=; with no record, tkt-job is refused.
+no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
+write_launch_record "tkt-start --run $JOB_RUN --branch feature-2125 --worktree $REPO"
 allow "$JOB $JOB_STATE --slot lane --brief $JOB_RUN/brief.md --gate-from-plan --model openai/gpt-5.5:medium"
 allow "$JOB $JOB_STATE --slot rebase1 --template $REPO/brief.md KEY=value FILE=@brief.md --expect-commits --out-file $JOB_RUN/out.md"
 allow "$JOB $JOB_STATE --slot lane --resume job-1 --prompt brief.md --gate-from-plan"
@@ -566,7 +570,19 @@ JOB_MOVED_STATE="$JOB_RUN/moved.state"
 write_lane_state "$JOB_MOVED_STATE" "$REPO" feature-2125
 printf 'run=%s\n' "$T/job-other-run" >>"$JOB_MOVED_STATE"
 no_opinion "$JOB $JOB_MOVED_STATE --slot lane --out-file $T/job-other-run/out.md"
+# A state the lane wrote in a directory of its choosing, naming that
+# directory as its run, does not make it a path root.
+mkdir -p "$T/self-run"
+write_lane_state "$T/self-run/x.state" "$REPO" feature-2125
+printf 'run=%s\n' "$T/self-run" >>"$T/self-run/x.state"
+no_opinion "$JOB $T/self-run/x.state --slot lane --out-file $T/self-run/out.md"
 PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-job $JOB_STATE --slot lane --brief brief.md"
+# A record whose --run differs from the state's run is refused too.
+write_launch_record "tkt-start --run $T/job-other-run --branch feature-2125 --worktree $REPO"
+no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
+write_launch_record "tkt-start --branch feature-2125 --worktree $REPO"
+no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
+rm -rf "$HOME/.cache/agents/lane-launch"
 
 # tkt-start runs before the worktree exists, so its check uses the host launch record.
 START_TARGET="$T/allowed/start-2137"

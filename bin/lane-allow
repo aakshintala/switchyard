@@ -771,6 +771,22 @@ def start_model_suffix(tail):
     return True
 
 
+def launch_record_argv(worktree):
+    """The tkt-start argv bin/boxlaunch.sh recorded for worktree, or None."""
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    record_name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
+    record_path = os.path.join(home, ".cache", "agents", "lane-launch", record_name)
+    try:
+        with open(record_path, encoding="utf-8") as source:
+            record = json.load(source)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not (isinstance(record, dict) and list(record) == ["argv"]
+            and isinstance(record["argv"], list)):
+        return None
+    return record["argv"]
+
+
 def tkt_start_allowed(args):
     # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs,
     # plus trailing --model ROLE=ID pairs.
@@ -785,18 +801,9 @@ def tkt_start_allowed(args):
     if lane_worktree_root(worktree) is None:
         return False
 
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    record_name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
-    record_path = os.path.join(home, ".cache", "agents", "lane-launch", record_name)
-    try:
-        with open(record_path, encoding="utf-8") as source:
-            record = json.load(source)
-    except (OSError, UnicodeError, ValueError):
+    recorded = launch_record_argv(worktree)
+    if recorded is None:
         return False
-    if not (isinstance(record, dict) and list(record) == ["argv"]
-            and isinstance(record["argv"], list)):
-        return False
-    recorded = record["argv"]
     if list(args[:len(recorded)]) != recorded:
         return False
     if not start_model_suffix(args[len(recorded):]):
@@ -933,12 +940,22 @@ def tkt_job_allowed(cwd, args):
         return False
     if lane_state_branch(cwd, state) is None:
         return False
-    # tkt-start writes the state as <run>/<name>.state. Requiring that keeps
-    # a state from naming some other run directory for the paths below.
+    # The run directory is a path root below, so it must be the one this
+    # lane was launched with: the --run in bin/boxlaunch.sh's launch record,
+    # keyed by the state's worktree= as tkt-start got it. tkt-start writes
+    # the state as <run>/<name>.state. A state the lane wrote itself can't
+    # name a run directory of its choosing.
     run = state_value(state, "run", cwd)
-    if not run:
+    worktree = state_value(state, "worktree", cwd)
+    if not run or not worktree:
+        return False
+    recorded = launch_record_argv(worktree)
+    recorded_run = only_value(recorded, "--run") if recorded is not None else None
+    if not isinstance(recorded_run, str) or not os.path.isabs(recorded_run):
         return False
     run = os.path.realpath(run if os.path.isabs(run) else os.path.join(cwd, run))
+    if run != os.path.realpath(recorded_run):
+        return False
     state_path = state if os.path.isabs(state) else os.path.join(cwd, state)
     if run != os.path.dirname(os.path.realpath(state_path)):
         return False
