@@ -370,7 +370,7 @@ run_plan verify
 expect_verdict "TKT tkt-plan QUESTIONS log=*" "open questions stop"
 grep -Fq 'Which fallback applies when the primary path is missing?' <<<"$OUT" || fail "QUESTIONS prints the first question"
 grep -Fq 'Should the planner resume automatically after a plan-check failure?' <<<"$OUT" || fail "QUESTIONS prints the second question"
-grep -Fq "resolve each from the ticket or a surveyor answer on it, then rerun tkt-plan $S verify; for a question neither settles, report BLOCKED with the question for surveyor" <<<"$OUT" || fail "QUESTIONS routes the reader to the ticket or surveyor"
+grep -Fq "resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun tkt-plan $S verify; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor" <<<"$OUT" || fail "QUESTIONS routes the reader to the ticket or surveyor"
 grep -Fq "then rerun tkt-plan $S verify" <<<"$OUT" || fail "QUESTIONS prints the verify route"
 expect_plan_verdict questions "$(cat "$CDIR/base")" "open questions stop"
 [ -z "$(state_get verifier_round)" ] || fail "QUESTIONS does not spend a Verifier round"

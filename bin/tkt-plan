@@ -624,7 +624,7 @@ do_verify() {
   fi
   questions="$(plan_open_questions "$plan")"
   if [ -n "$questions" ]; then
-    printf -v questions_route 'resolve each from the ticket or a surveyor answer on it, then rerun tkt-plan %q verify; for a question neither settles, report BLOCKED with the question for surveyor' "$state"
+    printf -v questions_route 'resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun tkt-plan %q verify; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor' "$state"
     if [ "$check_mode" -eq 1 ]; then emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"; fi
     clear_verdict
     plan_verdict_write "$tkt_state" "$state" questions "$base" "$plan" "$worktree"

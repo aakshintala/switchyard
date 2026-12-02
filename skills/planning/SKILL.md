@@ -72,7 +72,7 @@ Done when every section is filled under its own heading, every hit of the Files 
 
 Run this step only when the ticket has the `needs-plan` label. Otherwise, set the plan from the ticket with `tkt-plan <state> set <plan>` and go to step 4. Set and post default to no Verifier; `--no-verifier` remains accepted.
 
-A plan with open design questions still stops at `QUESTIONS`; resolve each from the ticket or a surveyor answer on it, then rerun `tkt-plan <state> verify`; for a question neither settles, report BLOCKED with the question for surveyor. This is separate from the advisory Verifier result.
+A plan with open design questions still stops at `QUESTIONS`; resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun `tkt-plan <state> verify`; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor. This is separate from the advisory Verifier result.
 
 For a `needs-plan` ticket, run `tkt-plan <state> verify` once after the plan is written. It checks the base and `plan-check`, then runs one advisory Verifier round and saves its report. `PLAN-OK` and `LINES` are both recorded; `LINES` does not block setting or posting the plan or dispatching the lane. Missing, stale or unconfirmed Verifier results do not lock `set` or `post`. Do not require a confirm round or run another Verifier round in this path. When the lane finds an open design choice, it adds `needs-plan` with a one-line reason and stops.
 
@@ -89,7 +89,7 @@ Read advisory `LINES` findings and record any useful correction or ruling in the
 | --- | --- | --- |
 | `tkt-build ROUND-LIMIT` | `tkt-build` is the wrong phase after round one, not a spent review budget | continue with `tkt-fix <state> --verify` or `tkt-ship <state>` |
 | `tkt-fix ROUND-LIMIT` | the round limit is reached; a fresh fix or any resume except a NEEDS_CONTEXT job needs a grant | resume a NEEDS_CONTEXT job without a grant; otherwise pass a ruling with `grants: round <next round>` through `--ruling` before another fix round |
-| `tkt-plan verify QUESTIONS` | the plan lists unanswered design or acceptance choices | resolve each from the ticket or a surveyor answer on it, then rerun `tkt-plan <state> verify`; for a question neither settles, report BLOCKED with the question for surveyor |
+| `tkt-plan verify QUESTIONS` | the plan lists unanswered design or acceptance choices | resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun `tkt-plan <state> verify`; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor |
 
 
 Done when the plan passes `plan-check` and `plan-gate`, and, on a `needs-plan` ticket, the one advisory Verifier round has returned `PLAN-OK` or `LINES`.
