@@ -358,6 +358,7 @@ if [ "$verify" -eq 1 ] && [ -z "$verify_since" ]; then
 fi
 if [ "$check_mode" -ne 1 ]; then mkdir -p "$run"; fi
 round="$(t get round 2>/dev/null || printf '0')"; case "$round" in ''|*[!0-9]*) round=0;; esac
+grant_previous_round="$round"
 fixslot="$(t get fixslot 2>/dev/null || printf '0')"; case "$fixslot" in ''|*[!0-9]*) fixslot=0;; esac
 part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
 if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
@@ -1461,8 +1462,23 @@ else
     [ -z "$aborted_head" ] || record_round_head "$aborted_head"
     if [ "$jrc" -eq 1 ]; then # an abnormal end closes the slot without a round
       # ...except a failed gate rerun on a collected fix: that judges the round.
-      if [[ "$gate_retry_note" == gateRetry=exit=[1-9]* ]] && [ "$round_granted" -eq 0 ]; then
-        round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+      if [[ "$gate_retry_note" == gateRetry=exit=[1-9]* ]]; then
+        if [ "$round_granted" -eq 0 ]; then
+          round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+        fi
+      elif [ "$grant_dispatch" -eq 1 ]; then
+        case "$(head -n 1 "$tmp/job.out")" in
+          "TKT tkt-job CONCERNS "*|"TKT tkt-job NO-COMMITS "*|"TKT tkt-job GATE-RETRY-PENDING "*) ;;
+          *)
+            # An ordinary abnormal end closes the slot but does not spend the
+            # grant. Keep grant.<round> above the restored round so it remains
+            # reusable; the existing grant record also prevents a duplicate
+            # grant journal entry on retry.
+            round="$grant_previous_round"
+            t set round "$round"
+            t set "fix_round.$knum.grant" ""
+            ;;
+        esac
       fi
       close_slot "$knum"
       shead="$(t get head 2>/dev/null || true)"

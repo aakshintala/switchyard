@@ -4820,15 +4820,14 @@ printf 'ask' >"$T/jobmode"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 1 ] || fail "roundgrant-retry first run exited $run_rc, want ASK: $out"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ASK' || fail "roundgrant-retry first run did not stop abnormally: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-retry dispatched fix did not consume round 3"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-retry abnormal end counted a round"
 [ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-retry did not retain grant.3"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.4.grant)" ] || fail "roundgrant-retry retained the failed slot's grant marker"
 printf 'done' >"$T/jobmode"
-: >"$T/calls.log"
-run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = 2 ] || fail "roundgrant-retry reused comment exited $run_rc, want 2: $out"
-grep -Fq 'TKT tkt-fix RULING-REFUSED reason=reused comment=921' <<<"$out" || fail "roundgrant-retry did not refuse its spent grant: $out"
-! grep -q '^job|' "$T/calls.log" || fail "roundgrant-retry reused a spent grant to dispatch"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-retry reuse changed round"
+out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || fail "roundgrant-retry second run exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-retry did not rerun FIX-OK: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-retry did not count round 3"
+[ "$(grep -c ' grants round 3$' "$CDIR/tkt.journal")" = 1 ] || fail "roundgrant-retry repeated the grant journal entry"
 fi
 
 # A new grant for a round still open under its recorded grant is round-open, not reused;
