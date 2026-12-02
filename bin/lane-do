@@ -15,6 +15,39 @@ no_opinion() {
   exit 1
 }
 
+# Append one JSON line per refusal to a per-user log, mode 600, rotated to
+# .1 past 1 MiB. Best effort: a logging failure never changes the outcome.
+log_refusal() {
+  python3 -I -c '
+import json, os, sys, time
+os.umask(0o077)
+root = os.environ.get("XDG_CACHE_HOME", "")
+if not root.startswith("/"):
+    home = os.environ.get("HOME", "")
+    if not home.startswith("/"):
+        sys.exit(0)
+    root = os.path.join(home, ".cache")
+directory = os.path.join(root, "agents")
+os.makedirs(directory, mode=0o700, exist_ok=True)
+path = os.path.join(directory, "lane-do-refusals.jsonl")
+try:
+    if os.path.getsize(path) >= 1048576:
+        os.replace(path, path + ".1")
+except FileNotFoundError:
+    pass
+line = json.dumps({
+    "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "cwd": sys.argv[1],
+    "kind": sys.argv[2],
+    "argv": sys.argv[3:],
+}) + "\n"
+fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "a") as log:
+    log.write(line)
+' "$PWD" "$@" </dev/null >/dev/null 2>&1 || :
+}
+
 script_path="$0"
 case "$script_path" in */*) ;; *) script_path="$(command -v "$script_path")" || no_opinion ;; esac
 while [ -L "$script_path" ]; do
@@ -31,10 +64,12 @@ if [ "$?" -ne 0 ]; then
   fi
   case "$allow_reason" in
     *'lane-allow: not-lane-worktree'*)
+      log_refusal not-lane-worktree "$@"
       echo "lane-do: not in a lane worktree: $PWD" >&2
       exit 1
       ;;
     *'lane-allow: rule-refused'*)
+      log_refusal rule-refused "$@"
       echo "lane-do: lane-allow refused this command's arguments (a rule covers this command). Do not run it directly: fix the arguments or report the refusal." >&2
       exit 1
       ;;

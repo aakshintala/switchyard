@@ -70,6 +70,9 @@ export TKT_SHIP_CALLS="$T/tkt-ship-calls"
 export INBOX_CALLS="$T/inbox-calls" INBOX_STDIN="$T/inbox-stdin"
 # A temporary HOME holds the installed commands that lane-allow trusts.
 export HOME="$T/home"
+# lane-do's refusal log goes here, never to the real cache.
+export XDG_CACHE_HOME="$T/cache"
+REFUSAL_LOG="$XDG_CACHE_HOME/agents/lane-do-refusals.jsonl"
 mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
 printf '#!/usr/bin/env bash\necho ran >>"$TKT_SHIP_CALLS"\n' >"$HOME/.agents/bin/tkt-ship"
@@ -907,6 +910,35 @@ lane_do_not_worktree_refuse() {
 mkdir -p "$REPO/subdir"
 lane_do_not_worktree_refuse "$T/outside" "$HOME/.agents/bin/tkt-ship" "$SHIP_STATE"
 lane_do_not_worktree_refuse "$REPO/subdir" "$HOME/.agents/bin/tkt-build" "$LANE_STATE"
+
+# Each refusal appended one JSON line: time, cwd, kind and argv as a list.
+python3 -I - "$REFUSAL_LOG" "$(cd "$REPO" && pwd)" "$(cd "$REPO/subdir" && pwd)" \
+  "$HOME/.agents/bin/tkt-build" "$LANE_STATE" <<'PY' || fail 'lane-do refusal log differed'
+import json, os, stat, sys
+path, repo, subdir, build, state = sys.argv[1:]
+assert stat.S_IMODE(os.stat(path).st_mode) == 0o600, oct(os.stat(path).st_mode)
+rows = [json.loads(line) for line in open(path)]
+assert [r["kind"] for r in rows] == ["rule-refused"] * 3 + ["not-lane-worktree"] * 2, rows
+assert rows[0]["argv"] == ["git", "push", "origin", "main"], rows[0]
+assert rows[0]["cwd"] == repo, rows[0]
+assert rows[-1] == {"time": rows[-1]["time"], "cwd": subdir, "kind": "not-lane-worktree", "argv": [build, state]}, rows[-1]
+assert all(len(r["time"]) == 20 and r["time"].endswith("Z") for r in rows), rows
+PY
+
+# Past the 1 MiB cap the log rolls over to .1 and starts again.
+head -c 1048576 /dev/zero >"$REFUSAL_LOG"
+(cd "$REPO" && "$LANE_DO" git push origin main) >/dev/null 2>&1
+[ "$(wc -c <"$REFUSAL_LOG.1" | tr -d ' ')" = 1048576 ] || fail 'lane-do refusal log did not roll over at the cap'
+[ "$(wc -l <"$REFUSAL_LOG" | tr -d ' ')" = 1 ] || fail 'lane-do refusal log did not restart after rollover'
+
+# A logging failure leaves the exit status and message unchanged.
+REAL_XDG_CACHE_HOME="$XDG_CACHE_HOME"
+export XDG_CACHE_HOME="$T/cache-blocked"
+printf 'not a directory\n' >"$XDG_CACHE_HOME"
+lane_do_rule_refuse git push origin main
+lane_do_not_worktree_refuse "$T/outside" "$HOME/.agents/bin/tkt-ship" "$SHIP_STATE"
+[ -f "$XDG_CACHE_HOME" ] || fail 'lane-do refusal log replaced a blocking file'
+export XDG_CACHE_HOME="$REAL_XDG_CACHE_HOME"
 
 if "$LANE_DO" >"$T/push-out" 2>"$T/push-err"; then
   fail 'lane-do accepted no arguments'
