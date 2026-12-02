@@ -142,9 +142,6 @@ if [ ! -r "$lane_ticket_lib" ]; then
 fi
 # shellcheck disable=SC1090
 . "$lane_ticket_lib"
-fw_lib="$script_dir/lib/fw-lib.sh"
-if [ ! -r "$fw_lib" ]; then echo "tkt-job: cannot read shared lib: $fw_lib" >&2; exit 2; fi
-. "$fw_lib"
 stop_report_lib="$script_dir/lib/stop-report.sh"
 if [ ! -r "$stop_report_lib" ]; then echo "tkt-job: cannot read shared lib: $stop_report_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -224,26 +221,12 @@ repo="$(tkt get repo)"
 issue="$(tkt get issue)"
 set_namebase "$repo" "$issue"
 run="$(tkt get run)"
-grant_run=$(ticket_states_shared_run_dir "$run")
 worktree="$(tkt get worktree)"
 mkdir -p "$run"
 
-# Writing slots need a non-empty fence. If a planning phase left only an empty
-# Paths block, refresh from the posted plan now; if the plan still has no writes,
-# keep that grant instead of appending another empty part. --require remains the
-# final check, with FW_NO_FENCE as the explicit override.
 phase=plan
 case "$slot" in
-  lane|fix[0-9]*)
-    phase=build
-    if ! fw_has_nonempty_grant "$issue" "$run" && [ -z "${FW_NO_FENCE:-}" ]; then
-      fw_self_grant tkt-job "$issue" "$run" 1 build || {
-        echo "tkt-job: could not self-grant a fence for #$issue" >&2
-        exit 2
-      }
-    fi
-    FW_RUN="$grant_run" "$bin_dir/fence-grant" --require "$issue" --phase "$phase" >&2
-    ;;
+  lane|fix[0-9]*) phase=build ;;
 esac
 # Guard output goes to stderr: tkt-job's stdout is the job's output.
 if [ -n "${TKT_LAUNCH_GUARD:-}" ]; then

@@ -31,7 +31,7 @@
 #        6. With --inbox, pipe `ruling RULING-<issue>-<n> for #<issue>
 #        posted: <url>; copy: <path>` on stdin to inbox-send in this
 #        script's own directory. The line never starts with `RULING-`,
-#        which inbox-drain reads as closing an ask.
+#        which the inbox reader treats as closing an ask.
 #        --run and --inbox are checked before step 1 (they must exist and
 #        be writable); a missing one exits 1 with nothing posted, so a
 #        precondition never leaves a comment without a copy. --run is not

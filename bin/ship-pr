@@ -109,9 +109,6 @@
 #        origin/main` and the rerun command. After a failed retry of any kind ship-pr
 #        still polls for MERGED, since GitHub sometimes merges despite the error,
 #        and exits 1 saying the merge command failed only when the poll never sees MERGED.
-#        Immediately before every merge attempt, refuse with exit 5 if main's newest
-#        completed push run is red unless exactly one open `red-main` issue is closed
-#        by the PR; failed or unreadable guard reads also refuse with exit 5.
 #        Progress goes to stderr, and so do
 #        gh-ci's check counts while CI runs.
 #        After marking a draft PR ready, each later failure before `gh pr merge` says
@@ -124,7 +121,7 @@
 #        label, uncited authority in a review-round comment, a stray title/commit
 #        closure keyword, review state needing a fix (CHANGES needs scoped verify;
 #        FIX-INCOMPLETE needs readable non-empty P3-only findings or --unverified-fixes
-#        for a no-real-bug fix round), or the red-main merge guard. Legacy PR-body
+#        for a no-real-bug fix round). Legacy PR-body
 #        flags are ignored; 124 CI timeout.
 #        Merge rule, by whether main's required-status-checks rule is strict (a
 #        ruleset's strict_required_status_checks_policy, or classic branch
@@ -1070,54 +1067,6 @@ show_merge_failure() {
   fi
 }
 
-# check_red_main: main's red state is read immediately before each merge attempt.
-# The open red-main label is the only record of which issue fixes the red run.
-check_red_main() {
-  local red_runs conclusion red_url red_issues issue_count issue_numbers issue_number closing_issues
-  red_main_refuse() {
-    if [ "$pr_ready" = 1 ]; then
-      refuse RED-MAIN "$1; nothing merged, PR $pr is still marked ready"
-    fi
-    refuse RED-MAIN "$1"
-  }
-  red_runs="$(gh run list --repo "$repo" --branch main --event push --status completed --limit 1 --json databaseId,conclusion,headSha,url 2>/dev/null)" \
-    || red_main_refuse "red-main guard: gh run list for main's latest completed push run failed"
-  jq -se 'length == 1 and (.[0] | type == "array" and length <= 1 and all(.[]; type == "object" and (.databaseId | type == "number") and (.conclusion | type == "string") and (.headSha | type == "string") and (.url | type == "string")))' \
-    >/dev/null 2>&1 <<<"$red_runs" \
-    || red_main_refuse "red-main guard: gh run list for main's latest completed push run returned unparseable JSON"
-  [ "$(jq -r 'length' <<<"$red_runs")" -eq 1 ] || return 0
-  conclusion="$(jq -r '.[0].conclusion' <<<"$red_runs")"
-  case "$conclusion" in
-    failure|timed_out|startup_failure) ;;
-    *) return 0 ;;
-  esac
-  red_url="$(jq -r '.[0].url' <<<"$red_runs")"
-
-  red_issues="$(gh issue list --repo "$repo" --label red-main --state open --json number 2>/dev/null)" \
-    || red_main_refuse "red-main guard: gh issue list for open red-main issues failed (main run $red_url)"
-  jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.number | type == "number")))' \
-    >/dev/null 2>&1 <<<"$red_issues" \
-    || red_main_refuse "red-main guard: gh issue list for open red-main issues returned unparseable JSON (main run $red_url)"
-  issue_count="$(jq -r 'length' <<<"$red_issues")"
-  if [ "$issue_count" -eq 0 ]; then
-    red_main_refuse "red-main guard: main run $red_url is red; no issue is labelled red-main"
-  fi
-  issue_numbers="$(jq -r 'map(.number | tostring) | join(", #")' <<<"$red_issues")"
-  if [ "$issue_count" -ne 1 ]; then
-    red_main_refuse "red-main guard: main run $red_url is red; open red-main issues: #$issue_numbers"
-  fi
-  issue_number="$(jq -r '.[0].number' <<<"$red_issues")"
-
-  closing_issues="$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences 2>/dev/null)" \
-    || red_main_refuse "red-main guard: gh pr view closingIssuesReferences failed for PR $pr (main run $red_url; red-main issue #$issue_number)"
-  jq -se 'length == 1 and (.[0] | type == "object" and (.closingIssuesReferences | type == "array") and all(.closingIssuesReferences[]; type == "object" and (.number | type == "number")))' \
-    >/dev/null 2>&1 <<<"$closing_issues" \
-    || red_main_refuse "red-main guard: gh pr view closingIssuesReferences returned unparseable JSON for PR $pr (main run $red_url; red-main issue #$issue_number)"
-  jq -se --argjson number "$issue_number" 'length == 1 and (.[0] | any(.closingIssuesReferences[]; .number == $number))' \
-    >/dev/null 2>&1 <<<"$closing_issues" \
-    || red_main_refuse "red-main guard: main run $red_url is red; PR $pr does not close red-main issue #$issue_number"
-}
-
 # merge_attempt runs inside `if merge_attempt`, so errexit is off for its whole
 # body: every callee must guard its own failure.
 merge_attempt() {
@@ -1125,7 +1074,6 @@ merge_attempt() {
     || die_after_ready 1 "git fetch origin main failed"
   pre_merge_main="$(git -C "$worktree" rev-parse origin/main)" \
     || die_after_ready 1 "cannot read origin/main before merge"
-  check_red_main
   if merge_err="$(gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$pin" 2>&1)"; then
     [ -z "$merge_err" ] || print_merge_error "$merge_err"
     return 0

@@ -69,9 +69,6 @@ ln -s "$REAL_BIN/fill-brief" "$T/bin/fill-brief" || fail "symlink fill-brief"
 ln -s "$REAL_BIN/tkt-state" "$T/bin/tkt-state" || fail "symlink tkt-state"
 ln -s "$REAL_BIN/tkt-fix" "$T/bin/tkt-fix" || fail "symlink tkt-fix"
 ln -s "$REAL_BIN/lib" "$T/bin/lib" || fail "symlink lib"
-ln -s "$REAL_BIN/fence-grant" "$T/bin/fence-grant" || fail "symlink fence-grant"
-# Lane and fix slots need a fence grant (test/tkt-job.sh covers that); these cases test the fix flow.
-export FW_NO_FENCE="test/tkt-fix.sh exercises the fix flow, not the fence"
 
 # Stub tkt-job: $T/jobmode holds done (commit fix.txt with "fixed-<n>", a
 # per-call counter, exit 0), pushed (exit 0, no commit: the job pushed
@@ -2306,7 +2303,6 @@ if want fix-gate-fallback; then
 # moves scratch files, so this assertion pins the guard that runs before its gate.
 setup_case fix-gate-fallback-gate-script
 mkdir -p "$T/tmp/delegate-jobs" "$T/no-system-jobs"
-printf 'Grant 1\n\nTicket: 529\nPart: 1\nPaths:\n- fix.txt\nRanges: none\n' >"$CDIR/run/fiber-529-fence-grant-test.md"
 printf 'test brief\n' >"$T/gate-test-brief.md"
 cat >"$T/bin/delegate" <<EOF
 #!/usr/bin/env bash
