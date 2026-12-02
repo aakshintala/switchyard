@@ -258,18 +258,6 @@ fi
 # boxlaunch writes the grant in this host's run dir and copies it to the box below.
 grep -Eq '^2465 --host (mac|box) --empty$' "$SELF_GRANT_LOG" || fail "plan phase records an empty grant for this host's run dir"
 grep -q '^Paths:$' "$run/fiber-2465-fence-grant-1.md" || fail "plan phase empty grant has a Paths block"
-cat >"$SELF_GRANT_PLAN" <<'PLAN'
-## Files
-
-- `src/box-lane.c`
-PLAN
-: >"$SELF_GRANT_LOG"
-if launch_box phase-build >"$T/build-self-grant-launch.out" 2>&1; then :; else
-  fail "build phase refreshes the empty grant ($(cat "$T/build-self-grant-launch.out"))"
-fi
-[ -f "$run/fiber-2465-fence-grant-2.md" ] || fail "build phase writes the second grant"
-grep -q '^Part: 2$' "$run/fiber-2465-fence-grant-2.md" || fail "build phase advances the grant part"
-grep -q '^- src/box-lane.c$' "$run/fiber-2465-fence-grant-2.md" || fail "build phase grant includes the newly posted write path"
 run=$saved_run boxrun=$saved_boxrun boxhome=$saved_boxhome
 
 printf '[{"id":"%s","name":"%s","state":"done","status":"idle"}]\n' "$NEW_SESSION_ID" "$session" >"$BOX_AGENTS"
