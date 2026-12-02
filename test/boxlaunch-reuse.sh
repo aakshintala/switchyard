@@ -418,16 +418,16 @@ else
   fail "phase-build-relaunch-lanecheck-reports-already-retired (launch failed: $out)"
 fi
 
-# The launch cap includes LIVE Claude/delegate lanes on Box and muse, plus
-# LIVE PI-BOX pidfile lanes. PI-MAC lanes do not consume Box capacity.
+# The launch cap counts only live lane sessions (including idle sessions) on
+# Box or muse, plus LIVE PI-BOX pidfile lanes. PI-MAC lanes do not consume Box capacity.
 prepare_run cap-default
 printf '[]\n' >"$BOX_AGENTS"
 : >"$STOP_LOG"; : >"$LAUNCH_LOG"
 {
-  for i in $(seq 1 6); do printf 'LIVE %s box lane-%s working/busy\n' "$i" "$i"; done
-  for i in $(seq 7 11); do printf 'LIVE %s muse lane-%s working/busy\n' "$i" "$i"; done
-  printf '12 PI-BOX LIVE STATUS: RUNNING\n'
-  printf '99 PI-MAC LIVE STATUS: RUNNING\n'
+  for i in $(seq 1 6); do printf 'SLOT %s box lane-%s\n' "$i" "$i"; done
+  for i in $(seq 7 11); do printf 'SLOT %s muse lane-%s\n' "$i" "$i"; done
+  printf 'LIVE PI-BOX 12 STATUS: RUNNING\n'
+  printf 'LIVE PI-MAC 99 STATUS: RUNNING\n'
 } >"$BOX_LANE_OUTPUT"
 if out=$(launch_box 2>&1); then cap_rc=0; else cap_rc=$?; fi
 if [ "$cap_rc" = 2 ] && printf '%s\n' "$out" | grep -Fq '12 box lanes are live' \
@@ -441,8 +441,8 @@ prepare_run cap-raised
 printf '[]\n' >"$BOX_AGENTS"
 : >"$STOP_LOG"; : >"$LAUNCH_LOG"
 {
-  for i in $(seq 1 6); do printf 'LIVE %s box lane-%s working/busy\n' "$i" "$i"; done
-  for i in $(seq 7 12); do printf 'LIVE %s muse lane-%s working/busy\n' "$i" "$i"; done
+  for i in $(seq 1 6); do printf 'SLOT %s box lane-%s\n' "$i" "$i"; done
+  for i in $(seq 7 12); do printf 'SLOT %s muse lane-%s\n' "$i" "$i"; done
 } >"$BOX_LANE_OUTPUT"
 if out=$(FW_TEST_BOX_LANES=13 launch_box 2>&1); then raised_rc=0; else raised_rc=$?; fi
 if [ "$raised_rc" = 0 ] && [ "$(wc -l <"$LAUNCH_LOG" | tr -d ' ')" = 1 ]; then
@@ -455,8 +455,8 @@ prepare_run cap-eleven
 printf '[]\n' >"$BOX_AGENTS"
 : >"$STOP_LOG"; : >"$LAUNCH_LOG"
 {
-  for i in $(seq 1 6); do printf 'LIVE %s box lane-%s working/busy\n' "$i" "$i"; done
-  for i in $(seq 7 11); do printf 'LIVE %s muse lane-%s working/busy\n' "$i" "$i"; done
+  for i in $(seq 1 6); do printf 'SLOT %s box lane-%s\n' "$i" "$i"; done
+  for i in $(seq 7 11); do printf 'SLOT %s muse lane-%s\n' "$i" "$i"; done
 } >"$BOX_LANE_OUTPUT"
 if out=$(launch_box 2>&1); then eleven_rc=0; else eleven_rc=$?; fi
 if [ "$eleven_rc" = 0 ] && [ "$(wc -l <"$LAUNCH_LOG" | tr -d ' ')" = 1 ]; then
@@ -506,6 +506,24 @@ if DELEGATE_JOB_ID=job-1748 DELEGATE_JOB_CHAIN='root-1748 job-1748' launch_box >
   ok launch-clears-delegate-job-env
 else
   fail "launch-clears-delegate-job-env (env=$(cat "$LAUNCH_LOG.env") out=$(cat "$T/job-env.out"))"
+fi
+
+# A PARKED lane relaunch can reuse boxlaunch with its generated resume brief.
+prepare_run parked-brief-override
+printf '[]\n' >"$BOX_AGENTS"
+cp "$run/fiber-2465-orchestrator-brief.md" "$run/fiber-2465-parked-brief.md"
+rm "$run/fiber-2465-orchestrator-brief.md"
+: >"$STOP_LOG"; : >"$LAUNCH_LOG"; : >"$BOX_LANE_OUTPUT"
+if FW_LANECHECK_BRIEF="$run/fiber-2465-parked-brief.md" launch_box phase-build >"$T/parked-brief-launch.out" 2>&1; then
+  parked_brief_rc=0
+else
+  parked_brief_rc=$?
+fi
+if [ "$parked_brief_rc" = 0 ] && [ "$(wc -l <"$LAUNCH_LOG" | tr -d ' ')" = 1 ] \
+    && grep -Fq 'fiber-2465-build-' "$LAUNCH_LOG"; then
+  ok parked-resume-uses-existing-boxlauncher-brief-override
+else
+  fail "parked-resume-uses-existing-boxlauncher-brief-override (rc=$parked_brief_rc; $(cat "$T/parked-brief-launch.out"))"
 fi
 
 # On a Linux box run locally (no BOX_SSH, no FW_BOX_HOME), an unset USER

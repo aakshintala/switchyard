@@ -43,7 +43,21 @@ case " $* " in
     cat "$STUBD/issue-comments-4271" 2>/dev/null || echo '[]'
     exit 0
     ;;
+  *" repos/example/project/issues/3004/comments "*)
+    cat "$STUBD/spec-comments" 2>/dev/null || echo '[]'
+    exit 0
+    ;;
 esac
+if [ "${1:-}" = issue ] && [ "${2:-}" = view ]; then
+  cat "$STUBD/issue-state-${3:-}" 2>/dev/null || exit 1
+  exit 0
+fi
+if [ "${1:-}" = pr ] && [ "${2:-}" = list ] \
+    && [[ " $* " == *" --repo fixture/switchyard "* ]] \
+    && [[ " $* " == *" --state merged "* ]]; then
+  cat "$STUBD/deploy-prs" 2>/dev/null || echo '[]'
+  exit 0
+fi
 if [ "${1:-}" = pr ] && [ "${2:-}" = view ]; then
   if [ -n "${GH_VIEW_SLEEP:-}" ]; then sleep "$GH_VIEW_SLEEP"; fi
   if [ -f "$STUBD/pr-view-${3:-}" ]; then
@@ -70,6 +84,20 @@ cat > "$T/stub/ssh" <<'EOF'
 #!/bin/bash
 case " $* " in
   *"claude agents"*) cat "$STUBD/cagents" 2>/dev/null || echo '[]';;
+  *"claude stop"*)
+    python3 - "$STUBD/cagents" "$*" <<'PY'
+import json, shlex, sys
+path, command = sys.argv[1:]
+try:
+    data = json.load(open(path))
+except Exception:
+    data = []
+sid = shlex.split(command)[-1]
+data = [row for row in data if row.get("id") != sid and row.get("sessionId") != sid]
+json.dump(data, open(path, "w"))
+PY
+    printf '%s\n' "${*: -1}" >> "$STUBD/park-stops"
+    ;;
   *"delegate session list"*) cat "$STUBD/dsess" 2>/dev/null || echo '{"ok":true,"sessions":[]}';;
   *"ps -eo args"*) cat "$STUBD/pending" 2>/dev/null || true;;
   *"delegate-jobs"*) cat "$STUBD/asking" 2>/dev/null || true;;
@@ -86,6 +114,41 @@ cat "$STUBD/owner-ask-list" 2>/dev/null || true
 EOF
 cat > "$T/stub/claude" <<'EOF'
 #!/bin/sh
+if [ "${1:-}" = stop ]; then
+  printf '%s\n' "$2" >> "$STUBD/park-stops"
+  python3 - "$STUBD/cagents" "$2" <<'PY'
+import json, sys
+path, sid = sys.argv[1:]
+try:
+    rows = json.load(open(path))
+except Exception:
+    rows = []
+json.dump([row for row in rows if row.get("id") != sid and row.get("sessionId") != sid],
+         open(path, "w"))
+PY
+  exit 0
+fi
+if [ "${1:-}" = --bg ] && [ "${PARK_TEST:-0}" = 1 ]; then
+  printf '%s\n' "$*" >> "$STUBD/park-claude-starts"
+  name=""
+  while [ $# -gt 0 ]; do
+    case "$1" in -n) name=$2; shift 2;; *) shift;; esac
+  done
+  count=$(wc -l < "$STUBD/park-claude-starts" | tr -d ' ')
+  sid="fresh-claude-$count"
+  python3 - "$STUBD/cagents" "$name" "$sid" <<'PY'
+import json, sys
+path, name, sid = sys.argv[1:]
+try:
+    rows = json.load(open(path))
+except Exception:
+    rows = []
+rows.append({"name": name, "id": sid, "state": "idle", "status": "idle"})
+json.dump(rows, open(path, "w"))
+PY
+  printf 'backgrounded session %s\n' "$sid"
+  exit 0
+fi
 [ "${1:-}" = agents ] && [ "${2:-}" = --json ] || exit 2
 cat "$STUBD/cagents" 2>/dev/null || echo '[]'
 EOF
@@ -101,10 +164,53 @@ fi
     echo 'stub delegate session stop: stop failed' >&2
     exit 1
   }
+  if [ "${PARK_TEST:-0}" = 1 ]; then
+    printf '%s\n' "$3" >> "$STUBD/park-stops"
+    python3 - "$STUBD/mac-dsess" "$3" <<'PY'
+import json, sys
+path, sid = sys.argv[1:]
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {"ok": True, "sessions": []}
+data["sessions"] = [row for row in data.get("sessions", []) if row.get("id") != sid]
+json.dump(data, open(path, "w"))
+PY
+  fi
   exit 0
 }
+if [ "${1:-}" = session ] && [ "${2:-}" = start ] && [ "${PARK_TEST:-0}" = 1 ]; then
+  printf '%s\n' "$*|$PWD" >> "$STUBD/park-starts"
+  count=$(wc -l < "$STUBD/park-starts" | tr -d ' ')
+  sid="fresh-session-$count"
+  brief=""; model=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --brief) brief="$2"; shift 2;;
+      --model) model="$2"; shift 2;;
+      *) shift;;
+    esac
+  done
+  python3 - "$STUBD/mac-dsess" "$sid" "$model" <<'PY'
+import json, sys
+path, sid, model = sys.argv[1:]
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {"ok": True, "sessions": []}
+data.setdefault("sessions", []).append({"id": sid, "status": "idle", "activeTurnId": None,
+                                         "model": model, "lastTurn": {"terminal": "completed"}})
+json.dump(data, open(path, "w"))
+PY
+  printf '{"ok":true,"session":{"id":"%s","model":"%s"}}\n' "$sid" "$model"
+  exit 0
+fi
 [ "${1:-}" = session ] && [ "${2:-}" = list ] || exit 2
-cat "$STUBD/dsess" 2>/dev/null || echo '{"ok":true,"sessions":[]}'
+if [ "${PARK_TEST:-0}" = 1 ]; then
+  cat "$STUBD/mac-dsess" 2>/dev/null || echo '{"ok":true,"sessions":[]}'
+else
+  cat "$STUBD/dsess" 2>/dev/null || echo '{"ok":true,"sessions":[]}'
+fi
 EOF
 cat > "$T/stub/file-claim" <<'EOF'
 #!/bin/sh
@@ -132,8 +238,19 @@ cat > "$T/stub/boxstale" <<'EOF'
 #!/bin/sh
 exit 0
 EOF
+cat > "$T/stub/boxlaunch" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$STUBD/boxlaunch-calls"
+[ -n "${FW_RUN:-}" ] || exit 2
+if [ -n "${FW_BOX_LANECHECK:-}" ]; then
+  bash "$FW_BOX_LANECHECK" > "$STUBD/box-capacity-output" || exit $?
+fi
+brief=${FW_LANECHECK_BRIEF:-$FW_RUN/fiber-$1-orchestrator-brief.md}
+cat "$brief" >> "$STUBD/boxlaunch-briefs"
+exit 0
+EOF
 chmod +x "$T/stub/gh" "$T/stub/ssh" "$T/stub/claude" "$T/stub/delegate" \
-  "$T/stub/file-claim" "$T/stub/owner-ask" "$T/stub/inbox-watchers" "$T/stub/boxstale"
+  "$T/stub/file-claim" "$T/stub/owner-ask" "$T/stub/inbox-watchers" "$T/stub/boxstale" "$T/stub/boxlaunch"
 cp "$T/stub/owner-ask" "$HOME/.local/bin/owner-ask"
 chmod +x "$HOME/.local/bin/owner-ask"
 export STUBD=$T PATH=$T/stub:$PATH
@@ -2175,6 +2292,176 @@ if [ "$grc" = 0 ] && ! printf '%s' "$out" | grep -q 'ASK-OPEN'; then
 else
   fail "a-predating-ruling-comment-that-names-the-report-answers-the-ask (rc=$grc; $out)"
 fi
+# A blocker-backed PARKED lane releases its session and returns as a fresh launch.
+park_session() { # run ticket host [delegate]
+  local run=$1 ticket=$2 host=$3 sid="parked-session-$2"
+  printf '%s\t%s\t%s\tfiber-%s-build\t%s\n' "$(old 10M)" "$ticket" "$host" "$ticket" "$sid" >> "$run/roster"
+  mkdir -p "$T/worktree-$ticket"
+  printf 'issue=%s\nrepo=example/project\nworktree=%s\nrun=%s\n' \
+    "$ticket" "$T/worktree-$ticket" "$run" > "$run/fiber-$ticket.state"
+  printf 'Original brief for ticket #%s.\n' "$ticket" > "$run/fiber-$ticket-orchestrator-brief.md"
+  cat > "$run/fiber-$ticket-report.md" <<EOF
+# Parked lane report
+STATUS: PARKED blocked_on=$4
+EOF
+  if [ "$host" = mac ]; then
+    printf '{"ok":true,"sessions":[{"id":"%s","status":"idle","activeTurnId":null,"model":"muse/muse-spark-1.3-contributor"}]}\n' \
+      "$sid" > "$T/mac-dsess"
+  else
+    printf '[{"name":"fiber-%s-build","state":"idle","status":"idle","id":"%s"}]\n' \
+      "$ticket" "$sid" > "$T/cagents"
+  fi
+}
+park_tick() {
+  FW_RUN="$1" FW_SKIP_SAMPLER_CHECK=1 PARK_TEST=1 \
+    FW_LANECHECK_BOXLAUNCH="$T/stub/boxlaunch" \
+    FW_LANECHECK_SWITCHYARD_REPO=fixture/switchyard \
+    FW_LANECHECK_AGENTS_DIR="$T/agents" \
+    bash "$BIN/lanecheck" 2>&1
+}
+prepare_park_case() {
+  : > "$T/park-stops"; : > "$T/park-starts"; : > "$T/boxlaunch-calls"; : > "$T/boxlaunch-briefs"; : > "$T/box-capacity-output"
+  printf '[]' > "$T/cagents"
+  printf '{"ok":true,"sessions":[]}' > "$T/mac-dsess"
+  printf '{"ok":true,"sessions":[]}' > "$T/dsess"
+  printf '[]\n' > "$T/deploy-prs"
+  rm -f "$T/spec-comments"
+}
+park_blocker_case() { # kind, ticket, ref number
+  local kind=$1 ticket=$2 ref=$3 blocker out grc starts
+  local run; run=$(newrun "park-$kind")
+  prepare_park_case
+  blocker="$kind:example/project#$ref"
+  case "$kind" in
+    issue) printf '{"state":"OPEN"}\n' > "$T/issue-state-$ref" ;;
+    pr) printf '{"number":%s,"state":"OPEN","mergedAt":null}\n' "$ref" > "$T/pr-view-$ref" ;;
+    deploy)
+      blocker="deploy:switchyard#$ref"
+      printf '[{"number":%s,"body":"Part of #%s","mergeCommit":{"oid":"%s"}}]\n' \
+        "$((ref + 1000))" "$ref" "$PARK_MERGE_SHA" > "$T/deploy-prs"
+      ;;
+    spec) printf '[]\n' > "$T/spec-comments" ;;
+  esac
+  park_session "$run" "$ticket" mac "$blocker"
+  out=$(park_tick "$run"); grc=$?
+  if [ "$grc" -ne 0 ] || ! grep -qx "blocked_on=$blocker" "$run/fiber-$ticket.state" \
+      || [ ! -s "$run/fiber-$ticket-handoff.md" ] \
+      || [ "$(wc -l < "$T/park-stops" | tr -d ' ')" != 1 ] \
+      || [ "$(wc -l < "$T/park-starts" | tr -d ' ')" != 0 ]; then
+    fail "park-$kind-records-and-stops-before-clear (rc=$grc out=$out state=$(cat "$run/fiber-$ticket.state" 2>/dev/null) stops=$(cat "$T/park-stops"))"
+    return
+  fi
+  case "$kind" in
+    issue) printf '{"state":"CLOSED"}\n' > "$T/issue-state-$ref" ;;
+    pr) printf '{"number":%s,"state":"MERGED","mergedAt":"2026-12-02T00:00:00Z"}\n' "$ref" > "$T/pr-view-$ref" ;;
+    deploy) git -C "$T/agents" merge --ff-only "$PARK_MERGE_SHA" >/dev/null ;;
+    spec) printf '[[{"created_at":"%s","body":"RULING-%s-1 (surveyor): specification answer","user":{"login":"surveyor"}}]]\n' \
+      "$(future 1)" "$ticket" > "$T/spec-comments" ;;
+  esac
+  out=$(park_tick "$run"); grc=$?
+  out2=$(park_tick "$run"); grc2=$?
+  starts=$(wc -l < "$T/park-starts" | tr -d ' ')
+  if [ "$grc" -eq 0 ] && [ "$grc2" -eq 0 ] && [ "$starts" = 1 ] \
+      && [ "$(wc -l < "$T/park-stops" | tr -d ' ')" = 1 ] \
+      && grep -qF "$run/fiber-$ticket.state" "$run/fiber-$ticket-parked-brief.md" \
+      && grep -qF "$run/fiber-$ticket-handoff.md" "$run/fiber-$ticket-parked-brief.md" \
+      && ! grep -qx "blocked_on=$blocker" "$run/fiber-$ticket.state" \
+      && ! printf '%s\n' "$out$out2" | grep -q '^MISSING' \
+      && ! printf '%s\n' "$out$out2" | grep -Fq 'STATUS: PARKED'; then
+    ok "park-$kind-clears-and-relaunches-exactly-once"
+  else
+    fail "park-$kind-clears-and-relaunches-exactly-once (rc=$grc/$grc2 starts=$starts out=$out out2=$out2 start-log=$(cat "$T/park-starts"))"
+  fi
+}
+
+# The deploy probe uses a real merge commit that exists in the repository but
+# is not reachable from its checked-out branch until the blocker is cleared.
+mkdir -p "$T/agents"
+git -C "$T/agents" init -q
+git -C "$T/agents" config user.email lanecheck@example.invalid
+git -C "$T/agents" config user.name lanecheck-test
+git -C "$T/agents" branch -M main
+printf base > "$T/agents/base"
+git -C "$T/agents" add base
+git -C "$T/agents" commit -qm base
+PARK_BASE_SHA=$(git -C "$T/agents" rev-parse HEAD)
+git -C "$T/agents" checkout -qb deploy-fixture
+printf merged > "$T/agents/deployed"
+git -C "$T/agents" add deployed
+git -C "$T/agents" commit -qm deployed
+git -C "$T/agents" checkout -q main
+git -C "$T/agents" merge --no-ff -qm 'deploy fixture merge' deploy-fixture
+PARK_MERGE_SHA=$(git -C "$T/agents" rev-parse HEAD)
+git -C "$T/agents" reset --hard -q "$PARK_BASE_SHA"
+park_blocker_case issue 3001 3001
+park_blocker_case pr 3002 3002
+park_blocker_case deploy 3003 3003
+park_blocker_case spec 3004 3004
+
+# A PARKED report without a recognized blocker leaves the session running.
+r=$(newrun park-unrecognized); prepare_park_case; park_session "$r" 3010 mac 'nonsense:value#3010'
+out=$(park_tick "$r"); grc=$?
+if [ "$grc" -eq 0 ] && [ ! -s "$T/park-stops" ] \
+    && [ ! -e "$r/fiber-3010-handoff.md" ] \
+    && ! grep -q '^blocked_on=' "$r/fiber-3010.state" \
+    && grep -q 'parked-session-3010' "$T/mac-dsess"; then
+  ok parked-without-recognized-blocker-keeps-session
+else
+  fail "parked-without-recognized-blocker-keeps-session (rc=$grc; $out; state=$(cat "$r/fiber-3010.state"))"
+fi
+
+# Box PARKED lanes relaunch through the existing boxlauncher, not a Mac delegate.
+# The same tick's capacity probe excludes the just-stopped lane and retains any
+# other live Box session without recursively running lanecheck under its lock.
+r=$(newrun park-box); prepare_park_case
+printf '{"state":"CLOSED"}\n' > "$T/issue-state-3011"
+park_session "$r" 3011 box 'issue:example/project#3011'
+printf '%s\t3013\tbox\tfiber-3013-build\tbox-other-session\n' "$(old 10M)" >> "$r/roster"
+python3 - "$T/cagents" <<'PY'
+import json, sys
+path = sys.argv[1]
+rows = json.load(open(path))
+rows.append({"name": "fiber-3013-build", "id": "box-other-session",
+             "state": "idle", "status": "idle"})
+json.dump(rows, open(path, "w"))
+PY
+out=$(park_tick "$r"); grc=$?
+out2=$(park_tick "$r"); grc2=$?
+out3=$(park_tick "$r"); grc3=$?
+if [ "$grc" -eq 0 ] && [ "$grc2" -eq 0 ] && [ "$grc3" -eq 0 ] \
+    && [ "$(wc -l < "$T/park-stops" | tr -d ' ')" = 1 ] \
+    && [ "$(wc -l < "$T/boxlaunch-calls" | tr -d ' ')" = 1 ] \
+    && grep -qF "$r/fiber-3011.state" "$T/boxlaunch-briefs" \
+    && grep -qF "$r/fiber-3011-handoff.md" "$T/boxlaunch-briefs" \
+    && grep -qx 'SLOT 3013 box fiber-3013-build' "$T/box-capacity-output" \
+    && ! grep -q 'SLOT 3011 box fiber-3011-build' "$T/box-capacity-output"; then
+  ok parked-box-relaunches-through-snapshot-capacity-probe-once
+else
+  fail "parked-box-relaunches-through-snapshot-capacity-probe-once (rc=$grc/$grc2/$grc3; capacity=$(cat "$T/box-capacity-output"); calls=$(cat "$T/boxlaunch-calls"); out=$out / $out2 / $out3)"
+fi
+# A Mac Claude lane uses a fresh --bg session, not the delegate-session launcher.
+r=$(newrun park-mac-claude); prepare_park_case; : > "$T/park-claude-starts"
+printf '{"state":"OPEN"}\n' > "$T/issue-state-3012"
+park_session "$r" 3012 mac 'issue:example/project#3012'
+printf '{"ok":true,"sessions":[]}\n' > "$T/mac-dsess"
+printf '[{"name":"fiber-3012-build","id":"claude-session-3012","state":"idle","status":"idle"}]\n' > "$T/cagents"
+out=$(park_tick "$r"); grc=$?
+printf '{"state":"CLOSED"}\n' > "$T/issue-state-3012"
+out2=$(park_tick "$r"); grc2=$?
+out3=$(park_tick "$r"); grc3=$?
+if [ "$grc" -eq 0 ] && [ "$grc2" -eq 0 ] && [ "$grc3" -eq 0 ] \
+    && grep -qx 'parked_delegate=no' "$r/fiber-3012.state" \
+    && [ "$(wc -l < "$T/park-stops" | tr -d ' ')" = 1 ] \
+    && [ "$(wc -l < "$T/park-claude-starts" | tr -d ' ')" = 1 ] \
+    && grep -qF "$r/fiber-3012.state" "$r/fiber-3012-parked-brief.md" \
+    && grep -qF "$r/fiber-3012-handoff.md" "$r/fiber-3012-parked-brief.md" \
+    && ! printf '%s' "$out3" | grep -Fq 'STATUS: PARKED' ; then
+  ok parked-mac-claude-relaunches-as-fresh-background-session-once
+else
+  fail "parked-mac-claude-relaunches-as-fresh-background-session-once (rc=$grc/$grc2/$grc3; starts=$(cat "$T/park-claude-starts"); out=$out / $out2 / $out3)"
+fi
+
 printf '[]' > "$T/cagents"
+printf '{"ok":true,"sessions":[]}' > "$T/mac-dsess"
 
 exit "$rc"

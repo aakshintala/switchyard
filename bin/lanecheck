@@ -1,7 +1,7 @@
 #!/bin/bash
 # lanecheck — which lanes in run/roster are no longer live sessions.
 #
-#   bash bin/lanecheck            # print LIVE/MISSING per roster entry, exit 1 if any MISSING
+#   bash bin/lanecheck            # print LIVE/MISSING and SLOT per roster entry; exit 1 if MISSING
 #   bash bin/lanecheck done 3890  # retire ticket 3890's roster entries (it reported)
 #   bash bin/lanecheck done 3954:fiber-3954-plan   # retire one session only
 #   bash bin/lanecheck retired                     # list fully retired ticket lanes for claim reaping
@@ -1351,7 +1351,8 @@ def live(path):
     for r in rows:
         if isinstance(r, dict) and r.get("name"):
             names[r["name"]] = (r.get("state") or "?", r.get("status") or "?",
-                                r.get("pid") or r.get("processId"))
+                                r.get("pid") or r.get("processId"),
+                                r.get("id") or r.get("sessionId"))
     return names, None
 
 def live_muse(path):
@@ -1379,7 +1380,9 @@ def live_muse(path):
         last_turn = r.get("lastTurn") if isinstance(r.get("lastTurn"), dict) else {}
         ids[r["id"]] = (status, (last_turn.get("terminal") or "?"),
                         bool(r.get("activeTurnId")), r.get("turnCount"), last_turn,
-                        r.get("hostPid"), r.get("supervisorPid"))
+                        r.get("hostPid"), r.get("supervisorPid"),
+                        "activeTurnId" in r and r.get("activeTurnId") is None,
+                        r.get("model"), r.get("modelRuling"))
     return ids, None
 
 # ticket -> pending command line, keyed only by a fiber-<n>.state path in its
@@ -1852,7 +1855,429 @@ def state_path_from_args(args):
     return None
 
 
+BLOCKER_RE = re.compile(
+    r"(?P<kind>issue|pr|spec):(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?P<number>[1-9][0-9]*)"
+    r"|(?P<deploy>deploy:switchyard#(?P<deploy_number>[1-9][0-9]*))"
+)
+
+
+def recognized_blocker(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    match = BLOCKER_RE.fullmatch(value)
+    return value if match else None
+
+
+def lane_report_fresh(report, lane_started):
+    if not report:
+        return False
+    parked = re.match(r"^STATUS\s*:\s*PARKED\b", report[1], re.I)
+    grace = 0 if parked else 60
+    return lane_started is None or report[0] >= lane_started - grace
+
+
+def report_blocker(report):
+    if not report or not re.match(r"^STATUS\s*:\s*PARKED\b", report[1], re.I):
+        return None
+    values = set(re.findall(r"(?im)\bblocked_on\s*=\s*([^\s]+)",
+                            report[1] + "\n" + report[5]))
+    if len(values) != 1:
+        return None
+    return recognized_blocker(next(iter(values)))
+
+
+def state_set(path, key, value):
+    script = os.path.join(os.path.dirname(JOB_RECORD), "tkt-state")
+    try:
+        result = subprocess.run(["bash", script, path, "set", key, value],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=float(os.environ.get("FW_LANECHECK_STATE_TIMEOUT", "30")))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"lanecheck: cannot update {path} ({key}): {exc}", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        print(f"lanecheck: cannot update {path} ({key})" +
+              (f": {detail}" if detail else ""), file=sys.stderr)
+        return False
+    return True
+
+
+def write_atomic(path, text):
+    directory = os.path.dirname(path) or "."
+    fd, temporary = tempfile.mkstemp(prefix=".lanecheck-park.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def parked_session_names(values):
+    return {name for name in values.get("parked_sessions", "").split(",") if name}
+
+
+def record_park(ticket, state_path, values, host, sess, jid, is_delegate,
+                model, model_ruling, blocker, report):
+    if (not os.path.isfile(state_path) or values.get("issue") != ticket
+            or not recognized_blocker(blocker)):
+        return False
+    handoff = os.path.abspath(os.path.join(R, f"fiber-{ticket}-handoff.md"))
+    at_ms = str(int(report[0] * 1000))
+    body = (f"# Parked lane handoff for #{ticket}\n\n"
+            f"blocked_on={blocker}\nparked_at_ms={at_ms}\n"
+            f"state_file={os.path.abspath(state_path)}\n"
+            f"handoff_file={handoff}\n\n"
+            f"{report[5].rstrip()}\n")
+    try:
+        write_atomic(handoff, body)
+    except OSError as exc:
+        print(f"lanecheck: cannot preserve handoff for #{ticket}: {exc}", file=sys.stderr)
+        return False
+    names = parked_session_names(values)
+    names.add(sess)
+    fields = [
+        ("blocked_on_at", at_ms),
+        ("parked_sessions", ",".join(sorted(names))),
+        ("parked_session", sess),
+        ("parked_jid", jid if jid not in (None, "?") else ""),
+        ("parked_host", "box" if host == "muse" else host),
+        ("parked_handoff", handoff),
+        ("blocked_on", blocker),
+    ]
+    if is_delegate is not None:
+        fields.append(("parked_delegate", "yes" if is_delegate else "no"))
+    if model:
+        fields.append(("parked_model", model))
+    if model_ruling:
+        fields.append(("parked_model_ruling", model_ruling))
+    for key, value in fields:
+        if not state_set(state_path, key, value):
+            return False
+    return True
+
+
+def clear_park(state_path):
+    return (state_set(state_path, "blocked_on", "")
+            and state_set(state_path, "blocked_on_at", ""))
+
+
+def iso_epoch_ms(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return int(parsed.timestamp() * 1000)
+    except (ValueError, OverflowError):
+        return None
+
+
+def gh_json(args):
+    try:
+        result = subprocess.run(args, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                timeout=float(os.environ.get("FW_LANECHECK_BLOCKER_TIMEOUT", "30")))
+        return json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
+def switchyard_repo():
+    configured = os.environ.get("FW_LANECHECK_SWITCHYARD_REPO", "")
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/switchyard", configured):
+        return configured
+    agents = os.environ.get("FW_LANECHECK_AGENTS_DIR") or os.path.expanduser("~/.agents")
+    try:
+        result = subprocess.run(["git", "-C", agents, "config", "--get", "remote.origin.url"],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    remote = result.stdout.strip()
+    if result.returncode != 0:
+        return None
+    if remote.endswith(".git"):
+        remote = remote[:-4]
+    match = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$", remote)
+    return match.group(1) if match and match.group(1).split("/", 1)[1] == "switchyard" else None
+
+
+def blocker_cleared(blocker, parked_at_ms, host):
+    blocker = recognized_blocker(blocker)
+    if not blocker:
+        return False
+    match = BLOCKER_RE.fullmatch(blocker)
+    if match.group("kind") == "issue":
+        row = gh_json(["gh", "issue", "view", match.group("number"), "--repo",
+                       match.group("repo"), "--json", "state"])
+        return isinstance(row, dict) and row.get("state") == "CLOSED"
+    if match.group("kind") == "pr":
+        row = gh_json(["gh", "pr", "view", match.group("number"), "--repo",
+                       match.group("repo"), "--json", "state,mergedAt"])
+        return isinstance(row, dict) and row.get("state") in ("MERGED", "CLOSED")
+    if match.group("deploy"):
+        number = match.group("deploy_number")
+        repo = switchyard_repo()
+        if not repo:
+            return False
+        rows = gh_json(["gh", "pr", "list", "--repo", repo,
+                        "--state", "merged", "--search", f"#{number} in:body",
+                        "--limit", "100", "--json", "number,body,mergedAt,mergeCommit"])
+        if not isinstance(rows, list):
+            return False
+        commits = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("body"), str):
+                continue
+            if not re.search(r"(?<![0-9])#" + re.escape(number) + r"(?![0-9])", row["body"]):
+                continue
+            merge = row.get("mergeCommit")
+            sha = merge.get("oid") if isinstance(merge, dict) else merge
+            if isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                commits.append((row.get("mergedAt") or "", sha))
+        if not commits:
+            return False
+        sha = sorted(commits)[-1][1]
+        agents = os.environ.get("FW_LANECHECK_AGENTS_DIR") or os.path.expanduser("~/.agents")
+        if host in ("box", "muse") and LOCAL_BOX != "1":
+            command = ("git -C ~/.agents merge-base --is-ancestor "
+                       + shlex.quote(sha) + " HEAD")
+            try:
+                result = subprocess.run(
+                    [BOXSSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", BOX, command],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                return result.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+        try:
+            result = subprocess.run(["git", "-C", agents, "merge-base", "--is-ancestor",
+                                     sha, "HEAD"], stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=30)
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    if match.group("kind") == "spec":
+        if not str(parked_at_ms or "").isdigit():
+            return False
+        repo, number = match.group("repo"), match.group("number")
+        pages = gh_json(["gh", "api", "--paginate", "--slurp",
+                         f"repos/{repo}/issues/{number}/comments"])
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            return False
+        for page in pages:
+            for comment in page:
+                if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+                    continue
+                if not re.search(r"\(surveyor\)", comment["body"], re.I):
+                    continue
+                created = iso_epoch_ms(comment.get("createdAt") or comment.get("created_at"))
+                if created is not None and created > int(parked_at_ms):
+                    return True
+        return False
+    return False
+
+
+def relaunch_already_recorded(ticket, parked_at_ms, parked_sessions):
+    try:
+        parked_after = int(parked_at_ms)
+    except (TypeError, ValueError):
+        return False
+    for (number, session), (stamp, _host, _jid) in entries.items():
+        if number != ticket or session in parked_sessions:
+            continue
+        started = launched(stamp)
+        if started is not None and started * 1000 >= parked_after - 999:
+            return True
+    return False
+
+
+def stop_parked_session(host, is_delegate, session_id):
+    if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session_id):
+        return False, "no safe session id"
+    if is_delegate:
+        if host == "mac" or LOCAL_BOX == "1":
+            command = [os.environ.get("FW_DELEGATE") or os.path.expanduser("~/.local/bin/delegate"),
+                       "session", "stop", session_id]
+        else:
+            remote = "PATH=$HOME/.local/bin:$PATH delegate session stop " + shlex.quote(session_id)
+            command = [BOXSSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", BOX, remote]
+    elif host == "mac":
+        command = [os.environ.get("FW_CLAUDE") or "claude", "stop", session_id]
+    else:
+        command = [BOXSSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", BOX,
+                   "claude stop " + shlex.quote(session_id)]
+    try:
+        result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if result.returncode != 0:
+        return False, (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
+    return True, ""
+
+
+def parked_brief(ticket, state_path, handoff_path):
+    original_path = os.path.join(R, f"fiber-{ticket}-orchestrator-brief.md")
+    try:
+        original = open(original_path, encoding="utf-8").read()
+    except OSError:
+        return None
+    path = os.path.join(R, f"fiber-{ticket}-parked-brief.md")
+    text = (original.rstrip() + "\n\nPARKED LANE RESUME\n"
+            f"The lane was stopped while blocked. Read ticket state file `{os.path.abspath(state_path)}` "
+            f"and handoff file `{os.path.abspath(handoff_path)}` first. Run `tkt-start` for the "
+            "existing state before reading state fields directly; continue the saved worktree and "
+            "plan as a fresh launch.\n")
+    try:
+        write_atomic(path, text)
+    except OSError:
+        return None
+    return path
+
+
+def append_parked_roster(ticket, host, name, session_id):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(roster, "a", encoding="utf-8") as stream:
+        stream.write(f"{stamp}\t{ticket}\t{host}\t{name}\t{session_id}\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def launch_parked(ticket, state_path, values, host, sess, jid, exclude=None):
+    handoff = values.get("parked_handoff") or os.path.abspath(
+        os.path.join(R, f"fiber-{ticket}-handoff.md"))
+    brief = parked_brief(ticket, state_path, handoff)
+    if not brief:
+        return False, "cannot read the original lane brief or write the parked brief"
+    worktree = values.get("worktree", "")
+    if not os.path.isdir(worktree):
+        return False, "fresh launch needs the saved worktree"
+    if host in ("box", "muse"):
+        launcher = (os.environ.get("FW_LANECHECK_BOXLAUNCH")
+                    or os.path.join(os.path.dirname(JOB_RECORD), "boxlaunch.sh"))
+        env = dict(os.environ, FW_RUN=R, FW_LANECHECK_BRIEF=brief)
+        env["FW_BOX_LANECHECK"] = box_capacity_probe_script(exclude)
+        try:
+            result = subprocess.run(
+                ["bash", launcher, ticket], cwd=worktree, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, str(exc)
+        if result.returncode != 0:
+            return False, (result.stderr or result.stdout).strip() or f"boxlaunch exited {result.returncode}"
+        return True, ""
+
+    phase = "build"
+    match = re.match(r"^fiber-" + re.escape(ticket) + r"-(plan|build|ship)(?:-|$)", sess)
+    if match:
+        phase = match.group(1)
+    if values.get("parked_delegate") == "yes":
+        model = values.get("parked_model", "")
+        if not model:
+            return False, "Mac delegate relaunch needs the saved session model"
+        command = [os.environ.get("FW_DELEGATE") or os.path.expanduser("~/.local/bin/delegate"),
+                   "session", "start", "--model", model]
+        ruling = values.get("parked_model_ruling", "")
+        if ruling:
+            command.extend(("--model-ruling", ruling))
+        inbox = os.path.join(os.path.expanduser("~"), "flywheel-inbox")
+        command.extend(("--brief", brief, "--inbox", inbox, "--json"))
+        try:
+            result = subprocess.run(command, cwd=worktree, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, str(exc)
+        if result.returncode != 0:
+            return False, (result.stderr or result.stdout).strip() or "delegate session start failed"
+        try:
+            data = json.loads(result.stdout)
+            session = data.get("session") if isinstance(data, dict) else None
+            new_id = session.get("id") if isinstance(session, dict) else None
+            if not isinstance(new_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", new_id):
+                raise ValueError("start response has no safe session id")
+            new_name = f"fiber-{ticket}-{phase}-{new_id[:8]}"
+            append_parked_roster(ticket, "mac", new_name, new_id)
+        except (OSError, ValueError, TypeError) as exc:
+            return False, f"delegate session started but its roster row could not be recorded: {exc}"
+        return True, ""
+
+    if values.get("parked_delegate") != "no":
+        return False, "Mac launch type is unknown; refusing to guess"
+    new_name = f"fiber-{ticket}-{phase}-{os.urandom(4).hex()}"
+    prompt = f"Read {brief} and follow it."
+    command = [os.environ.get("FW_CLAUDE") or "claude", "--bg", "-n", new_name,
+               "--agent", "ticket-orchestrator", "--permission-mode", "auto", prompt]
+    try:
+        result = subprocess.run(command, cwd=worktree, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if result.returncode != 0:
+        return False, (result.stderr or result.stdout).strip() or "claude --bg fresh launch failed"
+    match = re.search(r"backgrounded(?:\s+session)?\s+([A-Za-z0-9_-]+)", result.stdout)
+    try:
+        append_parked_roster(ticket, "mac", new_name, match.group(1) if match else "?")
+    except OSError as exc:
+        return False, f"Claude session started but its roster row could not be recorded: {exc}"
+    return True, ""
+
+
+def handle_park(blocker, state_path, values, host, sess, jid, is_delegate,
+                session_id, safe_to_stop, session_live):
+    cleared = blocker_cleared(blocker, values.get("blocked_on_at"), host)
+    stopped = False
+    if session_live:
+        if not safe_to_stop:
+            print(f"WAITING PARKED {values.get('issue', '?')} {host} {sess} — "
+                  f"{blocker}; session is active or its stop state is unknown")
+            return True
+        stop_id = jid if is_delegate else session_id
+        stopped, detail = stop_parked_session(host, is_delegate, stop_id)
+        if not stopped:
+            print(f"WAITING PARKED {values.get('issue', '?')} {host} {sess} — "
+                  f"{blocker}; could not stop the session" + (f": {detail}" if detail else ""))
+            return True
+    if not cleared:
+        print(f"WAITING PARKED {values.get('issue', '?')} {host} {sess} — {blocker}; "
+              "session stopped, worktree and handoff retained")
+        return True
+    launch_host = values.get("parked_host") or ("box" if host == "muse" else host)
+    if launch_host == "mac":
+        count = mac_live_lane_count((values.get("issue"), sess) if stopped else None)
+        cap = int(os.environ.get("FW_MAC_LANES", "6"))
+        if count is None:
+            print(f"WAITING PARKED {values.get('issue', '?')} mac {sess} — "
+                  "cannot read Mac session lists, so the 6-lane cap is unknown")
+            return True
+        if count >= cap:
+            print(f"WAITING PARKED {values.get('issue', '?')} mac {sess} — "
+                  f"Mac cap reached ({count}/{cap} live sessions)")
+            return True
+    launched_ok, detail = launch_parked(values.get("issue", ""), state_path,
+                                        values, launch_host, sess, jid,
+                                        (values.get("issue", ""), sess) if stopped else None)
+    if not launched_ok:
+        print(f"WAITING PARKED {values.get('issue', '?')} {launch_host} {sess} — "
+              "blocker cleared, but fresh launch failed" + (f": {detail}" if detail else ""))
+        return True
+    if not clear_park(state_path):
+        print(f"lanecheck: fresh launch for #{values.get('issue', '?')} started, "
+              "but blocked_on could not be cleared; roster prevents a duplicate launch",
+              file=sys.stderr)
+    else:
+        print(f"RELAUNCHED {values.get('issue', '?')} {launch_host} — blocker cleared: {blocker}")
+    return True
+
+
 def ruling_comment_answers(ticket, report):
+
     """Whether a RULING comment on the ticket answers this report.
 
     The archived-ruling rule: a comment that names any of the lane's reports
@@ -2251,6 +2676,106 @@ for (n, sess), (ts, host, jid) in entries.items():
     if started is not None and (current is None or started > current[0]):
         newest_roster[n] = (started, host, sess)
 
+
+def mac_live_lane_count(exclude=None):
+    if mac is None or macmuse is None:
+        return None
+    count = 0
+    for (ticket, session), (stamp, host, jid) in entries.items():
+        if exclude == (ticket, session):
+            continue
+        if host != "mac" or entry_is_retired(ticket, session, jid, stamp, done, done_sess):
+            continue
+        if session in mac:
+            count += 1
+            continue
+        if jid in ("", "?"):
+            continue
+        if jid in macmuse:
+            count += 1
+            continue
+        if len([sid for sid in macmuse if sid.startswith(jid)]) == 1:
+            count += 1
+    return count
+
+
+def box_capacity_probe_script(exclude=None):
+    """Reuse this tick's snapshots instead of recursively taking its wake lock."""
+    script = os.path.join(tmp, "box-capacity-probe.sh")
+    snapshot = os.path.join(tmp, "box-capacity-snapshot.txt")
+    lines = []
+    unknown = False
+    live_starts = {}
+    recorded_retirements = set(done) | {ticket for ticket, _session in done_sess}
+    active_tickets = set()
+
+    for (ticket, session), (stamp, host, jid) in entries.items():
+        if entry_is_retired(ticket, session, jid, stamp, done, done_sess):
+            continue
+        active_tickets.add(ticket)
+        if host not in ("box", "muse"):
+            continue
+        if host == "box":
+            if box is None:
+                unknown = True
+                continue
+            is_live = session in box
+        else:
+            if muse is None:
+                unknown = True
+                continue
+            if not jid or jid == "?":
+                unknown = True
+                continue
+            is_live = jid in muse or any(sid.startswith(jid) for sid in muse)
+        if not is_live:
+            continue
+        started = launched(stamp)
+        if started is not None:
+            live_starts[ticket] = max(started, live_starts.get(ticket, 0))
+        if exclude != (ticket, session):
+            lines.append(f"SLOT {ticket} {host} {session}")
+
+    pi_path = os.path.join(tmp, "box-pi.tsv")
+    try:
+        with open(pi_path, encoding="utf-8") as source:
+            for row in source:
+                fields = row.rstrip("\n").split("\t", 3)
+                if fields[0] in ("UNREACHABLE", "UNKNOWN", "ERROR"):
+                    unknown = True
+                elif len(fields) == 4:
+                    ticket, state, pid_mtime, status = fields
+                    if ticket in recorded_retirements and ticket not in active_tickets:
+                        continue
+                    try:
+                        pid_mtime = float(pid_mtime)
+                    except ValueError:
+                        pid_mtime = None
+                    started = live_starts.get(ticket)
+                    if pid_mtime is not None and started is not None and started > pid_mtime:
+                        continue
+                    lines.append(f"{state} PI-BOX {ticket} {status}")
+    except OSError:
+        unknown = True
+
+    if unknown:
+        try:
+            count = max(1, int(os.environ.get("FW_BOX_LANES", "12")))
+        except ValueError:
+            count = 12
+        lines.extend(f"SLOT 0 box capacity-unknown-{index}" for index in range(count))
+    write_atomic(snapshot, "".join(line + "\n" for line in lines))
+    lanecheck = os.path.join(os.path.dirname(JOB_RECORD), "lanecheck")
+    body = ("#!/bin/bash\n"
+            'if [ "${1:-}" = done ]; then\n'
+            f"  exec bash {shlex.quote(lanecheck)} \"$@\"\n"
+            "fi\n"
+            f"cat {shlex.quote(snapshot)}\n")
+    write_atomic(script, body)
+    os.chmod(script, 0o700)
+    return script
+
+
 # A tkt-ship RETIRE line is final only when the last report belongs to this
 # roster generation and its recorded PR is confirmed merged. The matching lane
 # is retired below, after the normal hold and active-job checks, through this
@@ -2289,6 +2814,29 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
     if entry_is_retired(n, sess, jid, ts, done, done_sess):
         continue
     active_roster_tickets.add(n)
+    state_path = state_path_for(n)
+    state_values = state_values_for(state_path)
+    parked_sessions = parked_session_names(state_values)
+    blocker = recognized_blocker(state_values.get("blocked_on"))
+    if blocker and relaunch_already_recorded(n, state_values.get("blocked_on_at"), parked_sessions):
+        clear_park(state_path)
+        state_values = state_values_for(state_path)
+        parked_sessions = parked_session_names(state_values)
+        blocker = None
+    lane_started = launched(ts)
+    rep = reported.get(n)
+    fresh = lane_report_fresh(rep, lane_started)
+    if not blocker and sess in parked_sessions:
+        continue
+    reported_blocker = report_blocker(rep) if (
+        fresh and newest_roster.get(n, (None, None, None))[2] == sess) else None
+    if reported_blocker and not blocker:
+        if record_park(n, state_path, state_values, host, sess, jid, None,
+                       None, None, reported_blocker, rep):
+            state_values = state_values_for(state_path)
+            parked_sessions = parked_session_names(state_values)
+            blocker = recognized_blocker(state_values.get("blocked_on"))
+    park_target = bool(blocker and sess == (state_values.get("parked_session") or sess))
     # A delegate lane is looked up by its session id (column 5), a Claude lane
     # by its session name (column 4). `deleg` holds which machine's delegate
     # store the id lives in, or None for a Claude session, and every branch
@@ -2328,18 +2876,45 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         hits = [k for k in names if k.startswith(key)]
         if len(hits) == 1:
             key = hits[0]
-    if key in names:
+        elif len(hits) > 1 and blocker and park_target:
+            print(f"WAITING PARKED {n} {host} {sess} — {blocker}; delegate session id is ambiguous")
+            continue
+    session_live = key in names
+    if not session_live and blocker and park_target:
+        is_delegate = state_values.get("parked_delegate") == "yes"
+        if handle_park(blocker, state_path, state_values, host, sess, jid,
+                       is_delegate, None, False, False):
+            continue
+    if session_live:
         working, turns, last_turn = True, None, {}
         explicit_roots = ()
         if deleg:
-            state, status, working, turns, last_turn, host_pid, supervisor_pid = names[key]
+            state, status, working, turns, last_turn, host_pid, supervisor_pid, active_known, session_model, session_ruling = names[key]
             explicit_roots = (host_pid, supervisor_pid)
+            safe_to_stop = active_known and state.lower() == "idle"
         else:
-            state, status, pid = names[key]
+            state, status, pid, session_id = names[key]
             explicit_roots = (pid,)
-            # A Claude lane's "no active turn" is `status == "busy"` being
-            # false, exactly what `activeTurnId` says for a muse lane.
+            session_model = None
+            session_ruling = None
+            active_known = status != "?"
+            # A Claude lane reports an idle status only when its turn is clear.
             working = status == "busy"
+            safe_to_stop = (status == "idle" and isinstance(session_id, str)
+                            and re.fullmatch(r"[A-Za-z0-9_-]+", session_id) is not None)
+        if blocker and park_target:
+            metadata_ok = True
+            if state_values.get("parked_delegate") not in ("yes", "no"):
+                metadata_ok = state_set(state_path, "parked_delegate", "yes" if deleg else "no") and metadata_ok
+            if session_model and not state_values.get("parked_model"):
+                metadata_ok = state_set(state_path, "parked_model", session_model) and metadata_ok
+            if session_ruling and not state_values.get("parked_model_ruling"):
+                metadata_ok = state_set(state_path, "parked_model_ruling", session_ruling) and metadata_ok
+            state_values = state_values_for(state_path)
+            safe_to_stop = safe_to_stop and metadata_ok
+            if host == "mac" and deleg and not state_values.get("parked_model"):
+                safe_to_stop = False
+        print(f"SLOT {n} {host} {sess}")
         # Which delegate store a wake for this lane would run against. `deleg`
         # is None for a Claude lane but its jobs still live on its own host, so
         # the remedy lines below cannot key on `deleg` alone without printing
@@ -2428,6 +3003,11 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         finished_jobs = [job for job in lane_record["finished"]
                          if finished_job_key(job) not in lane_record["consumed_jobs"]]
         lane_record["finished"] = finished_jobs
+        if blocker and park_target:
+            if handle_park(blocker, state_path, state_values, host, sess, jid,
+                           bool(deleg), session_id if not deleg else None,
+                           safe_to_stop and ps_ok and not current_jobs, True):
+                continue
         turn_lines = None
         turn_started_ms = turn_ended_ms = None
         status_lines = []
@@ -2487,7 +3067,7 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         # itself is working.
         lane_started = launched(ts)
         rep = reported.get(n)
-        fresh = rep and (lane_started is None or rep[0] >= lane_started - 60)
+        fresh = lane_report_fresh(rep, lane_started)
         # Which report the rulings say they answered, when any of this ticket's
         # rulings says so at all. A ticket whose rulings are all older than
         # bin/ruled.sh's stamping carries no trailer, and for those the time

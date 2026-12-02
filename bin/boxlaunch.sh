@@ -60,16 +60,16 @@ sync_roster() {
     fi
   fi
 }
-b=$run/fiber-$n-orchestrator-brief.md
+b=${FW_LANECHECK_BRIEF:-$run/fiber-$n-orchestrator-brief.md}
 [ -f "$b" ] || { echo "no brief $b" >&2; exit 2; }
-# Refuse when the Box is at capacity. Claude and delegate lanes use LIVE lines
-# with the host in column 3; PI-BOX pidfile lanes use ticket, PI-BOX, LIVE.
+# Refuse when the Box is at capacity. SLOT counts live Claude and delegate
+# sessions; PI-BOX pidfile lanes count only while their pidfile is LIVE.
 # PI-MAC lanes do not run on this Box and do not consume its slots.
 cap=${FW_BOX_LANES:-12}
 lc_out=$(FW_RUN="$run" bash "${FW_BOX_LANECHECK:-$script_dir/lanecheck}" 2>/dev/null || true)
 live_box=$(printf '%s\n' "$lc_out" | awk '
-  ($1 == "LIVE" && ($3 == "box" || $3 == "muse")) ||
-  ($2 == "PI-BOX" && $3 == "LIVE") { n++ }
+  ($1 == "SLOT" && ($3 == "box" || $3 == "muse")) ||
+  ($1 == "LIVE" && $2 == "PI-BOX") { n++ }
   END { print n + 0 }
 ')
 if [ "$live_box" -ge "$cap" ]; then
