@@ -8,9 +8,9 @@ fi
 
 no_opinion() {
   if [ "${1:-}" = worktree-add ]; then
-    echo 'lane-do: lane-allow had no opinion; run lane-do tkt-start to create a ticket worktree, or run the command without lane-do to send it to the reviewer' >&2
+    echo 'lane-do: lane-allow has no rule for this command (not a denial); run lane-do tkt-start to create a ticket worktree, or run the command directly and the normal permission reviewer decides' >&2
   else
-    echo 'lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer' >&2
+    echo 'lane-do: lane-allow has no rule for this command (not a denial); run the command directly and the normal permission reviewer decides' >&2
   fi
   exit 1
 }
