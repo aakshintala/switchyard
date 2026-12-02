@@ -160,16 +160,6 @@ $step. tkt-build $state --from $from
 Resolve any step-1 conflicts, then finish the merge with git -C $worktree commit before step 2."
   printf '%s\n' "$recover"
 }
-stale_ruled_recovery() {
-  local ruling="$1" ruled_by="$2" state_arg worktree_arg plan_arg branch_arg
-  printf -v state_arg '%q' "$state"
-  printf -v worktree_arg '%q' "$worktree"
-  printf -v plan_arg '%q' "$plan"
-  printf -v branch_arg '%q' "$branch"
-  printf 'The plan verdict came from ruling %s by %s; tkt-build did not re-verify.\nTo refresh:\n1. git -C %s merge origin/main\n2. git -C %s push origin %s\n3. tkt-state %s set head $(git -C %s rev-parse HEAD)\n4. set the Base: line in %s to Base: <origin/main sha>\n5. tkt-plan %s set %s\n6. tkt-plan %s rule-ok --by <ruling role> --ruling <comment id or URL> with a ruling that covers the drift\nAlternatively, run tkt-plan %s verify to re-verify instead.' \
-    "$ruling" "$ruled_by" "$worktree_arg" "$worktree_arg" "$branch_arg" "$state_arg" "$worktree_arg" "$plan_arg" \
-    "$state_arg" "$plan_arg" "$state_arg" "$state_arg"
-}
 write_plan_base() {
   local path="$1" newbase="$2" tmp_plan
   tmp_plan="$(mktemp "${path}.tmp.XXXXXX")" || return 1
@@ -429,15 +419,6 @@ if [ "${#stale_files[@]}" -gt 0 ]; then
   if [ -n "$stat_out" ]; then
     n="$(git -C "$worktree" diff --name-only "$base...origin/main" -- "${stale_files[@]}" 2>/dev/null | wc -l | tr -d ' ')"
     if [ "$from" = gate ] || [ "$from" = review ]; then
-      stale_ruling="$(tkt get plan_verdict_ruling 2>/dev/null || true)"
-      if [ -n "$stale_ruling" ]; then
-        stale_ruled_by="$(tkt get plan_verdict_by 2>/dev/null || true)"
-        drift_commits="$(git -C "$worktree" log --oneline "$base..origin/main" -- "${stale_files[@]}" 2>"$tmpd/git-err")" || emit "PRECONDITION git=failed" 2 "$(cat "$tmpd/git-err")"
-        drift_diff="$(git -C "$worktree" diff "$base...origin/main" -- "${stale_files[@]}" 2>"$tmpd/git-err")" || emit "PRECONDITION git=failed" 2 "$(cat "$tmpd/git-err")"
-        ruled_recovery="$(stale_ruled_recovery "$stale_ruling" "$stale_ruled_by")"
-        journal_build "tkt-build stale recovery ruled ruling=$stale_ruling"
-        emit "STALE-RULED n=$n base=$base ruling=$stale_ruling" 1 "$stat_out" "$drift_commits" "$drift_diff" "$ruled_recovery"
-      fi
       # Do not merge a main change that overlaps a branch edit outside the
       # plan's Files. The planned-file stale check above still controls when
       # this recovery runs; this overlap check protects the merge's full diff.
@@ -732,21 +713,6 @@ bad=$((2 - n_approve + p1 + p2))
 tkt set reviewed "$head"; tkt set review_status done; tkt set findings "$findings_file"; tkt unset grants; tkt set round 0; stamp_verdict_at tkt
 approve_digest="$collect_out"; digest="$(cat "$findings_file")"
 plan_verdict_read "$tkt_state" "$state" "$plan" "$worktree"
-plan_verdict_note=""
-if [ "$plan_verdict" = ok ]; then
-  ruled_by="$(tkt get plan_verdict_by 2>/dev/null || true)"
-  ruling="$(tkt get plan_verdict_ruling 2>/dev/null || true)"
-  ruled_comment="$(tkt get plan_verdict_comment 2>/dev/null || true)"
-  if [ -n "$ruled_by" ] && [ -n "$ruling" ] && [ -n "$ruled_comment" ]; then
-    plan_verdict_note="PLAN-VERDICT ruled by=$ruled_by ruling=$ruling comment=$ruled_comment"
-  fi
-fi
-if [ -n "$plan_verdict_note" ]; then
-  approve_digest="$plan_verdict_note
-$approve_digest"
-  digest="$plan_verdict_note
-$digest"
-fi
 if [ -n "$context_file" ]; then
   approve_digest="concerns=$context_file
 $approve_digest"

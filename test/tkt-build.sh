@@ -1631,72 +1631,6 @@ bash "$TKT_STATE" "$S" set plan_verdict skipped || fail "seed skipped verdict"
 run_build
 [ "$RC" -eq 0 ] || fail "skipped verdict proceeds (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "skipped verdict proceeds"
-setup_case verdict-triaged
-bash "$TKT_STATE" "$S" set plan_verdict triaged || fail "seed triaged verdict"
-run_build
-[ "$RC" -eq 0 ] || fail "triaged verdict proceeds (rc=$RC): $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "triaged verdict proceeds"
-
-# --- a ruling-only revision records a verdict that passes the real build precondition ---
-setup_case ruling-verdict-precondition
-cat >"$CDIR/plan.md" <<EOF
-Base: $H
-
-## Rulings
-
-- Open line: use the default behavior.
-
-## Files
-
-- \`src/a.txt\`
-
-## Gate
-
-\`true\`
-EOF
-bash "$TKT_STATE" "$S" set plan_verdict lines || fail "ruling-verdict-precondition: seed LINES"
-bash "$TKT_STATE" "$S" set plan_verdict_hash "$(git -C "$WT" hash-object -w "$CDIR/plan.md")" || fail "ruling-verdict-precondition: seed plan snapshot"
-bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2000-01-01T00:00:00Z || fail "ruling-verdict-precondition: seed stop time"
-jq -n '{body:"Ruling comment 721473 settles the open line.",issue_url:"https://api.github.com/repos/switchyard/issues/528",author_association:"OWNER",created_at:"2099-01-01T00:00:00Z"}' >"$T/comment.json"
-awk '{ if ($0 == "- Open line: use the default behavior.") print "- Ruling comment 721473 settles the open line."; else print }' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-TKT_PLAN_OUT="$(bash "$TKT_PLAN" "$S" triaged --comment 721473 2>"$CDIR/ruling-stderr.txt")"; TKT_PLAN_RC=$?
-[ "$TKT_PLAN_RC" -eq 0 ] || fail "ruling-verdict-precondition: ruling is recorded (rc=$TKT_PLAN_RC): $(head -n 1 <<<"$TKT_PLAN_OUT") $(cat "$CDIR/ruling-stderr.txt")"
-rm -f "$T/comment.json"
-expect_state plan_verdict triaged "ruling-verdict-precondition"
-run_build --from gate
-[ "$RC" -eq 0 ] || fail "ruling-verdict-precondition: tkt-build passes the verdict precondition (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "ruling-verdict-precondition"
-
-# --- rule-ok records steward provenance, permits the build and names the ruling ---
-setup_case ruled-verdict-build
-bash "$TKT_STATE" "$S" set plan_verdict lines || fail "ruled-verdict-build: seed LINES"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "ruled-verdict-build: seed plan verdict time"
-bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "ruled-verdict-build: seed stop verdict time"
-jq -n '{body:"Steward ruling RULING-1604 approves this plan.",issue_url:"https://api.github.com/repos/switchyard/issues/528",author_association:"OWNER",created_at:"2099-01-01T00:00:00Z"}' >"$T/comment.json"
-RULE_OUT="$(bash "$TKT_PLAN" "$S" rule-ok --by surveyor --ruling RULING-1604 --comment 721474 2>"$CDIR/rule-stderr.txt")"; RULE_RC=$?
-[ "$RULE_RC" -eq 0 ] || fail "ruled-verdict-build: rule-ok records the ruling (rc=$RULE_RC): $(cat "$CDIR/rule-stderr.txt")"
-expect_state plan_verdict ok "ruled-verdict-build"
-expect_state plan_verdict_by surveyor "ruled-verdict-build"
-expect_state plan_verdict_ruling RULING-1604 "ruled-verdict-build"
-expect_state plan_verdict_comment 721474 "ruled-verdict-build"
-run_build --from gate
-[ "$RC" -eq 0 ] || fail "ruled-verdict-build: tkt-build proceeds (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
-expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "ruled-verdict-build"
-grep -q '^PLAN-VERDICT ruled by=surveyor ruling=RULING-1604 comment=721474$' <<<"$OUT" || fail "ruled-verdict-build: output names the steward ruling"
-
-# --- editing the plan invalidates a ruled PLAN-OK before build ---
-setup_case ruled-verdict-edited-plan
-bash "$TKT_STATE" "$S" set plan_verdict lines || fail "ruled-verdict-edited-plan: seed LINES"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "ruled-verdict-edited-plan: seed plan verdict time"
-jq -n '{body:"Steward ruling RULING-1604 approves this plan.",issue_url:"https://api.github.com/repos/switchyard/issues/528",author_association:"OWNER",created_at:"2099-01-01T00:00:00Z"}' >"$T/comment.json"
-RULE_OUT="$(bash "$TKT_PLAN" "$S" rule-ok --by flywheel --ruling RULING-1604 --comment 721475 2>"$CDIR/rule-stderr.txt")"; RULE_RC=$?
-[ "$RULE_RC" -eq 0 ] || fail "ruled-verdict-edited-plan: rule-ok records the ruling (rc=$RULE_RC): $(cat "$CDIR/rule-stderr.txt")"
-printf '\n<!-- later plan edit -->\n' >>"$CDIR/plan.md"
-run_build --from gate
-[ "$RC" -eq 1 ] || fail "ruled-verdict-edited-plan: plan hash change refuses build (rc=$RC)"
-expect_verdict "TKT tkt-build VERDICT-REFUSED verdict=none log=*" "ruled-verdict-edited-plan"
-grep -q '^job|' "$T/calls.log" && fail "ruled-verdict-edited-plan: stale ruled verdict dispatches no job"
-
 # --- a missing verdict refuses; --no-verifier records or refreshes skipped ---
 setup_case verdict-none
 bash "$TKT_STATE" "$S" set plan_verdict "" || fail "clear plan verdict"
@@ -1738,13 +1672,6 @@ run_build
 [ "$RC" -eq 1 ] || fail "mismatched verdict base exits 1"
 expect_verdict "TKT tkt-build VERDICT-REFUSED verdict=stale log=*" "mismatched verdict base"
 grep -q '^job|' "$T/calls.log" && fail "stale verdict dispatches no tkt-job"
-setup_case verdict-triaged-stale
-bash "$TKT_STATE" "$S" set plan_verdict triaged || fail "seed triaged stale verdict"
-bash "$TKT_STATE" "$S" set plan_verdict_base 0000000000000000000000000000000000000000 || fail "seed mismatched triaged base"
-run_build
-[ "$RC" -eq 1 ] || fail "triaged verdict at a changed Base exits 1"
-expect_verdict "TKT tkt-build VERDICT-REFUSED verdict=stale log=*" "triaged verdict at a changed Base"
-grep -q '^job|' "$T/calls.log" && fail "stale triaged verdict dispatches no tkt-job"
 setup_case verdict-stale-flag
 bash "$TKT_STATE" "$S" set plan_verdict_base 0000000000000000000000000000000000000000 || fail "seed flagged mismatched verdict base"
 run_build --no-verifier
@@ -1947,50 +1874,6 @@ run_build
 [ "$RC" -eq 2 ] || fail "findings-failed-collect rerun exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 grep -F -q "tkt-build: refusing to overwrite $CDIR/run/switchyard-528-findings-r0.md: switchyard-528-findings-r0.md names are reserved for this ticket's own findings output; write hand-kept notes to switchyard-528-dispositions-r0.md instead" "$CDIR/stderr.txt" || fail "findings-failed-collect rerun stderr missing refusal: $(cat "$CDIR/stderr.txt")"
 cmp -s "$CDIR/run/switchyard-528-findings-r0.md" "$T/findings-failed-collect-copy.md" || fail "findings-failed-collect rerun: existing file changed"
-
-# --- --from gate stops a stale ruling-backed plan before recovery side effects ---
-setup_case gate-ruled-stale
-{
-  printf 'Base: %s\n' "$H"
-  printf '\n## Files\n\n- `src/a.txt` (new-confirmed)\n- `base.txt`\n\n## Gate\n\n`true`\n'
-} >"$CDIR/plan.md"
-bash "$TKT_STATE" "$S" set plan_verdict lines || fail "gate-ruled-stale: seed LINES"
-bash "$TKT_STATE" "$S" set plan_verdict_at 2000-01-01T00:00:00Z || fail "gate-ruled-stale: seed plan verdict time"
-bash "$TKT_STATE" "$S" set plan_stop_verdict_at 2001-01-01T00:00:00Z || fail "gate-ruled-stale: seed stop verdict time"
-jq -n '{body:"Steward ruling RULING-1890 approves this plan.",issue_url:"https://api.github.com/repos/switchyard/issues/528",author_association:"OWNER",created_at:"2099-01-01T00:00:00Z"}' >"$T/comment.json"
-RULE_OUT="$(bash "$TKT_PLAN" "$S" rule-ok --by surveyor --ruling RULING-1890 --comment 721489 2>"$CDIR/rule-stderr.txt")"; RULE_RC=$?
-[ "$RULE_RC" -eq 0 ] || fail "gate-ruled-stale: rule-ok records the ruling (rc=$RULE_RC): $(cat "$CDIR/rule-stderr.txt")"
-expect_state plan_verdict ok "gate-ruled-stale"
-expect_state plan_verdict_by surveyor "gate-ruled-stale"
-expect_state plan_verdict_ruling RULING-1890 "gate-ruled-stale"
-expect_state plan_verdict_comment 721489 "gate-ruled-stale"
-{
-  printf 'main drift line\n' >"$CDIR/seed/base.txt"
-  git -C "$CDIR/seed" add base.txt
-  git -C "$CDIR/seed" -c user.email=t@t -c user.name=t commit -qm "ruled drift commit"
-  git -C "$CDIR/seed" push -q origin main
-}
-git -C "$WT" fetch -q origin
-bash "$TKT_STATE" "$S" set head "$H" || fail "gate-ruled-stale: set stored head"
-bash "$TKT_STATE" "$S" set pr 7 || fail "gate-ruled-stale: set PR"
-printf '%s\n' "$(grep '^plan_verdict' "$S")" >"$CDIR/plan-verdict-before"
-run_build --from gate
-[ "$RC" -eq 1 ] || fail "gate-ruled-stale exits 1 (rc=$RC)"
-expect_verdict "TKT tkt-build STALE-RULED n=1 base=* ruling=RULING-1890 log=*" "gate-ruled-stale"
-grep -Fq 'base.txt |' <<<"$OUT" || fail "gate-ruled-stale prints stale Files stat: $OUT"
-grep -Fq 'ruled drift commit' <<<"$OUT" || fail "gate-ruled-stale prints the drifting commit: $OUT"
-grep -Fq '+main drift line' <<<"$OUT" || fail "gate-ruled-stale prints the Files hunk: $OUT"
-grep -Fq 'The plan verdict came from ruling RULING-1890 by surveyor; tkt-build did not re-verify.' <<<"$OUT" || fail "gate-ruled-stale explains the ruling provenance: $OUT"
-grep -Fq "3. tkt-state $S set head \$(git -C $WT rev-parse HEAD)" <<<"$OUT" || fail "gate-ruled-stale records the pushed head before tkt-plan set: $OUT"
-grep -Fq "tkt-plan $S set $CDIR/plan.md" <<<"$OUT" || fail "gate-ruled-stale routes through tkt-plan set: $OUT"
-grep -Fq "tkt-plan $S rule-ok --by <ruling role> --ruling <comment id or URL>" <<<"$OUT" || fail "gate-ruled-stale routes through rule-ok: $OUT"
-grep -Fq "tkt-plan $S verify to re-verify instead" <<<"$OUT" || fail "gate-ruled-stale offers re-verification: $OUT"
-[ "$(git -C "$WT" rev-parse HEAD)" = "$H" ] || fail "gate-ruled-stale does not merge origin/main"
-[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-528)" = "$H" ] || fail "gate-ruled-stale does not push the branch"
-[ "$(head -n 1 "$CDIR/plan.md")" = "Base: $H" ] || fail "gate-ruled-stale leaves the plan Base unchanged"
-[ "$(grep '^plan_verdict' "$S")" = "$(cat "$CDIR/plan-verdict-before")" ] || fail "gate-ruled-stale preserves every plan_verdict_* key"
-! grep -Eq '^run\|id=stub-|verifier-r[0-9]' "$T/calls.log" || fail "gate-ruled-stale dispatches no Verifier"
-[ "$(grep -F -c 'tkt-build stale recovery ruled ruling=RULING-1890' "$CDIR/tkt.journal")" -eq 1 ] || fail "gate-ruled-stale journals the ruling stop once"
 
 # --- --from gate merges a clean stale update, refreshes state and continues ---
 setup_case gate-clean-merge

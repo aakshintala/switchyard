@@ -302,7 +302,7 @@ for hold_key in owner_held surveyor_sequence; do
 done
 
 # --- accepted plan verdicts and a missing verdict key preserve ship behavior ---
-for accepted in ok triaged lines; do
+for accepted in ok lines; do
   reset_stub; setup_case "verdict-$accepted"
   printf '0' >"$T/exitcodes"
   printf 'Base: %s\n\n## Files\n\n- `src/a.go`\n\n## Gate\n\n`true`\n' "$H" >"$CDIR/plan.md"

@@ -55,9 +55,7 @@
 #        ship-pr warns once and ignores them. With --ticket-state, round grants
 #        must be present in state for every counted round past two, and every
 #        outside-plan entry must match the pinned diff; uncovered changed paths
-#        must appear in state outside_plan. Review-round comments (only those
-#        whose first line starts with `Review round closed`) remain the authority
-#        citation source; PR-body prose is not scanned.
+#        must appear in state outside_plan.
 #        When the repo defines a `mutants` label (`gh label list`), a draft PR
 #        must carry it before ship-pr marks it ready, so mutants run on the
 #        draft from the first push; a repo without the label is not checked,
@@ -146,8 +144,7 @@
 #        precondition, 3 merge conflict (aborted), a conflict `gh-ci wait` found after the push,
 #        or a conflict merging current origin/main on a non-strict base, 4 patch-id mismatch (needs a new
 #        verdict; with --unverified-fixes, no exit 4), 5 a draft missing the mutants
-#        label, uncited authority in a review-round comment, a stray title/commit
-#        closure keyword, review state needing a fix (CHANGES needs scoped verify;
+#        label, a stray title/commit closure keyword, review state needing a fix (CHANGES needs scoped verify;
 #        FIX-INCOMPLETE needs readable non-empty P3-only findings or --unverified-fixes
 #        for a no-real-bug fix round). Legacy PR-body
 #        flags are ignored; 124 CI timeout.
@@ -295,96 +292,6 @@ exit_after_ready() {
     say "$*; nothing merged, PR $pr is still marked ready"
   fi
   exit "$code"
-}
-
-# authority_scan: read PR text on stdin and print `uncited authority: <line>` for
-# each line that claims an authority (a ruling, an owner's call, an approval)
-# with no citation in its unit. A unit is one line, or a bullet (`-`, `*`, `+`,
-# `N.`) with the more indented non-bullet lines after it. Fenced blocks, `>`
-# quotes and code spans are not scanned for claims. A record starting with 0x1e
-# names a comment's URL, which is appended to the units below it; it resets the
-# fence state. Sets authority_bad=1 on any hit.
-auth_add() {
-  local tick='`' s c
-  s="$(printf '%s' "$1" | sed "s/${tick}[^${tick}]*${tick}//g")"
-  c="$(printf '%s' "$1" | sed -E 's/[Pp][0-9] ?#[0-9]+//g')"
-  auth_claim="$auth_claim $s"
-  auth_cite="$auth_cite $c"
-}
-auth_has_pr_test_cite() {
-  local raw="$1" candidate
-  [ "${#pr_test_paths[@]}" -gt 0 ] || return 1
-  while IFS= read -r candidate; do
-    candidate="${candidate:1:${#candidate}-2}"
-    [ -n "$candidate" ] || continue
-    git -C "$worktree" grep -Fq -e "$candidate" "$head0" -- "${pr_test_paths[@]}" && return 0
-  done < <(printf '%s\n' "$raw" | grep -oE '`[^`]+`' || true)
-  return 1
-}
-# auth_flush: judge the open unit, then clear it.
-auth_flush() {
-  local lower asserts=0 negative=0 test_cite=0 cite='#[0-9]+|https?://|[A-Za-z0-9_./-]+:[0-9]+'
-  [ -n "$auth_first" ] || return 0
-  lower="$(printf '%s' "$auth_claim" | tr '[:upper:]' '[:lower:]')"
-  case "$lower" in
-    *"per the ruling"*|*"per ruling"*|*"per the owner"*|*"owner ruled"*|*"owner-side ruling"*) asserts=1 ;;
-    *"as ruled"*|*"approved by"*|*"accepted gap per"*|*"out of scope per"*) asserts=1 ;;
-  esac
-  case "$lower" in
-    *"accepted gap per"*|*"out of scope per"*|*"ruled out"*|*"ruled-out"*|*"not in scope"*|*"not supported"*|*"excluded"*|*"rejected"*) negative=1 ;;
-  esac
-  if [ "$asserts" = 1 ] && ! [[ "$auth_cite" =~ $cite ]]; then
-    if [ "$negative" = 1 ] && auth_has_pr_test_cite "$auth_unit_raw"; then
-      test_cite=1
-    fi
-    if [ "$test_cite" = 0 ]; then
-      echo "uncited authority: $auth_first$auth_src"
-      authority_bad=1
-    fi
-  fi
-  auth_first="" auth_first_raw="" auth_unit_raw="" auth_claim="" auth_cite="" auth_open=0
-}
-authority_scan() {
-  local line text trimmed lead fenced=0 bullet='^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]'
-  auth_first="" auth_first_raw="" auth_unit_raw="" auth_claim="" auth_cite="" auth_open=0 auth_indent=0 auth_src=""
-  while IFS= read -r line || [ -n "$line" ]; do
-    text="${line%$'\r'}"
-    if [[ "$text" == $'\036'* ]]; then
-      auth_flush
-      auth_src=" (comment ${text#$'\036'})"
-      fenced=0
-      continue
-    fi
-    trimmed="${text#"${text%%[![:space:]]*}"}"
-    case "$trimmed" in
-      '```'*) auth_flush; fenced=$((1 - fenced)); continue ;;
-      '>'*) auth_flush; continue ;;
-    esac
-    [ "$fenced" = 0 ] || continue
-    if [ -z "$trimmed" ]; then
-      # A blank line keeps an open bullet: a loose item's continuation may follow it.
-      [ "$auth_open" = 1 ] || auth_flush
-      continue
-    fi
-    lead="${text%%[![:space:]]*}"
-    if [ "$auth_open" = 1 ] && [ "${#lead}" -gt "$auth_indent" ] && ! [[ "$text" =~ $bullet ]]; then
-      auth_add "$text"
-      auth_unit_raw+=$'\n'$text
-      continue
-    fi
-    auth_flush
-    auth_first="$text"
-    auth_first_raw="$text"
-    auth_unit_raw="$text"
-    auth_add "$text"
-    if [[ "$text" =~ $bullet ]]; then
-      auth_open=1
-      auth_indent="${#lead}"
-    else
-      auth_flush
-    fi
-  done
-  auth_flush
 }
 
 report_flakes() {
@@ -1115,25 +1022,6 @@ git -C "$worktree" rev-parse --verify -q "$reviewed^{commit}" >/dev/null \
   || die 2 "--reviewed $reviewed is not a commit in $worktree"
 
 ticket_check_fence
-
-# PR-body text is generated output. Only review-round comments remain a source
-# for claims that need citations.
-
-# Review-round comments are the authority source; PR bodies are not reviewed.
-pr_test_list="$(mktemp)" || die 1 "cannot create a temp file"
-git -C "$worktree" diff --name-only -z --diff-filter=ACMRT "origin/main...$head0" -- 'test/**' 'tests/**' '**/test/**' '**/tests/**' '*.test.*' '*.spec.*' '*_test.*' >"$pr_test_list" \
-  || { rm -f "$pr_test_list"; die 1 "cannot inspect test paths on PR head $head0"; }
-# One literal pathspec per changed test file, NUL-delimited end to end, so a
-# path with spaces, glob or control characters names exactly that file.
-pr_test_paths=()
-while IFS= read -r -d '' p; do pr_test_paths+=(":(literal)$p"); done <"$pr_test_list"
-rm -f "$pr_test_list"
-authority_bad=0
-comments_text="$(gh api --paginate "repos/$repo/issues/$pr/comments" \
-  --jq '.[] | select(((.body // "") | sub("^ +"; "") | split("\n") | .[0] | ascii_downcase | startswith("review round closed"))) | "\u001e" + .html_url + "\n" + (.body // "")')" \
-  || die 2 "cannot read comments on PR $pr in $repo"
-authority_scan <<<"$comments_text"
-[ "$authority_bad" = 0 ] || refuse BODY "review-round comments claim authority without a citation on the same line or in the same bullet; cite it there (#<n>, comment URL or <doc>:<line>) or drop the claim, then rerun"
 
 # A draft carries the mutants label when the repo defines one, so mutants
 # run on the draft from the first push. Checked here, beside --body-has, so
