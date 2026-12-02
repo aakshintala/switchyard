@@ -20,8 +20,8 @@ route() {
   [ ! -s "$T/err" ] || fail "stderr not empty: [$(cat "$T/err")]"
 }
 
-# Different tier winners: muse is healthy so standard and strong route to
-# muse, but muse carries no frontier rung, so frontier falls to codex.
+# Muse is never picked (its subscription ended, #2248): even healthy, it
+# loses to a warning codex on every tier.
 cat >"$T/tier-winners.json" <<'FIXTURE'
 {"providers":[
   {"id":"muse","status":"healthy","quotas":[{"key":"weekly","label":"Weekly","percentRemaining":80,"resetText":"Resets in 4d"}]},
@@ -31,12 +31,12 @@ cat >"$T/tier-winners.json" <<'FIXTURE'
 FIXTURE
 route "$T/tier-winners.json"
 [ "$RC" = 0 ] || fail "tier winners: exit $RC, want 0"
-[ "$OUT" = "tier standard: muse (healthy)
-tier strong: muse (healthy)
+[ "$OUT" = "tier standard: codex (warning)
+tier strong: codex (warning)
 tier frontier: codex (warning)" ] || fail "tier winners output was:
 $OUT"
 
-# opencode-go (muse at $0.20) carries standard and strong and ranks ahead of
+# opencode-go (muse-spark at $0.20) carries standard and strong and ranks ahead of
 # codex ($0.50) on a tie, even when the feed lists codex first.
 cat >"$T/opencode-tie.json" <<'FIXTURE'
 {"providers":[
@@ -65,9 +65,10 @@ tier frontier: codex (healthy)" ] || fail "permutation [$order] output was:
 $OUT"
 done
 
-# Tie: codex is healthy but listed after muse, so the tier list wins over
-# feed order; cursor leads the frontier list. Permuting the feed must not
-# change the output.
+# Tie: codex and cursor are healthy, so the tier list wins over feed order:
+# codex leads cursor on standard and strong, cursor leads the frontier list.
+# A healthy muse in the feed is skipped. Permuting the feed must not change
+# the output.
 cat >"$T/tie-codex-first.json" <<'FIXTURE'
 {"providers":[
   {"id":"codex","status":"healthy","quotas":[{"key":"session","label":"Session","percentRemaining":40,"resetText":"Resets in 6d"}]},
@@ -77,8 +78,8 @@ cat >"$T/tie-codex-first.json" <<'FIXTURE'
 FIXTURE
 route "$T/tie-codex-first.json"
 [ "$RC" = 0 ] || fail "tie: exit $RC, want 0"
-[ "$OUT" = "tier standard: muse (healthy)
-tier strong: muse (healthy)
+[ "$OUT" = "tier standard: codex (healthy)
+tier strong: codex (healthy)
 tier frontier: cursor (healthy)" ] || fail "tie output was:
 $OUT"
 cat >"$T/tie-muse-first.json" <<'FIXTURE'
@@ -90,13 +91,13 @@ cat >"$T/tie-muse-first.json" <<'FIXTURE'
 FIXTURE
 route "$T/tie-muse-first.json"
 [ "$RC" = 0 ] || fail "tie permuted: exit $RC, want 0"
-[ "$OUT" = "tier standard: muse (healthy)
-tier strong: muse (healthy)
+[ "$OUT" = "tier standard: codex (healthy)
+tier strong: codex (healthy)
 tier frontier: cursor (healthy)" ] || fail "tie permuted output was:
 $OUT"
 
-# Depleted first choice: muse is depleted, so standard and strong fall to
-# claude (healthy, next in their lists); frontier skips muse either way.
+# A depleted muse is skipped like any provider not in the lists: standard
+# and strong go to claude (healthy, ahead of codex in their lists).
 cat >"$T/depleted-first.json" <<'FIXTURE'
 {"providers":[
   {"id":"muse","status":"depleted","quotas":[{"key":"weekly","label":"Weekly","percentRemaining":0,"resetText":"Resets in 14h"}]},
@@ -128,18 +129,28 @@ tier frontier: none" ] || fail "all depleted output was:
 $OUT"
 
 # The script's tiers stay in step with the ladder in skills/delegate: each
-# tier name is a rung there, and muse is absent from the frontier list,
-# matching the muse backend note (standard and strong only).
+# tier name is a rung there, and muse is in no tier list (#2248).
 TIERS="$(grep -E '^[[:space:]]*TIERS=' "$BIN" | sed -E 's/^[[:space:]]*TIERS="//; s/"$//')" || fail "no TIERS list in $BIN"
 [ -n "$TIERS" ] || fail "empty TIERS list in $BIN"
 for tier in $TIERS; do
   grep -qF '`'"$tier"'`:' "$SCRIPT_DIR/../skills/delegate/SKILL.md" \
     || fail "tier $tier is not a rung in skills/delegate/SKILL.md"
 done
-FRONTIER="$(grep -E '^[[:space:]]*FRONTIER=' "$BIN" | sed -E 's/^[[:space:]]*FRONTIER="//; s/"$//')" || fail "no FRONTIER list in $BIN"
-[ -n "$FRONTIER" ] || fail "empty FRONTIER list in $BIN"
-case " $FRONTIER " in
-  *" muse "*) fail "muse must not be in the FRONTIER list (skills/delegate/SKILL.md: muse carries only standard and strong)" ;;
-esac
+for list in STANDARD STRONG FRONTIER; do
+  IDS="$(grep -E "^[[:space:]]*$list=" "$BIN" | sed -E "s/^[[:space:]]*$list=\"//; s/\"\$//")" || fail "no $list list in $BIN"
+  [ -n "$IDS" ] || fail "empty $list list in $BIN"
+  case " $IDS " in
+    *" muse "*) fail "muse must not be in the $list list (#2248)" ;;
+  esac
+done
+
+# The plain listing prints no muse line, even when the feed carries one.
+OUT="$(QUOTA_FEED="file://$T/tie-muse-first.json" bash "$BIN" 2>"$T/err")"
+RC=$?
+[ "$RC" = 0 ] || fail "listing: exit $RC, want 0"
+[ ! -s "$T/err" ] || fail "listing stderr not empty: [$(cat "$T/err")]"
+[ "$OUT" = "codex [healthy]: Session 40% (Resets in 6d)
+cursor [healthy]: Monthly 90% (Resets in 25d)" ] || fail "listing output was:
+$OUT"
 
 echo "quota: ok"

@@ -91,3 +91,27 @@ pub fn pi_host_fake() -> PathBuf {
         })
         .clone()
 }
+
+/// The bundled catalogue has no `muse/*` row (#2248: no subscription backs the
+/// Muse backend), so muse tests add this test-only row through a host profile.
+#[allow(dead_code)] // not every test binary that includes this module runs muse
+pub const MUSE_PROFILE_JSON: &str = r#"{"models":{"muse/muse-spark-1.3-contributor":{"label":"Muse test row","backend":"muse","price":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}}}"#;
+
+#[allow(dead_code)] // not every test binary that includes this module runs muse
+static MUSE_PROFILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// A host profile holding `MUSE_PROFILE_JSON`, written once per process; pass
+/// it as `DELEGATE_HOST_PROFILE`.
+#[allow(dead_code)] // not every test binary that includes this module runs muse
+pub fn muse_host_profile() -> PathBuf {
+    MUSE_PROFILE
+        .get_or_init(|| {
+            let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("delegate-test-muse-profile-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("host-profile.json");
+            std::fs::write(&path, MUSE_PROFILE_JSON).unwrap();
+            path
+        })
+        .clone()
+}
