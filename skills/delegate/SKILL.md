@@ -26,7 +26,7 @@ When the pick is a Claude model and you run in a Claude Code session, start it a
 
 Flywheel confirms the model pool for each rung from `delegate models` and `~/.agents/bin/quota`. Step down within the rung when a provider runs low, and report the switch.
 
-A provider's headroom is its remaining quota on its tightest window (session, weekly or monthly): the lowest percent on its line from `~/.agents/bin/quota`. Map providers by backend or prefix: the `cursor` backend, `opencode-go/*`, `claude-*`, `muse/*`, and `openai/*`.
+A provider's headroom is its remaining quota on its tightest window (session, weekly or monthly): the lowest percent on its line from `~/.agents/bin/quota`. Map providers by backend or prefix: the `cursor` backend, `opencode-go/*` (including `fiber/opencode-go/muse-spark-1.3-contributor`), `claude-*`, and `openai/*`.
 
 Mechanical jobs (rebase conflicts and compile fixes, formatting and lint fixes, mutant-killing tests, renames, moves, repeated edits) take the cheapest `standard` model; when it fails, the next cheapest. A Claude model that reviews, verifies or diagnoses runs at `:medium`, and `:high` only after it fails twice on one finding. A diagnosis reports the cause and its evidence, and leaves the fix to a lane.
 
@@ -34,7 +34,7 @@ Escalation: when a model fails, go up one rung. When a `frontier` model fails, s
 
 Review rule: review with a model from a different family than the implementer's, at the same rung or higher. Family means the model's maker, such as Anthropic, OpenAI, xAI or Cursor, not its backend or provider.
 
-Muse backend: `muse/*` models run `muse exec` and carry the `standard` and `strong` rungs, but no `muse/*` row is in the allowed pool, so a Muse run needs `--model-ruling <comment URL>`; the allowed `fiber/opencode-go/muse-spark-1.3-contributor` route costs the same per token; read its headroom on `bin/quota`'s opencode-go line. Where muse is missing or the sandbox that was turned on is unusable, fall back to `fiber/codex/gpt-6-luna:xhigh` or `claude-haiku-5-5`. `bin/quota` prints a muse line (a provider QuotaBar cannot read prints `unavailable` and the reason), so read muse headroom there; what a muse run does at its limit is not mapped yet. The sandbox is off by default on every host, so the worktree is the only containment; a host profile with `museSandbox: true` turns the muse sandbox on, blocking writes outside the workspace with network through the proxy. A run with no tool result, model text or terminal for the idle window ends `STALLED` (a long silent tool call needs a higher `idleMs`), every run has a hard wall cap from the tool-idle limit, and the job record carries `allowance` window and weekly used percent plus reset times. `delegate doctor` does not check muse yet.
+Muse backend: no subscription backs it (the Muse subscription ends 2026-12-22, #2248), so no rung, pick rule or quota line offers a `muse/*` model. The backend code stays: `muse/*` models run `muse exec`. The `fiber/opencode-go/muse-spark-1.3-contributor` route is OpenCode Go, not Muse; read its headroom on `bin/quota`'s opencode-go line. The sandbox is off by default on every host, so the worktree is the only containment; a host profile with `museSandbox: true` turns the muse sandbox on, blocking writes outside the workspace with network through the proxy. A run with no tool result, model text or terminal for the idle window ends `STALLED` (a long silent tool call needs a higher `idleMs`), every run has a hard wall cap from the tool-idle limit, and the job record carries `allowance` window and weekly used percent plus reset times. `delegate doctor` does not check muse yet.
 
 ## Briefs
 
@@ -172,7 +172,7 @@ job reads `CANCELLED`, and `tkt-job` prints it as `WALL-CAP`. `text` is the agen
 
 ## Sessions (Muse and pi)
 
-Use `delegate session` for a long-running Muse or pi sub-orchestrator. Each session runs on the machine where you invoke the command. Delegate does not connect to remote hosts; call it through `ssh` when needed.
+Use `delegate session` for a long-running Muse or pi sub-orchestrator. No subscription backs the Muse backend (#2248); its session docs stay because the code does. Each session runs on the machine where you invoke the command. Delegate does not connect to remote hosts; call it through `ssh` when needed.
 
 ```bash
 delegate session start --model muse/muse-spark-1.3-contributor \
