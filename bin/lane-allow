@@ -687,8 +687,30 @@ def only_value(args, flag):
     return args[hits[0] + 1]
 
 
+# tkt-start's --model roles; keep in step with model_roles in bin/tkt-start.
+TKT_START_MODEL_ROLES = frozenset((
+    "lane", "fix", "map", "verifier", "verify", "review", "overbuild",
+    "preflight", "planner"))
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]*")
+
+
+def start_model_suffix(tail):
+    # The lane template appends --model ROLE=ID pairs after the brief's Start
+    # line. Spend stays bounded: delegate refuses a model outside its allowed
+    # pool at dispatch. tkt-start parses only the two-token form.
+    if len(tail) % 2:
+        return False
+    for flag, value in zip(tail[::2], tail[1::2]):
+        role, sep, model = value.partition("=")
+        if (flag != "--model" or not sep or role not in TKT_START_MODEL_ROLES
+                or not MODEL_ID.fullmatch(model)):
+            return False
+    return True
+
+
 def tkt_start_allowed(args):
-    # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs.
+    # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs,
+    # plus trailing --model ROLE=ID pairs.
     if forbidden_tkt_arguments(args):
         return False
     branch = only_value(args, "--branch")
@@ -708,7 +730,13 @@ def tkt_start_allowed(args):
             record = json.load(source)
     except (OSError, UnicodeError, ValueError):
         return False
-    if record != {"argv": list(args)}:
+    if not (isinstance(record, dict) and list(record) == ["argv"]
+            and isinstance(record["argv"], list)):
+        return False
+    recorded = record["argv"]
+    if list(args[:len(recorded)]) != recorded:
+        return False
+    if not start_model_suffix(args[len(recorded):]):
         return False
 
     if os.path.lexists(worktree):
