@@ -331,6 +331,66 @@ no_opinion 'gh pr edit 18 --add-label mutants'
 no_opinion 'gh pr edit --repo aakshintala/switchyard --title title'
 no_opinion 'gh pr comment 17 --repo aakshintala/switchyard --body comment'
 no_opinion 'gh pr ready 18'
+
+# gh pr view reads the lane's own PR with read-only flags.
+allow 'gh pr view'
+allow 'gh pr view feature-2125'
+allow 'gh pr view 17'
+allow 'gh pr view --json number,state'
+allow 'gh pr view --json=number -q .number'
+allow 'gh pr view 17 --json reviews --jq .reviews'
+allow 'gh pr view --jq=.number --json number'
+allow 'gh pr view -q.number --json number'
+allow 'gh pr view --comments'
+no_opinion 'gh pr view 18'
+no_opinion 'gh pr view other-branch'
+no_opinion 'gh pr view https://github.com/owner/repo/pull/17'
+no_opinion 'gh pr view 17 17'
+no_opinion 'gh pr view --web'
+no_opinion 'gh pr view -w'
+no_opinion 'gh pr view 17 --json number --web'
+no_opinion 'gh pr view --comments=true'
+no_opinion 'gh pr view --json'
+no_opinion 'gh pr view -q'
+no_opinion 'gh pr view -- 17'
+no_opinion 'gh pr view --template x'
+no_opinion 'gh pr view --repo owner/repo'
+no_opinion 'gh pr view -R owner/repo'
+GH_NO_PR=1 no_opinion 'gh pr view 17'
+GH_HEAD=other-branch no_opinion 'gh pr view 17'
+PATH="$BASE_PATH" no_opinion 'gh pr view' "$T/outside" 'lane-allow: not-lane-worktree'
+
+# A repo flag is allowed on gh pr view and gh pr create only when it names
+# the origin remote's GitHub repo, in https or ssh form.
+for origin in https://github.com/owner/repo.git https://github.com/owner/repo \
+  git@github.com:owner/repo.git ssh://git@github.com/owner/repo.git; do
+  git -C "$REPO" remote add origin "$origin" || fail "cannot add origin $origin"
+  allow 'gh pr view --repo owner/repo'
+  allow 'gh pr view 17 -R owner/repo --json number'
+  allow 'gh pr view -Rowner/repo'
+  allow 'gh pr create --repo owner/repo --title title'
+  allow 'gh pr create -R owner/repo'
+  allow 'gh pr create --repo=owner/repo --head feature-2125'
+  no_opinion 'gh pr view --repo other/repo'
+  no_opinion 'gh pr view --repo owner/repo --repo owner/repo'
+  no_opinion 'gh pr view --repo owner/repo --web'
+  no_opinion 'gh pr create --repo other/repo'
+  no_opinion 'gh pr create -R owner/repo-fork'
+  no_opinion 'gh pr create --repo owner/repo -R owner/repo'
+  no_opinion 'gh pr create --repo owner/repo --head another-branch'
+  no_opinion 'gh pr create --repo owner/repo --label bug'
+  no_opinion 'gh pr create --repo'
+  # Other repo-scoped PR commands keep refusing any repo flag.
+  no_opinion 'gh pr edit --repo owner/repo --title title'
+  git -C "$REPO" remote remove origin || fail 'cannot remove origin'
+done
+for origin in https://gitlab.com/owner/repo.git /srv/git/owner/repo.git; do
+  git -C "$REPO" remote add origin "$origin" || fail "cannot add origin $origin"
+  no_opinion 'gh pr create --repo owner/repo'
+  no_opinion 'gh pr view --repo owner/repo'
+  git -C "$REPO" remote remove origin || fail 'cannot remove origin'
+done
+
 no_opinion 'gh issue comment 43 --body comment'
 no_opinion 'gh issue comment 42 --repo aakshintala/fiber --body comment'
 no_opinion 'gh issue create --title missing-label --repo aakshintala/fiber'
