@@ -331,6 +331,10 @@ if [ "\$model" = "claude-sonnet-5-5" ] && [ -z "\$model_ruling" ]; then
   echo 'delegate: claude-sonnet-5-5 is not in the allowed pool; pass --model-ruling <comment URL>' >&2
   exit 2
 fi
+if [ "\${1:-}" = run ] && [ "\$(cat "$T/vermode")" = nostart ]; then
+  echo 'review-pr: unknown model fixture; no verify job started' >&2
+  exit 2
+fi
 if [ "\${1:-}" = "collect" ]; then
   case "\$(cat "$T/collectmode")" in
     ok) printf 'FIX-OK. Every finding in the verify file is fixed at HEAD.\\n';;
@@ -376,6 +380,25 @@ esac
 exit 0
 EOF
 chmod +x "$T/bin/review-pr"
+
+# Stub delegate: model-check refuses the id unknown-model the way delegate
+# does (exit 2) and accepts every other id; calls go to model-check.log.
+cat >"$T/delegate-stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/model-check.log"
+case "\${1:-}" in
+  model-check)
+    if [ "\${2:-}" = unknown-model ]; then
+      echo 'unknown model unknown-model; valid models: verify-model' >&2
+      exit 2
+    fi
+    exit 0 ;;
+esac
+echo "stub delegate: unexpected \$*" >&2
+exit 2
+EOF
+chmod +x "$T/delegate-stub"
+cp "$T/delegate-stub" "$T/bin/delegate"
 
 # Stub gh: $T/prhead holds WT:<dir> (serve that worktree's HEAD) or
 # ORIGIN:<gitdir>:<ref> (serve that ref, tracking pushes) for the PR-head
@@ -473,6 +496,7 @@ rm -rf "$TEMPLATE/seed"
 # $1 is the case name.
 setup_case() {
   cp "$T/tkt-job-stub" "$T/bin/tkt-job"
+  cp "$T/delegate-stub" "$T/bin/delegate"
   unset JOB_RECORD_SYSTEM_DIR DELEGATE_JOBS_DIR
   CDIR="$T/cases/$1"
   mkdir -p "$CDIR"
@@ -908,7 +932,7 @@ run_ruling_refutes_all() {
 printf 'delegate|%s\\n' "\$*" >>"$T/delegate-calls.log"
 case "\${1:-}" in
   run) printf 'synthetic-job\\n' ;;
-  watch) ;;
+  watch|model-check) ;;
   *) exit 2 ;;
 esac
 EOF
@@ -926,8 +950,9 @@ EOF
   ! grep -q '^delegate|run ' "$T/delegate-calls.log" \
     || fail "ruling-refutes-all called delegate run: $(cat "$T/delegate-calls.log")"
 
-  rm "$T/bin/tkt-job" "$T/bin/delegate"
+  rm "$T/bin/tkt-job"
   cp "$T/tkt-job-stub" "$T/bin/tkt-job"
+  cp "$T/delegate-stub" "$T/bin/delegate"
 }
 
 if want ruling-refutes-all; then run_ruling_refutes_all; fi
@@ -1933,6 +1958,113 @@ grep -Fq 'is not the verify recorded for latest tkt-fix round 2' <<<"$out" || fa
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "legacy refusal does not add a round"
 fi
 
+# An unknown verify model is refused before a fix job is dispatched or
+# collected, with exit 2 and no state change (#2258).
+if want verify-model-unknown; then
+setup_case verify-model-unknown
+cp "$S" "$CDIR/before.state" || fail "verify-model-unknown: save state"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --verify-model unknown-model 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "unknown --verify-model exited $run_rc, want 2: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PRECONDITION verify-model=unknown-model' \
+  || fail "unknown --verify-model verdict: $out"
+grep -Fq 'unknown model unknown-model' <<<"$out" || fail "unknown --verify-model omits delegate's reason: $out"
+cmp -s "$CDIR/before.state" "$S" || fail "unknown --verify-model changed state"
+! grep -q '^job|' "$T/calls.log" || fail "unknown --verify-model dispatched a fix job: $(cat "$T/calls.log")"
+! grep -q '^review-pr|' "$T/calls.log" || fail "unknown --verify-model called review-pr: $(cat "$T/calls.log")"
+
+# The state model.verify is checked the same way before --collect-fix watches its job.
+bash "$TKT_STATE" "$S" set model.verify unknown-model >/dev/null
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.1.findings "$CDIR/findings.md" >/dev/null
+cp "$S" "$CDIR/before.state" || fail "verify-model-unknown: save collect state"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "unknown model.verify on --collect-fix exited $run_rc, want 2: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PRECONDITION verify-model=unknown-model' \
+  || fail "unknown model.verify on --collect-fix verdict: $out"
+cmp -s "$CDIR/before.state" "$S" || fail "unknown model.verify on --collect-fix changed state"
+! grep -q '^job|' "$T/calls.log" || fail "unknown model.verify collected a fix job: $(cat "$T/calls.log")"
+fi
+
+# A review-pr that exits before it starts a verify job records no verify keys
+# and names --verify-only, which dispatches only the latest round's verify (#2258).
+if want verify-only; then
+setup_case verify-only
+printf 'nostart' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "unstarted verify exited $run_rc, want VERIFY-FAIL: $out"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix VERIFY-FAIL rc=2' || fail "unstarted verify verdict: $out"
+grep -Fxq "recovery: tkt-fix $S --verify-only [--verify-model <id>]" <<<"$out" \
+  || fail "unstarted verify omits the --verify-only recovery: $out"
+[ "$(grep -c '^recovery: ' <<<"$out")" = 1 ] || fail "unstarted verify prints exactly one recovery command: $out"
+grep -Fq 'no verify job started' <<<"$out" || fail "unstarted verify omits review-pr's reason: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "unstarted verify counts the round"
+for key in verify_head verify_slot verify_job; do
+  [ -z "$(bash "$TKT_STATE" "$S" get "fix_round.1.$key" 2>/dev/null || true)" ] \
+    || fail "unstarted verify recorded fix_round.1.$key"
+done
+fixed_head="$(git -C "$WT" rev-parse HEAD)"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$fixed_head" ] || fail "unstarted verify did not record the slot head"
+[ "$(grep -c '^job|' "$T/calls.log")" = 1 ] || fail "unstarted verify dispatched other than one fix job"
+
+# Each head must equal the slot's produced head; a refusal starts nothing.
+expect_verify_only_refused() {
+  local label="$1" want="$2" rc=0
+  cp "$S" "$CDIR/before.state" || fail "$label: save state"
+  : >"$T/calls.log"
+  vo_out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || rc=$?
+  [ "$rc" = 2 ] || fail "$label exited $rc, want 2: $vo_out $(cat "$T/stderr")"
+  head -n 1 <<<"$vo_out" | grep -q 'TKT tkt-fix PRECONDITION reason=verify-only' || fail "$label verdict: $vo_out"
+  grep -Fq "$want" <<<"$vo_out" || fail "$label omits '$want': $vo_out"
+  cmp -s "$CDIR/before.state" "$S" || fail "$label changed state"
+  ! grep -Eq '^(review-pr|job)\|' "$T/calls.log" || fail "$label started a job: $(cat "$T/calls.log")"
+}
+printf 'different-head' >"$T/prhead"
+expect_verify_only_refused verify-only-pr-head 'PR head does not match verify head'
+printf 'WT:%s' "$WT" >"$T/prhead"
+
+# The stuck state from before this fix: head and slot keys set, no job key.
+bash "$TKT_STATE" "$S" set fix_round.1.verify_head "$fixed_head" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.1.verify_slot fix1 >/dev/null
+bash "$TKT_STATE" "$S" set head "$OLD" >/dev/null
+expect_verify_only_refused verify-only-state-head "state head $OLD does not match verify head $fixed_head"
+bash "$TKT_STATE" "$S" set head "$fixed_head" >/dev/null
+printf '%s' "$fixed_head" >"$T/prhead"
+git -C "$WT" checkout -q --detach "$OLD" || fail "verify-only: detach worktree"
+expect_verify_only_refused verify-only-worktree-head 'worktree HEAD does not match verify head'
+git -C "$WT" checkout -q tkt-529 || fail "verify-only: restore worktree"
+printf 'WT:%s' "$WT" >"$T/prhead"
+
+# --verify-only checks --verify-model the same way before it starts anything.
+cp "$S" "$CDIR/before.state" || fail "verify-only: save state"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only --verify-model unknown-model 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "verify-only unknown model exited $run_rc: $out"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix PRECONDITION verify-model=unknown-model' || fail "verify-only unknown model verdict: $out"
+cmp -s "$CDIR/before.state" "$S" || fail "verify-only unknown model changed state"
+! grep -q '^review-pr|' "$T/calls.log" || fail "verify-only unknown model called review-pr"
+
+# The recovery verifies the slot head with the given model and finishes the round.
+printf 'ok' >"$T/vermode"
+: >"$T/calls.log"; : >"$T/model-check.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only --verify-model other-verify-model 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "verify-only exited $run_rc: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$fixed_head" || fail "verify-only applies FIX-OK: $out"
+grep -Fq 'model-check other-verify-model' "$T/model-check.log" || fail "verify-only did not check its model"
+grep -Fq "review-pr|run 7 --repo switchyard --cwd $WT --head $fixed_head --model other-verify-model --verify " "$T/calls.log" \
+  || fail "verify-only did not run the scoped verify at the slot head: $(cat "$T/calls.log")"
+[ "$(grep -c '^review-pr|run ' "$T/calls.log")" = 1 ] || fail "verify-only started other than one verify"
+! grep -q '^job|' "$T/calls.log" || fail "verify-only dispatched a fix job: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "verify-only added a round"
+[ "$(bash "$TKT_STATE" "$S" get reviewed)" = "$fixed_head" ] || fail "verify-only did not set reviewed"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job)" = verify-job-1 ] || fail "verify-only did not record its verify job"
+
+# Once the round records a verify job, --verify-only refuses and names --collect-verify.
+expect_verify_only_refused verify-only-recorded 'round 1 already has verify job verify-job-1'
+grep -Fq "collect it with: tkt-fix $S --collect-verify verify-job-1" <<<"$vo_out" \
+  || fail "recorded-job refusal omits the --collect-verify route: $vo_out"
+fi
+
 # A collect-verify with an empty state findings key reads the findings its
 # round recorded, fix_round.<round>.findings.
 if want collect-verify-round-findings; then
@@ -2003,7 +2135,7 @@ if [ -z "${CASE:-}" ] || [ "$CASE" = model-fiber-verify ]; then
     || fail "model-fiber-verify passed the invalid fiber/ Claude prefix: $(cat "$T/calls.log")"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
@@ -2487,7 +2619,7 @@ case "\$cmd" in
       >"\$DELEGATE_JOBS_DIR/\$id.json"
     printf '%s\\n' "\$id"
     ;;
-  watch) ;;
+  watch|model-check) ;;
   *) echo "stub delegate: unknown \$cmd" >&2; exit 2 ;;
 esac
 EOF
@@ -4350,6 +4482,7 @@ case "\$cmd" in
     else mint_record DONE "\$(printf 'done\nSTATUS: DONE')" "\$head_before" "\$head_before" 0 "\$id" "\$from"; fi
     printf '%s\n' "\$id"
     ;;
+  model-check) ;;
   watch)
     printf 'watch|%s\n' "\$*" >>"$T/calls.log"
     ;;

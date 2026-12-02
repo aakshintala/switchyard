@@ -2,7 +2,7 @@
 # tkt-fix: one review-loop fix round; slot fix<max(round,fixslot)+1> keeps
 # rounds apart: tkt-job re-prints a terminal slot's digest.
 # A lane blocked before its PR resumes with tkt-job --resume <job.lane>; the resumed lane must finish its brief's push step (which opens the PR) before tkt-build --from gate. When no lane ran, use tkt-build --from lane.
-# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id>) [--check] [--findings <file>]
+# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only) [--check] [--findings <file>]
 #   [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>]
 #   [--fix-model <id>] [--verify-model <id>] [--collect-verify <job id>] [--no-body]
 #   --prompt appends orchestrator context to a fresh fix job; --resume requires --prompt except for adoption below.
@@ -11,27 +11,31 @@
 #   An abnormal end (ASK, BLOCKED, ERROR, STALLED, CANCELLED) closes the slot without a round.
 #   --resume is how such a job continues.
 #   --collect-verify recollects the verify recorded for the latest tkt-fix round without adding a round.
+#   --verify-only starts the scoped verify of the latest round when review-pr failed before it started one;
+#   it needs no recorded verify job and state, PR and worktree heads equal to the slot's produced head.
 #   --fix-model overrides the stored model on --resume (same backend only; else start a fresh fix job); omit it to keep the stored model.
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id>) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
+  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
   echo "  --collect-fix <job id> recollects the stored job in the open fix slot and continues the normal round; it does not dispatch another job." >&2
   echo "  A BLOCKED passed-gate complete tree can be adopted after its hand commit is pushed; --verify --resume does not resume it." >&2
   echo "  An abnormal end (ASK, BLOCKED, ERROR, STALLED, CANCELLED) closes the slot without a round." >&2
   echo "  --resume continues an abnormal job except when adopting a BLOCKED complete tree." >&2
   echo "  --collect-verify <job id> recollects only the verify recorded for the latest tkt-fix round; it does not add a round." >&2
+  echo "  --verify-only [--verify-model <id>] starts the latest round's scoped verify when none was recorded; it does not add a round." >&2
   echo "  --fix-model <id> overrides the stored model on --resume (same backend only; else start a fresh fix job); omit it to keep the stored model." >&2
   exit 2
 }
 
 [ $# -ge 2 ] || usage
 state="$1"; shift
-verify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
+verify_only=0; verify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
 ruling_requested=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --verify) verify=1; shift ;;
+    --verify-only) verify_only=1; shift ;;
     --check) check_mode=1; shift ;;
     --no-body) shift ;;
     --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; shift 2 ;;
@@ -46,7 +50,13 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-if [ -n "$collect_verify_job" ]; then
+if [ "$verify_only" -eq 1 ]; then
+  # Only --verify-model and --check may accompany a verify-only recovery.
+  [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ "$verify" -eq 0 ] && [ -z "$findings" ] \
+    && [ "${#ruling_requested[@]}" -eq 0 ] && [ -z "$since" ] \
+    && [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] || usage
+  verify=1
+elif [ -n "$collect_verify_job" ]; then
   [ -z "$collect_fix_job" ] && [ "$verify" -eq 0 ] && [ -z "$findings" ] \
     && [ "${#ruling_requested[@]}" -eq 0 ] && [ -z "$since" ] \
     && [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] \
@@ -462,7 +472,7 @@ if [ "$check_mode" -ne 1 ]; then
   trap 'rm -rf "$tmp"' EXIT
 fi
 limited=0
-if [ "$round" -ge 2 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ]; then
+if [ "$round" -ge 2 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ "$verify_only" -eq 0 ]; then
   if [ -z "$resume" ]; then
     limited=1
   else
@@ -518,7 +528,38 @@ if [ "$verify" -eq 1 ] && [ -z "$collect_verify_job" ]; then
     family_name="${family_detail##*family=}"
     emit "PRECONDITION model-family=$family_name" 2 "$family_detail"
   fi
+  # Resolve the verify model through delegate's own check before any fix job
+  # is dispatched or collected, so a model review-pr would refuse stops here.
+  if [ -z "$selected_verify_model" ]; then
+    echo "tkt-fix: missing key: model.verify (no --verify-model and no state model.verify)" >&2
+    exit 2
+  fi
+  verify_check_args=(model-check "$selected_verify_model")
+  verify_check_ruling="$(t get ruling.verify 2>/dev/null || true)"
+  if [ -n "$verify_check_ruling" ]; then verify_check_args+=(--model-ruling "$verify_check_ruling"); fi
+  if ! verify_check_out="$(delegate "${verify_check_args[@]}" 2>&1)"; then
+    emit "PRECONDITION verify-model=$selected_verify_model" 2 "$verify_check_out"
+  fi
+  verifymodel="$selected_verify_model"
 fi
+
+# require_heads_at REFUSE HEAD WHAT: call REFUSE unless state head, PR head
+# and worktree HEAD all equal HEAD, the verify head. Sets pr.
+require_heads_at() {
+  local refuse="$1" want="$2" what="$3" state_head prhead actual
+  state_head="$(t get head 2>/dev/null || true)"
+  [ "$state_head" = "$want" ] || \
+    "$refuse" "state head $state_head does not match verify head $want"
+  pr="$(t get pr 2>/dev/null || true)"
+  [ -n "$pr" ] || "$refuse" "state has no PR number"
+  prhead="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid 2>/dev/null)" || \
+    "$refuse" "cannot read PR head for $what"
+  [ "$prhead" = "$want" ] || \
+    "$refuse" "PR head does not match verify head: PR=$prhead verify=$want"
+  actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  [ "$actual" = "$want" ] || \
+    "$refuse" "worktree HEAD does not match verify head: worktree=$actual verify=$want"
+}
 
 collect_verify_refuse() {
   emit "VERIFY-FAIL reason=collect-verify" 1 "$@"
@@ -612,18 +653,7 @@ collect_verify_precheck() {
       collect_verify_refuse "verify head does not match slot $recorded_slot produced head"
   fi
 
-  state_head="$(t get head 2>/dev/null || true)"
-  [ "$state_head" = "$recorded_head" ] || \
-    collect_verify_refuse "state head $state_head does not match verify head $recorded_head"
-  pr="$(t get pr 2>/dev/null || true)"
-  [ -n "$pr" ] || collect_verify_refuse "state has no PR number"
-  prhead="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid 2>/dev/null)" || \
-    collect_verify_refuse "cannot read PR head for verify $collect_verify_job"
-  [ "$prhead" = "$recorded_head" ] || \
-    collect_verify_refuse "PR head does not match verify head: PR=$prhead verify=$recorded_head"
-  actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-  [ "$actual" = "$recorded_head" ] || \
-    collect_verify_refuse "worktree HEAD does not match verify head: worktree=$actual verify=$recorded_head"
+  require_heads_at collect_verify_refuse "$recorded_head" "verify $collect_verify_job"
 
   if [ "$legacy" -eq 1 ]; then
     t set "fix_round.$latest_round.verify_job" "$collect_verify_job"
@@ -633,6 +663,38 @@ collect_verify_precheck() {
 }
 
 if [ -n "$collect_verify_job" ]; then collect_verify_precheck; fi
+
+verify_only_refuse() {
+  emit "PRECONDITION reason=verify-only" 2 "$@"
+}
+
+# verify_only_precheck: the latest round's fix slot was collected and its head
+# pushed, but no verify job was recorded for the round (review-pr failed
+# before it started one). Sets verify_only_slot and verify_only_head.
+verify_only_precheck() {
+  local recorded_job recorded_head recorded_slot slot_number slot_head openk
+  [ "$round" -ge 1 ] || verify_only_refuse "no completed tkt-fix round to verify"
+  recorded_job="$(t get "fix_round.$round.verify_job" 2>/dev/null || true)"
+  [ -z "$recorded_job" ] || verify_only_refuse \
+    "round $round already has verify job $recorded_job" \
+    "collect it with: tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$recorded_job")"
+  openk="$(t get fixopen 2>/dev/null || printf '0')"; case "$openk" in ''|*[!0-9]*) openk=0;; esac
+  [ "$openk" -eq 0 ] || verify_only_refuse "fix slot fix$openk is still open; collect it with: tkt-fix $(printf '%q' "$state") --verify --collect-fix <job id>"
+  recorded_slot="$(t get "fix_round.$round.verify_slot" 2>/dev/null || true)"
+  [ -n "$recorded_slot" ] || recorded_slot="fix$fixslot"
+  [[ "$recorded_slot" =~ ^fix[1-9][0-9]*$ ]] || \
+    verify_only_refuse "latest tkt-fix round $round has no recorded fix slot"
+  slot_number="${recorded_slot#fix}"
+  slot_head="$(t get "fix_round.$slot_number.head" 2>/dev/null || true)"
+  [ -n "$slot_head" ] || verify_only_refuse "slot $recorded_slot has no recorded produced head"
+  recorded_head="$(t get "fix_round.$round.verify_head" 2>/dev/null || true)"
+  [ -z "$recorded_head" ] || [ "$recorded_head" = "$slot_head" ] || \
+    verify_only_refuse "verify head $recorded_head does not match slot $recorded_slot produced head $slot_head"
+  require_heads_at verify_only_refuse "$slot_head" "verify-only round $round"
+  verify_only_slot="$recorded_slot"
+  verify_only_head="$slot_head"
+}
+if [ "$verify_only" -eq 1 ]; then verify_only_precheck; fi
 
 ruling_refuse() {
   local reason="$1" comment="$2" hint="${3:-}"
@@ -918,7 +980,7 @@ if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" 
 fi
 [ -n "$findings" ] || findings="$(t get findings 2>/dev/null)" || { echo "tkt-fix: missing key: findings (no --findings and no state findings)" >&2; exit 2; }
 # A collect-verify falls back to the findings its round fixed against.
-if [ -z "$findings" ] && [ -n "$collect_verify_job" ]; then
+if [ -z "$findings" ] && { [ -n "$collect_verify_job" ] || [ "$verify_only" -eq 1 ]; }; then
   findings="$(t get "fix_round.$round.findings" 2>/dev/null || true)"
   [ -z "$findings" ] || [ -r "$findings" ] || { echo "tkt-fix: cannot read recorded round findings: fix_round.$round.findings=$findings" >&2; exit 2; }
 fi
@@ -938,7 +1000,7 @@ fi
 # A fresh dispatch needs a finding to fix (#1879); nothing before this point
 # writes fix_round.*, job.* or fixslot. Rows match the way tkt-verify and
 # the round-findings checks read them: column-0 `P[123] `.
-if [ -z "$resume" ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ "$recover_unpushed" -ne 1 ]; then
+if [ -z "$resume" ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ "$verify_only" -eq 0 ] && [ "$recover_unpushed" -ne 1 ]; then
   finding_rows input "$findings" >/dev/null || emit "FINDINGS-EMPTY file=$findings" 2 \
     "no column-0 P1-P3 finding rows in $findings" \
     "for a verify-only run, use: tkt-verify $state --findings $findings"
@@ -1259,6 +1321,72 @@ if [ -n "$collect_verify_job" ]; then
     "review-pr collect $collect_verify_job exited $vrc" "$(cat "$tmp/verify.out")"
   verify_result_head_guard "$verify_head" "$slot"
   handle_verify_result "$tmp/verify.out" "$verify_head" "$slot" "$tmp/verify-rounds"
+fi
+
+# run_scoped_verify: start review-pr's scoped verify of new_head for round
+# and slot, record it, and route its result. A review-pr that exits before it
+# starts a verify job records nothing for the round and names --verify-only.
+run_scoped_verify() {
+  local verify_history verify_ruling ruling_index vrc verify_job_id recovery_cmd
+  verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
+  if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch verify slot=$slot head=$new_head" 0; fi
+  write_findings_history prepare "" "$tmp/verify-rounds"
+  verify_history="$history_file"
+  if [ "${#ruling_refute_ids[@]}" -gt 0 ]; then
+    verify_history="$tmp/verify-history.md"
+    if ! ruling_refutes_prepare "$history_file" "$verify_history" "$tmp/verify-history-with-rulings.md"; then
+      case "$ruling_refutes_prepare_failure" in
+        drift)
+          emit "VERIFY-FAIL reason=ruling-drift" 1 \
+            "comment=$ruling_refutes_drift_id" \
+            "refutes=$ruling_refutes_drift_prefix" ;;
+        copy) emit "VERIFY-FAIL reason=ruling-drift" 1 "cannot copy findings history for recorded rulings" ;;
+        prepare) emit "VERIFY-FAIL reason=ruling-drift" 1 "cannot prepare findings history for recorded rulings" ;;
+      esac
+    fi
+  fi
+  vargs=(run "$pr" --repo "$repo" --cwd "$worktree" --head "$new_head" --model "$verifymodel" --verify "$verify_history" --since "$verify_since")
+  verify_ruling="$(t get ruling.verify 2>/dev/null || true)"
+  if [ -n "$verify_ruling" ]; then vargs+=(--model-ruling "$verify_ruling"); fi
+  if [ -n "$concerns_file" ]; then vargs+=(--context "$concerns_file"); fi
+  for ruling_index in "${!ruling_ids[@]}"; do vargs+=(--context "${ruling_bodies[$ruling_index]}"); done
+  vrc=0; "$reviewpr" "${vargs[@]}" >"$tmp/verify.out" 2>"$tmp/verify.err" || vrc=$?
+  verify_job_id="$(awk '$1 == "verify" && NF == 2 { print $2; exit }' "$tmp/verify.out")"
+  case "$verify_job_id" in ''|*/*|.|..) verify_job_id="";; esac
+  if [ -s "$tmp/verify.err" ]; then cat "$tmp/verify.err" >&2; fi
+  if [ "$vrc" -ne 0 ] && [ -z "$verify_job_id" ]; then
+    t journal "tkt-fix verify not started round=$round slot=$slot head=$new_head rc=$vrc"
+    recovery_cmd="tkt-fix $(printf '%q' "$state") --verify-only [--verify-model <id>]"
+    emit "VERIFY-FAIL rc=$vrc" 1 "$(cat "$tmp/verify.out" "$tmp/verify.err")" \
+      "review-pr started no verify job; fix the cause above, then run:" \
+      "recovery: $recovery_cmd" ${notes[@]+"${notes[@]}"}
+  fi
+  t set "fix_round.$round.verify_head" "$new_head"
+  t set "fix_round.$round.verify_slot" "$slot"
+  t journal "tkt-fix verify round=$round slot=$slot head=$new_head${verify_job_id:+ job=$verify_job_id}"
+  if [ -n "$verify_job_id" ]; then t set "fix_round.$round.verify_job" "$verify_job_id"; fi
+  if [ "$vrc" -ne 0 ]; then
+    if [ -n "$verify_job_id" ] && grep -q '^BAD-VERDICT verify ' "$tmp/verify.out"; then
+      recovery_cmd="tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$verify_job_id")"
+      emit "VERIFY-FAIL rc=$vrc" 1 "$(cat "$tmp/verify.out")" \
+        "recovery: $recovery_cmd" ${notes[@]+"${notes[@]}"}
+    fi
+    emit "VERIFY-FAIL rc=$vrc" 1 "$(cat "$tmp/verify.out")" ${notes[@]+"${notes[@]}"}
+  fi
+  handle_verify_result "$tmp/verify.out" "$new_head" "$slot" "$tmp/verify-rounds"
+}
+
+# --verify-only: the precheck proved the latest round's slot head is the
+# state, PR and worktree head and no verify job is recorded for the round.
+if [ "$verify_only" -eq 1 ]; then
+  notes=()
+  slot="$verify_only_slot"
+  knum="${slot#fix}"
+  history_file="$(history_path "$knum")"
+  new_head="$verify_only_head"
+  concerns_file="$(t get "concerns.$slot" 2>/dev/null || true)"
+  if [ -n "$concerns_file" ] && [ -r "$concerns_file" ]; then notes+=("concerns=$concerns_file"); else concerns_file=""; fi
+  run_scoped_verify
 fi
 
 # A fix job, fresh or resumed, uses the optional plan Fix gate when present;
@@ -1665,47 +1793,4 @@ if [ -n "$gate_retry_note" ]; then notes+=("$gate_retry_note"); fi
 if [ -n "$ci_note" ]; then notes+=("$ci_note"); fi
 if [ -n "$concerns_file" ]; then notes+=("concerns=$concerns_file"); fi
 if [ "$no_commits" -eq 1 ]; then notes+=("no commits"); fi
-if [ -z "$verifymodel" ]; then
-  if tkt_get_model emit model.verify t get model.verify; then verifymodel="$MODEL_VALUE"; else
-    echo "tkt-fix: missing key: model.verify (no --verify-model and no state model.verify)" >&2
-    exit 2
-  fi
-fi
-verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
-write_findings_history prepare "" "$tmp/verify-rounds"
-verify_history="$history_file"
-if [ "${#ruling_refute_ids[@]}" -gt 0 ]; then
-  verify_history="$tmp/verify-history.md"
-  if ! ruling_refutes_prepare "$history_file" "$verify_history" "$tmp/verify-history-with-rulings.md"; then
-    case "$ruling_refutes_prepare_failure" in
-      drift)
-        emit "VERIFY-FAIL reason=ruling-drift" 1 \
-          "comment=$ruling_refutes_drift_id" \
-          "refutes=$ruling_refutes_drift_prefix" ;;
-      copy) emit "VERIFY-FAIL reason=ruling-drift" 1 "cannot copy findings history for recorded rulings" ;;
-      prepare) emit "VERIFY-FAIL reason=ruling-drift" 1 "cannot prepare findings history for recorded rulings" ;;
-    esac
-  fi
-fi
-vargs=(run "$pr" --repo "$repo" --cwd "$worktree" --head "$new_head" --model "$verifymodel" --verify "$verify_history" --since "$verify_since")
-verify_ruling="$(t get ruling.verify 2>/dev/null || true)"
-if [ -n "$verify_ruling" ]; then vargs+=(--model-ruling "$verify_ruling"); fi
-if [ -n "$concerns_file" ]; then vargs+=(--context "$concerns_file"); fi
-for ruling_index in "${!ruling_ids[@]}"; do vargs+=(--context "${ruling_bodies[$ruling_index]}"); done
-vrc=0; "$reviewpr" "${vargs[@]}" >"$tmp/verify.out" 2>"$tmp/verify.err" || vrc=$?
-verify_job_id="$(awk '$1 == "verify" && NF == 2 { print $2; exit }' "$tmp/verify.out")"
-case "$verify_job_id" in ''|*/*|.|..) verify_job_id="";; esac
-t set "fix_round.$round.verify_head" "$new_head"
-t set "fix_round.$round.verify_slot" "$slot"
-t journal "tkt-fix verify round=$round slot=$slot head=$new_head${verify_job_id:+ job=$verify_job_id}"
-if [ -n "$verify_job_id" ]; then t set "fix_round.$round.verify_job" "$verify_job_id"; fi
-if [ -s "$tmp/verify.err" ]; then cat "$tmp/verify.err" >&2; fi
-if [ "$vrc" -ne 0 ]; then
-  if [ -n "$verify_job_id" ] && grep -q '^BAD-VERDICT verify ' "$tmp/verify.out"; then
-    recovery_cmd="tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$verify_job_id")"
-    emit "VERIFY-FAIL rc=$vrc" 1 "$(cat "$tmp/verify.out")" \
-      "recovery: $recovery_cmd" ${notes[@]+"${notes[@]}"}
-  fi
-  emit "VERIFY-FAIL rc=$vrc" 1 "$(cat "$tmp/verify.out")" ${notes[@]+"${notes[@]}"}
-fi
-handle_verify_result "$tmp/verify.out" "$new_head" "$slot" "$tmp/verify-rounds"
+run_scoped_verify
