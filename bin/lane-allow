@@ -23,11 +23,24 @@ GH_VALUE_FLAGS = {
 }
 REPO_NAMES = {"aakshintala/fiber", "aakshintala/switchyard"}
 NOT_LANE_WORKTREE = False
+# Set when a per-command rule covers the command, so argv mode can tell a
+# rule's refusal apart from a command no rule covers.
+RULE_HIT = False
 
 
 def mark_not_lane_worktree():
     global NOT_LANE_WORKTREE
     NOT_LANE_WORKTREE = True
+
+
+def mark_rule_hit():
+    global RULE_HIT
+    RULE_HIT = True
+
+
+def rule(result):
+    mark_rule_hit()
+    return result
 
 
 # bin/lib/template-tkt.md:5 routes each phase through its tkt-* command;
@@ -42,6 +55,18 @@ TKT_GATE_VALUE_FLAGS = {"--expect-head", "--from-job"}
 TKT_FIX_VALUE_FLAGS = {"--collect-fix"}
 # bin/boxlaunch.sh:137 tells the lane to run fix rounds with --verify.
 TKT_FIX_SWITCH_FLAGS = {"--verify"}
+# bin/tkt-job's usage lists these flags. --gate '<cmd>' is left out on
+# purpose: delegate runs its value as a shell command, so allowing it would
+# let a lane run any command as "a gate" without the permission reviewer.
+# --gate-from-plan builds the gate from the reviewed plan instead.
+TKT_JOB_VALUE_FLAGS = {
+    "--slot", "--template", "--brief", "--resume", "--prompt", "--model",
+    "--out-file",
+}
+TKT_JOB_SWITCH_FLAGS = {"--gate-from-plan", "--expect-commits"}
+TKT_JOB_PATH_FLAGS = ("--template", "--brief", "--prompt", "--out-file")
+SLOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
 # bin/lib/template-tkt.md:28 mentions --no-verifier only as recovery; #2138 explicitly
 # excludes it and all authority, grant and waiver forms from lane allow-lists.
 TKT_FORBIDDEN_FLAGS = {
@@ -72,6 +97,14 @@ def parse_command(command):
     if not args or ASSIGNMENT.match(args[0]):
         return None
     return args
+
+
+def parse_argv(args):
+    # lane-do execs this exact argv with no shell, so shell syntax in an
+    # argument is data, not a pipeline: only the string check is skipped.
+    if not args or any("\0" in arg for arg in args) or ASSIGNMENT.match(args[0]):
+        return None
+    return list(args)
 
 
 def lane_branch(cwd):
@@ -738,6 +771,22 @@ def start_model_suffix(tail):
     return True
 
 
+def launch_record_argv(worktree):
+    """The tkt-start argv bin/boxlaunch.sh recorded for worktree, or None."""
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    record_name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
+    record_path = os.path.join(home, ".cache", "agents", "lane-launch", record_name)
+    try:
+        with open(record_path, encoding="utf-8") as source:
+            record = json.load(source)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not (isinstance(record, dict) and list(record) == ["argv"]
+            and isinstance(record["argv"], list)):
+        return None
+    return record["argv"]
+
+
 def tkt_start_allowed(args):
     # bin/boxlaunch.sh records the brief's Start argv; only that exact argv runs,
     # plus trailing --model ROLE=ID pairs.
@@ -752,18 +801,9 @@ def tkt_start_allowed(args):
     if lane_worktree_root(worktree) is None:
         return False
 
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    record_name = hashlib.sha256(worktree.encode("utf-8")).hexdigest() + ".json"
-    record_path = os.path.join(home, ".cache", "agents", "lane-launch", record_name)
-    try:
-        with open(record_path, encoding="utf-8") as source:
-            record = json.load(source)
-    except (OSError, UnicodeError, ValueError):
+    recorded = launch_record_argv(worktree)
+    if recorded is None:
         return False
-    if not (isinstance(record, dict) and list(record) == ["argv"]
-            and isinstance(record["argv"], list)):
-        return False
-    recorded = record["argv"]
     if list(args[:len(recorded)]) != recorded:
         return False
     if not start_model_suffix(args[len(recorded):]):
@@ -862,6 +902,71 @@ def tkt_fix_allowed(cwd, args):
     return lane_state_branch(cwd, args[0]) is not None
 
 
+def path_within(path, cwd, roots):
+    """Whether path, read as tkt-job reads it from cwd, resolves in a root."""
+    full = path if os.path.isabs(path) else os.path.join(cwd, path)
+    real = os.path.realpath(full)
+    for root in roots:
+        try:
+            if root and os.path.commonpath((root, real)) == root:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def tkt_job_allowed(cwd, args):
+    if not args or forbidden_tkt_arguments(args):
+        return False
+    state = args[0]
+    parsed = parse_tkt_options(args[1:], TKT_JOB_VALUE_FLAGS,
+                               TKT_JOB_SWITCH_FLAGS)
+    if parsed is None:
+        return False
+    options, positionals = parsed
+    # KEY=VALUE fills go to fill-brief, so they need a --template.
+    if positionals and "--template" not in options:
+        return False
+    if not all(ASSIGNMENT.match(arg) for arg in positionals):
+        return False
+    slot = options.get("--slot", [None])[0]
+    # Fix slots dispatch through tkt-fix; Verifier slots are not a lane's.
+    if (slot is None or not SLOT_NAME.fullmatch(slot)
+            or slot.startswith("fix") or slot.startswith("verifier")):
+        return False
+    if "--model" in options and not MODEL_ID.fullmatch(options["--model"][0]):
+        return False
+    if "--resume" in options and not JOB_ID.fullmatch(options["--resume"][0]):
+        return False
+    if lane_state_branch(cwd, state) is None:
+        return False
+    # The run directory is a path root below, so it must be the one this
+    # lane was launched with: the --run in bin/boxlaunch.sh's launch record,
+    # keyed by the state's worktree= as tkt-start got it. tkt-start writes
+    # the state as <run>/<name>.state. A state the lane wrote itself can't
+    # name a run directory of its choosing.
+    run = state_value(state, "run", cwd)
+    worktree = state_value(state, "worktree", cwd)
+    if not run or not worktree:
+        return False
+    recorded = launch_record_argv(worktree)
+    recorded_run = only_value(recorded, "--run") if recorded is not None else None
+    if not isinstance(recorded_run, str) or not os.path.isabs(recorded_run):
+        return False
+    run = os.path.realpath(run if os.path.isabs(run) else os.path.join(cwd, run))
+    if run != os.path.realpath(recorded_run):
+        return False
+    state_path = state if os.path.isabs(state) else os.path.join(cwd, state)
+    if run != os.path.dirname(os.path.realpath(state_path)):
+        return False
+    roots = (worktree_top(cwd), run)
+    paths = [options[flag][0] for flag in TKT_JOB_PATH_FLAGS if flag in options]
+    # fill-brief reads a VALUE of @FILE from that file.
+    paths += [arg.partition("=")[2][1:] for arg in positionals
+              if arg.partition("=")[2].startswith("@")]
+    return all(path and path_within(path, cwd, roots) for path in paths)
+
+
 def inbox_path_allowed(path, cwd):
     expanded = os.path.expanduser(path)
     if ".." in expanded.split(os.path.sep):
@@ -958,20 +1063,23 @@ def allowed(args, cwd):
     # tkt-start creates the lane worktree, so its launch-record check must run
     # before lane_branch rejects a caller whose cwd is not that worktree yet.
     if installed_command(command, "tkt-start"):
-        return tkt_start_allowed(args[1:])
+        return rule(tkt_start_allowed(args[1:]))
     if installed_command(command, "tkt-plan"):
-        return tkt_plan_allowed(os.path.realpath(cwd), args[1:])
+        return rule(tkt_plan_allowed(os.path.realpath(cwd), args[1:]))
     if installed_command(command, "tkt-build"):
-        return tkt_build_allowed(os.path.realpath(cwd), args[1:])
+        return rule(tkt_build_allowed(os.path.realpath(cwd), args[1:]))
     if installed_command(command, "tkt-gate"):
-        return tkt_gate_allowed(os.path.realpath(cwd), args[1:])
+        return rule(tkt_gate_allowed(os.path.realpath(cwd), args[1:]))
     if installed_command(command, "tkt-fix"):
-        return tkt_fix_allowed(os.path.realpath(cwd), args[1:])
+        return rule(tkt_fix_allowed(os.path.realpath(cwd), args[1:]))
+    if installed_command(command, "tkt-job"):
+        return rule(tkt_job_allowed(os.path.realpath(cwd), args[1:]))
     branch = lane_branch(cwd)
     if branch is None:
         mark_not_lane_worktree()
         return False
     if len(args) >= 2 and args[:2] == ["git", "push"]:
+        mark_rule_hit()
         tail = args[2:]
         i = 0
         if i < len(tail) and tail[i] in ("-u", "--set-upstream"):
@@ -986,43 +1094,53 @@ def allowed(args, cwd):
             return True
         return len(refs) == 1 and refs[0] in (branch, "HEAD:" + branch)
     if len(args) >= 3 and args[:3] == ["gh", "pr", "create"]:
-        return create_pr_allowed(args[3:], branch, os.path.realpath(cwd))
+        return rule(create_pr_allowed(args[3:], branch, os.path.realpath(cwd)))
     if len(args) >= 3 and args[:3] == ["gh", "pr", "view"]:
-        return pr_view_allowed(os.path.realpath(cwd), branch, args[3:])
+        return rule(pr_view_allowed(os.path.realpath(cwd), branch, args[3:]))
     if len(args) >= 3 and args[:2] == ["gh", "pr"]:
         action = args[2]
         if action in ("edit", "comment", "ready"):
-            return pr_action_allowed(os.path.realpath(cwd), branch, action, args[3:])
+            return rule(pr_action_allowed(os.path.realpath(cwd), branch, action, args[3:]))
     if len(args) >= 4 and args[:3] == ["gh", "issue", "comment"]:
-        return issue_comment_allowed(os.path.realpath(cwd), branch, args[3:])
+        return rule(issue_comment_allowed(os.path.realpath(cwd), branch, args[3:]))
     if len(args) >= 3 and args[:3] == ["gh", "issue", "create"]:
-        return issue_create_allowed(args[3:])
+        return rule(issue_create_allowed(args[3:]))
     # Only installed ticket tools are trusted; a similarly named script is
     # arbitrary code. ship-pr keeps its historical resolution rule, shared
     # with tkt-ship and inbox-send.
     command = args[0]
     if installed_command(command, "ship-pr"):
-        return ship_pr_allowed(os.path.realpath(cwd), branch, args[1:])
+        return rule(ship_pr_allowed(os.path.realpath(cwd), branch, args[1:]))
     if installed_command(command, "tkt-ship"):
-        return tkt_ship_allowed(os.path.realpath(cwd), args[1:])
+        return rule(tkt_ship_allowed(os.path.realpath(cwd), args[1:]))
     if installed_command(command, "inbox-send"):
-        return inbox_send_allowed(os.path.realpath(cwd), args[1:])
+        return rule(inbox_send_allowed(os.path.realpath(cwd), args[1:]))
     return False
 
 
 def main():
-    global NOT_LANE_WORKTREE
-    if len(sys.argv) not in (2, 3):
-        return 1
+    global NOT_LANE_WORKTREE, RULE_HIT
     NOT_LANE_WORKTREE = False
+    RULE_HIT = False
+    # Argv mode, for lane-do: lane-allow --argv <cwd> -- <arg>... A refusal
+    # by a rule that covers the command prints lane-allow: rule-refused.
+    argv_mode = len(sys.argv) >= 4 and sys.argv[1] == "--argv" and sys.argv[3] == "--"
+    if not argv_mode and len(sys.argv) not in (2, 3):
+        return 1
     try:
-        cwd = sys.argv[2] if len(sys.argv) == 3 else os.getcwd()
-        args = parse_command(sys.argv[1])
+        if argv_mode:
+            cwd = sys.argv[2]
+            args = parse_argv(sys.argv[4:])
+        else:
+            cwd = sys.argv[2] if len(sys.argv) == 3 else os.getcwd()
+            args = parse_command(sys.argv[1])
         if args is None:
             return 1
         result = allowed(args, cwd)
         if not result and NOT_LANE_WORKTREE:
             print("lane-allow: not-lane-worktree", file=sys.stderr)
+        elif not result and RULE_HIT and argv_mode:
+            print("lane-allow: rule-refused", file=sys.stderr)
         return 0 if result else 1
     except Exception:
         return 1
