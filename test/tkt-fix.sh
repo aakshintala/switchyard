@@ -574,6 +574,26 @@ write_job_record() {
   fi
 }
 
+write_refused_gate_job_record() {
+  local id="$1" before="$2" after="$3" exit_code="$4" refused="$5" record cwd="$WT"
+  mkdir -p "$TMPDIR/delegate-jobs"
+  record="$TMPDIR/delegate-jobs/$id.json"
+  jq -n --arg id "$id" --arg before "$before" --arg after "$after" --arg cwd "$cwd" \
+    --argjson exit "$exit_code" --argjson refused "$refused" \
+    '{status:"DONE",startedAtMs:1700000000000,endedAtMs:1700000001000,
+      caller:"test",callerCommand:"test",callerCwd:$cwd,callerPid:1,supersededBy:null,supervisorPid:1,
+      result:{backend:"fiber",costEstimated:true,costUsd:0,durationMs:100,
+        gateResult:{command:"bash gate.sh",exitCode:$exit,passed:false,refused:$refused,
+          outputPath:"gate.log",outputTail:"gate not tested",startedAtMs:1700000000000,durationMs:1},
+        jobId:$id,model:"fiber/codex/gpt-6-luna:xhigh",sessionId:"test-session",status:"DONE",
+        text:"fix job completed",usage:{inputTokens:10,outputTokens:2,cacheReadTokens:0,cacheWriteTokens:0},
+        changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],filesChanged:["fix.txt"],
+          diffstat:"1 file changed",uncommittedFiles:[],dirtyAfter:false}},
+      resume:{addDirs:[],backend:"fiber",cwd:$cwd,gate:"bash gate.sh",idleMs:null,
+        model:"fiber/codex/gpt-6-luna:xhigh",modelRuling:null,sessionId:"test-session",toolIdleMs:7200000,wallMs:null}}' \
+    >"$record" || fail "write full-shape $id refused-gate record"
+}
+
 prepare_round_two_resume() {
   local status="$1"
   set_closed_round 2
@@ -3596,6 +3616,50 @@ rc=$?; [ "$rc" = "3" ] || fail "C2 exited $rc, want 3"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "C2 bad verdict: $(head -n 1 <<<"$out")"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "C2 head moved"
 grep -q "job|" "$T/calls.log" && fail "C2 dispatched a job"
+fi
+
+prepare_pr_ahead_gate_case() {
+  local name="$1" gate_exit="$2" refused="$3"
+  setup_case "$name"
+  printf 'fix committed before gate refusal\n' >"$WT/fix.txt"
+  git -C "$WT" add fix.txt
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -qm "fix: pushed by open slot"
+  NEW="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push -q origin HEAD:tkt-529 || fail "$name push PR head"
+  git -C "$WT" reset -q --hard "$OLD" || fail "$name restore worktree to pre-fix head"
+  git -C "$WT" update-ref refs/remotes/origin/tkt-529 "$OLD" || fail "$name stale local remote-tracking ref"
+  printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+  bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+  bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+  write_refused_gate_job_record j1 "$OLD" "$NEW" "$gate_exit" "$refused"
+  record_test_round 1 "$NEW"
+}
+
+# C3. A refused exit-75 gate permits only its recorded open slot's pushed
+# transition: fetch, fast-forward the clean worktree and persist the PR head.
+if want pr-ahead-gate75; then
+prepare_pr_ahead_gate_case pr-ahead-gate75 75 true
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || fail "C3 collect exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "C3 bad verdict: $(head -n 1 <<<"$out")"
+! grep -q 'DRIFT' <<<"$out" || fail "C3 still reports DRIFT: $out"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$NEW" ] || fail "C3 did not fast-forward the worktree to the PR head"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$NEW" ] || fail "C3 did not persist the PR head to state"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$NEW" ] || fail "C3 did not fetch the verified PR branch tip"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "C3 changed the PR branch tip"
+grep -q '^job|.*--slot fix1 --expect-commits' "$T/calls.log" || fail "C3 did not collect the open fix job: $(cat "$T/calls.log")"
+grep -q '^review-pr|run 7 ' "$T/calls.log" || fail "C3 did not verify the recovered head: $(cat "$T/calls.log")"
+fi
+
+# C4. Ownership alone is insufficient: a non-refused exit-1 gate does not
+# authorize an open slot to reconcile a PR-ahead head.
+if want pr-ahead-gate-not75; then
+prepare_pr_ahead_gate_case pr-ahead-gate-not75 1 false
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" && fail "C4 exited 0"
+rc=$?; [ "$rc" = "3" ] || fail "C4 exited $rc, want 3"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix DRIFT' || fail "C4 bad verdict: $(head -n 1 <<<"$out")"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$OLD" ] || fail "C4 moved the worktree"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "C4 moved state head"
+grep -q '^job|' "$T/calls.log" && fail "C4 collected a job on the refused path"
 fi
 
 # E. A worktree ahead of the PR head by the open fix job's own unpushed

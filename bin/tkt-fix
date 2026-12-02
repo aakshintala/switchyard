@@ -191,6 +191,21 @@ chain_owned() {
   return 1
 }
 
+# open_fix_gate_refused_75 ID: true only when the newest record for the open
+# fix slot explicitly refused the job-end gate with exit 75 (nothing tested).
+open_fix_gate_refused_75() {
+  local job="$1" walk id record latest=""
+  walk="$(job_walk_superseded "$job" 2>/dev/null)" || return 1
+  [ -n "$walk" ] || return 1
+  while IFS=$'\t' read -r id record; do
+    [ -n "$id" ] && [ -n "$record" ] && [ -r "$record" ] || return 1
+    latest="$record"
+  done <<<"$walk"
+  [ -n "$latest" ] || return 1
+  jq -e '.result.gateResult.refused == true and .result.gateResult.exitCode == 75' \
+    "$latest" >/dev/null 2>&1
+}
+
 # slot_owner ID: print the slot whose stored job id the walk from ID reaches
 # (itself, then supersededBy links); print nothing when none is reached.
 slot_owner() {
@@ -755,7 +770,8 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
     clean=0; [ -z "$wt_status" ] && clean=1
     if [ "$limited" -eq 1 ] && [ "$openk" -gt 0 ]; then round_limit; fi
     if [ "$openk" -gt 0 ]; then
-      if fjob="$(t get "job.fix$openk" 2>/dev/null || true)" && [ -n "$fjob" ] \
+      fjob="$(t get "job.fix$openk" 2>/dev/null || true)"
+      if [ -n "$fjob" ] \
         && git -C "$worktree" merge-base --is-ancestor "$stored" "$prhead" 2>/dev/null \
         && [ "$actual" = "$prhead" ] && [ "$clean" -eq 1 ]; then
         t set head "$prhead"
@@ -777,6 +793,29 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
           t set head "$actual"
           echo "tkt-fix: worktree is ahead of the PR head by open fix job fix$openk's unpushed commits" >&2
           keep=1
+        fi
+      elif [ -n "$fjob" ] && [ "$stored" = "$actual" ] \
+        && [ "$prhead" != "$actual" ] && [ "$clean" -eq 1 ] \
+        && open_fix_gate_refused_75 "$fjob"; then
+        # The gate refused without testing code, so its open fix job may have
+        # pushed the exact recorded transition while state and worktree stayed
+        # at the prior head. Fetch and reconcile only when the remote tip is
+        # still the PR head and the open-slot chain proves ownership.
+        if git -C "$worktree" fetch origin >/dev/null 2>&1; then
+          fetched_head="$(git -C "$worktree" rev-parse --verify "origin/$branch" 2>/dev/null || true)"
+          current_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+          if [ "$fetched_head" = "$prhead" ] && [ "$current_head" = "$actual" ] \
+            && git -C "$worktree" merge-base --is-ancestor "$stored" "$prhead" 2>/dev/null \
+            && chain_owned "$openk" "$stored" "$prhead"; then
+            if git -C "$worktree" merge --ff-only "$prhead" >/dev/null 2>&1; then
+              fast_forwarded_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+              if [ "$fast_forwarded_head" = "$prhead" ]; then
+                t set head "$prhead"
+                t journal "tkt-fix gate-refusal recovery slot=fix$openk head=$stored..$prhead"
+                keep=1
+              fi
+            fi
+          fi
         fi
       fi
     fi
