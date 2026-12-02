@@ -23,10 +23,11 @@ if [[ "${1:-}" == "--route" ]]; then
   # list's order (the earliest provider with the best status wins).
   # The per-tier provider lists mirror the `delegate models` TIERS column and
   # skills/delegate/SKILL.md, cheapest `$OUT/1M` first (`openai/*` models
-  # count as `codex`), and must change with them.
+  # count as `codex`), and must change with them. Muse is not listed: its
+  # subscription ended (#2248).
   TIERS="standard strong frontier"
-  STANDARD="muse opencode-go claude codex cursor"
-  STRONG="muse opencode-go claude codex cursor"
+  STANDARD="opencode-go claude codex cursor"
+  STRONG="opencode-go claude codex cursor"
   FRONTIER="cursor codex claude"
   FAILED=0
   for tier in $TIERS; do
@@ -59,4 +60,4 @@ if [[ "${1:-}" == "--route" ]]; then
   exit "$FAILED"
 fi
 
-jq -r '.providers[] | if .unavailable then "\(.id) [\(.status), unavailable]: \(.unavailable)" else "\(.id) [\(.status)]: \([.quotas[] | "\(.label) \(if .percentRemaining then "\(.percentRemaining|floor)%" else "\(.balanceRemaining) \(.balanceUnit // "")" end) (\(.resetText // "no reset"))"] | join(", "))" end' <<<"$json"
+jq -r '.providers[] | select(.id != "muse") | if .unavailable then "\(.id) [\(.status), unavailable]: \(.unavailable)" else "\(.id) [\(.status)]: \([.quotas[] | "\(.label) \(if .percentRemaining then "\(.percentRemaining|floor)%" else "\(.balanceRemaining) \(.balanceUnit // "")" end) (\(.resetText // "no reset"))"] | join(", "))" end' <<<"$json"
