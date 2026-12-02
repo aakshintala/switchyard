@@ -251,11 +251,15 @@ prepare_run no-grant
 rm "$run/fiber-2465-fence-grant-fixture.md"
 : >"$SELF_GRANT_LOG"
 printf '[]\n' >"$BOX_AGENTS"
-if launch_box phase-plan >"$T/no-grant-launch.out" 2>&1; then :; else
+if ! launch_box phase-plan >"$T/no-grant-launch.out" 2>&1; then
   fail "launch without a grant file starts ($(cat "$T/no-grant-launch.out"))"
+elif [ -s "$SELF_GRANT_LOG" ]; then
+  fail "launch without a grant file ran fence-grant: $(cat "$SELF_GRANT_LOG")"
+elif compgen -G "$run/fiber-2465-fence-grant*.md" >/dev/null; then
+  fail "launch without a grant file wrote one"
+else
+  ok launch-without-grant-file-starts-and-writes-none
 fi
-[ ! -s "$SELF_GRANT_LOG" ] || fail "launch without a grant file ran fence-grant: $(cat "$SELF_GRANT_LOG")"
-if compgen -G "$run/fiber-2465-fence-grant*.md" >/dev/null; then fail "launch without a grant file wrote one"; fi
 run=$saved_run boxrun=$saved_boxrun boxhome=$saved_boxhome
 
 printf '[{"id":"%s","name":"%s","state":"done","status":"idle"}]\n' "$NEW_SESSION_ID" "$session" >"$BOX_AGENTS"

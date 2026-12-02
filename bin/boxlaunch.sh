@@ -179,12 +179,9 @@ $boxssh -o BatchMode=yes "$host" "mkdir -p $boxrun $box/flywheel-inbox $box/lane
 # a fence grant. Refresh it at launch; box-push.sh also refreshes it after
 # later run-state changes.
 sync_roster || exit 2
-# `set -f` is still in force from the fence guard above, so the two globs in
-# this list expand to nothing without `set +f` and `[ -f ]` skips them. That is
-# how the fence grants went unsent until 2026-11-06: `fiber-<n>-fence-grant*.md`
-# was in this list and never matched, grants were written on the Mac, and
-# `fence-grant --require` reads the box run dir, so every box lane was going to
-# fail at build with a missing grant. #4249 got there first.
+# The globs below need `set +f`: under `set -f` they expand to nothing and the
+# grants went unsent until 2026-11-06 (#4249). Sweep lanes still need their
+# grant on the box, because `fence-grant --require` reads the box run dir.
 set +f
 for f in "$run/report-format.md" "$run/fiber-$n-notes.md" "$run/fiber-$n-"*-notes.md "$run/fiber-$n-extra.md" "$run/fiber-$n-spec.md" "$run/fiber-$n-fence-grant"*.md; do
   [ -f "$f" ] || continue
