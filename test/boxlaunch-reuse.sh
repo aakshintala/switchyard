@@ -244,20 +244,22 @@ else
   fail "roster-done-synced-to-box-run ($(cat "$boxrun/roster-done" 2>/dev/null))"
 fi
 
-# A plan-phase launch with no earlier grant records an empty grant before dispatch.
+# Fences are retired for tkt lanes (#2216): a launch with no grant file and no
+# override starts the lane and records no grant.
 saved_run=$run saved_boxrun=$boxrun saved_boxhome=$boxhome
-prepare_run plan-self-grant
+prepare_run no-grant
 rm "$run/fiber-2465-fence-grant-fixture.md"
-: >"$SELF_GRANT_PLAN"
 : >"$SELF_GRANT_LOG"
 printf '[]\n' >"$BOX_AGENTS"
-if launch_box phase-plan >"$T/plan-self-grant-launch.out" 2>&1; then :; else
-  fail "plan phase self-grants before launch ($(cat "$T/plan-self-grant-launch.out"))"
+if ! launch_box phase-plan >"$T/no-grant-launch.out" 2>&1; then
+  fail "launch without a grant file starts ($(cat "$T/no-grant-launch.out"))"
+elif [ -s "$SELF_GRANT_LOG" ]; then
+  fail "launch without a grant file ran fence-grant: $(cat "$SELF_GRANT_LOG")"
+elif compgen -G "$run/fiber-2465-fence-grant*.md" >/dev/null; then
+  fail "launch without a grant file wrote one"
+else
+  ok launch-without-grant-file-starts-and-writes-none
 fi
-[ -f "$run/fiber-2465-fence-grant-1.md" ] || fail "plan phase writes a grant file"
-# boxlaunch writes the grant in this host's run dir and copies it to the box below.
-grep -Eq '^2465 --host (mac|box) --empty$' "$SELF_GRANT_LOG" || fail "plan phase records an empty grant for this host's run dir"
-grep -q '^Paths:$' "$run/fiber-2465-fence-grant-1.md" || fail "plan phase empty grant has a Paths block"
 run=$saved_run boxrun=$saved_boxrun boxhome=$saved_boxhome
 
 printf '[{"id":"%s","name":"%s","state":"done","status":"idle"}]\n' "$NEW_SESSION_ID" "$session" >"$BOX_AGENTS"
