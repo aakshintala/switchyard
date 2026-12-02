@@ -86,11 +86,12 @@ mode=$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1
 [ "$mode" = 0o700 ] || fail "record directory mode $mode, want 0o700"
 [ "$(find "$DIR" -name '*.tmp' | wc -l | tr -d ' ')" = 0 ] || fail 'tmp file left behind'
 "$ALLOW" "$start_cmd" "$T/outside" || fail 'lane-allow refused the recorded tkt-start'
-"$ALLOW" "$start_cmd --model lane=x" "$T/outside" 2>/dev/null && fail 'lane-allow allowed a changed argv'
+"$ALLOW" "$start_cmd --model lane=x" "$T/outside" || fail 'lane-allow refused trailing --model pairs'
+"$ALLOW" "$start_cmd --env X=1" "$T/outside" 2>/dev/null && fail 'lane-allow allowed a changed argv'
 
 # A second write replaces the record.
-python3 "$RECORD" --issue 2465 -- "${START[@]}" --model lane=x || fail 'rewrite refused'
-"$ALLOW" "$start_cmd --model lane=x" "$T/outside" || fail 'lane-allow refused the rewritten record'
+python3 "$RECORD" --issue 2465 -- "${START[@]}" --env X=1 || fail 'rewrite refused'
+"$ALLOW" "$start_cmd --env X=1" "$T/outside" || fail 'lane-allow refused the rewritten record'
 "$ALLOW" "$start_cmd" "$T/outside" 2>/dev/null && fail 'lane-allow still allowed the replaced argv'
 
 # An existing permissive directory is tightened to 700.

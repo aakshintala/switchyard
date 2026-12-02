@@ -520,10 +520,27 @@ for changed in \
   "${START_CALL/--env CARGO_BUILD_JOBS=3/--env CARGO_BUILD_JOBS=64}" \
   "${START_CALL/--model fix=test/--model fix=other}" \
   "${START_CALL/--spec $T\/spec.md/--spec $T/other-spec.md}" \
-  "$START_CALL --model review=test" \
   "${START_CALL/ --merge-gate ci/}" \
   "${START_CALL/--model lane=test --model fix=test/--model fix=test --model lane=test}"; do
   [ "$changed" != "$START_CALL" ] || fail "start variant did not change: [$changed]"
+  no_opinion "$changed" "$T/outside"
+done
+# The lane template appends one --model ROLE=ID pair per role after the Start
+# line; only such pairs, only at the end, are accepted.
+MODELS=' --model lane=anthropic/claude-opus:high --model fix=openai/gpt-5.5:medium --model review=test --model overbuild=test --model verify=test --model verifier=test --model preflight=test --model planner=fiber/codex/x'
+allow "$START_CALL$MODELS" "$T/outside"
+for changed in \
+  "$START_CALL --model reviewer=test" \
+  "$START_CALL --model review='a b'" \
+  "$START_CALL --model 'review=a;b'" \
+  "$START_CALL --model 'review=\$x'" \
+  "$START_CALL --model=review=test" \
+  "$START_CALL --model review=-x" \
+  "$START_CALL --model review" \
+  "$START_CALL --model" \
+  "$START_CALL$MODELS --merge-gate ci" \
+  "$START_CALL --env X=1" \
+  "${START_CALL/ --files/ --model review=test --files}"; do
   no_opinion "$changed" "$T/outside"
 done
 RECORDED_START_CALL="${START_CALL/--repo owner\/repo/--repo wrong/repo}"
