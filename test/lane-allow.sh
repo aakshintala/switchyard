@@ -51,8 +51,8 @@ if [ "${GH_FAIL:-0}" = 1 ]; then exit 1; fi
 if [ "$#" -eq 5 ] && [ "$1" = pr ] && [ "$2" = view ] && [ "$4" = --json ]; then
   closing_issues="${GH_CLOSING_ISSUES:-}"
   if [ -z "$closing_issues" ]; then closing_issues='[{"number":42}]'; fi
-  printf '{"number":%s,"state":"%s","headRefName":"%s","closingIssuesReferences":%s,"url":"https://github.com/owner/repo/pull/%s"}' \
-    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}" "$closing_issues" "${GH_PR_NUMBER:-17}"
+  printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","closingIssuesReferences":%s,"url":"https://github.com/owner/repo/pull/%s"}' \
+    "${GH_PR_NUMBER:-17}" "${GH_STATE:-OPEN}" "${GH_HEAD:-feature-2125}" "${GH_HEAD_OID:-}" "$closing_issues" "${GH_PR_NUMBER:-17}"
   exit 0
 fi
 if [ "$1" = pr ] && [ "$2" = comment ]; then exit 0; fi
@@ -73,7 +73,7 @@ export HOME="$T/home"
 mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
 printf '#!/usr/bin/env bash\necho ran >>"$TKT_SHIP_CALLS"\n' >"$HOME/.agents/bin/tkt-ship"
-for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix tkt-job; do
+for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix tkt-job tkt-state; do
   printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/$tool"
   cp "$HOME/.agents/bin/$tool" "$T/decoy/$tool"
 done
@@ -89,9 +89,9 @@ chmod 755 "$HOME/.agents/bin/ship-pr" "$HOME/.agents/bin/tkt-ship" \
   "$HOME/.agents/bin/inbox-send" "$T/decoy/ship-pr" "$T/decoy/tkt-ship" \
   "$HOME/.agents/bin/tkt-start" "$HOME/.agents/bin/tkt-plan" \
   "$HOME/.agents/bin/tkt-build" "$HOME/.agents/bin/tkt-gate" \
-  "$HOME/.agents/bin/tkt-fix" "$HOME/.agents/bin/tkt-job" "$T/decoy/tkt-start" \
+  "$HOME/.agents/bin/tkt-fix" "$HOME/.agents/bin/tkt-job" "$HOME/.agents/bin/tkt-state" "$T/decoy/tkt-start" \
   "$T/decoy/tkt-plan" "$T/decoy/tkt-build" "$T/decoy/tkt-gate" \
-  "$T/decoy/tkt-fix" "$T/decoy/tkt-job" \
+  "$T/decoy/tkt-fix" "$T/decoy/tkt-job" "$T/decoy/tkt-state" \
   "$T/decoy/inbox-send"
 BASE_PATH="$T/fakebin:$PATH"
 export PATH="$T/fakebin:$HOME/.agents/bin:$PATH"
@@ -582,6 +582,93 @@ write_launch_record "tkt-start --run $T/job-other-run --branch feature-2125 --wo
 no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
 write_launch_record "tkt-start --branch feature-2125 --worktree $REPO"
 no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
+rm -rf "$HOME/.cache/agents/lane-launch"
+
+# tkt-state <state> set head <sha>: tkt-fix's DRIFT route. Only this lane's
+# own state, with its launch-record run directory, a clean worktree whose
+# HEAD is the own open PR's head, and a stored head that is its ancestor.
+REALIGN="$T/allowed/realign"
+REALIGN_RUN="$T/realign-run"
+mkdir -p "$REALIGN" "$REALIGN_RUN"
+git -C "$REALIGN" init -q || fail 'realign git init failed'
+git -C "$REALIGN" config user.name 'Lane Allow Test'
+git -C "$REALIGN" config user.email 'lane-allow@example.invalid'
+git -C "$REALIGN" checkout -qb feature-2125 || fail 'cannot create realign branch'
+git -C "$REALIGN" commit -q --allow-empty -m old || fail 'cannot create realign old commit'
+REALIGN_OLD="$(git -C "$REALIGN" rev-parse HEAD)"
+git -C "$REALIGN" checkout -qb side || fail 'cannot create realign side branch'
+git -C "$REALIGN" commit -q --allow-empty -m side || fail 'cannot create realign side commit'
+REALIGN_SIDE="$(git -C "$REALIGN" rev-parse HEAD)"
+git -C "$REALIGN" checkout -q feature-2125 || fail 'cannot return to realign branch'
+git -C "$REALIGN" commit -q --allow-empty -m new || fail 'cannot create realign new commit'
+REALIGN_NEW="$(git -C "$REALIGN" rev-parse HEAD)"
+STATE_CMD="$HOME/.agents/bin/tkt-state"
+write_realign_state() {
+  local path="$1" head="${2-$REALIGN_OLD}" pr="${3-17}"
+  write_lane_state "$path" "$REALIGN" feature-2125 "$pr"
+  printf 'run=%s\n' "$REALIGN_RUN" >>"$path"
+  [ -z "$head" ] || printf 'head=%s\n' "$head" >>"$path"
+}
+REALIGN_STATE="$REALIGN_RUN/lane.state"
+write_realign_state "$REALIGN_STATE"
+write_launch_record "tkt-start --run $REALIGN_RUN --branch feature-2125 --worktree $REALIGN"
+GH_HEAD_OID="$REALIGN_NEW"
+export GH_HEAD_OID
+realign_refuse() {
+  argv_refuse "$REALIGN" 'lane-allow: rule-refused' "$STATE_CMD" "$@"
+}
+argv_allow "$REALIGN" "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW"
+allow "tkt-state $REALIGN_STATE set head $REALIGN_NEW" "$REALIGN"
+(cd "$REALIGN" && "$LANE_DO" "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW") \
+  || fail 'lane-do did not run the allowed tkt-state set head'
+# The SHA must be a full 40-hex commit id.
+realign_refuse "$REALIGN_STATE" set head "${REALIGN_NEW:0:12}"
+realign_refuse "$REALIGN_STATE" set head "$(printf '%s' "$REALIGN_NEW" | tr 'a-f' 'A-F')"
+# Own-lane binding: worktree and branch, the open PR, and the launch run.
+REALIGN_OTHER="$REALIGN_RUN/other.state"
+write_lane_state "$REALIGN_OTHER" "$T/allowed/other-lane" other-lane 17
+printf 'run=%s\nhead=%s\n' "$REALIGN_RUN" "$REALIGN_OLD" >>"$REALIGN_OTHER"
+realign_refuse "$REALIGN_OTHER" set head "$REALIGN_NEW"
+REALIGN_NO_PR="$REALIGN_RUN/no-pr.state"
+write_realign_state "$REALIGN_NO_PR" "$REALIGN_OLD" ''
+realign_refuse "$REALIGN_NO_PR" set head "$REALIGN_NEW"
+GH_PR_NUMBER=18 realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+GH_STATE=CLOSED realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+GH_HEAD=other-branch realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+mkdir -p "$T/realign-self"
+write_lane_state "$T/realign-self/x.state" "$REALIGN" feature-2125 17
+printf 'run=%s\nhead=%s\n' "$T/realign-self" "$REALIGN_OLD" >>"$T/realign-self/x.state"
+realign_refuse "$T/realign-self/x.state" set head "$REALIGN_NEW"
+write_launch_record "tkt-start --run $T/job-other-run --branch feature-2125 --worktree $REALIGN"
+realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+write_launch_record "tkt-start --run $REALIGN_RUN --branch feature-2125 --worktree $REALIGN"
+# The SHA must be both the worktree HEAD and the PR head.
+GH_HEAD_OID="$REALIGN_OLD" realign_refuse "$REALIGN_STATE" set head "$REALIGN_OLD"
+GH_HEAD_OID="$REALIGN_OLD" realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+# The worktree must be clean: an untracked file is enough to refuse.
+printf 'dirty\n' >"$REALIGN/untracked"
+realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+rm -f "$REALIGN/untracked"
+# The state needs a stored head that is an ancestor of the SHA.
+REALIGN_NO_HEAD="$REALIGN_RUN/no-head.state"
+write_realign_state "$REALIGN_NO_HEAD" ''
+realign_refuse "$REALIGN_NO_HEAD" set head "$REALIGN_NEW"
+REALIGN_SIDE_STATE="$REALIGN_RUN/side.state"
+write_realign_state "$REALIGN_SIDE_STATE" "$REALIGN_SIDE"
+realign_refuse "$REALIGN_SIDE_STATE" set head "$REALIGN_NEW"
+REALIGN_BAD_HEAD="$REALIGN_RUN/bad-head.state"
+write_realign_state "$REALIGN_BAD_HEAD" '--all'
+realign_refuse "$REALIGN_BAD_HEAD" set head "$REALIGN_NEW"
+write_realign_state "$REALIGN_BAD_HEAD" "${REALIGN_OLD:0:12}"
+realign_refuse "$REALIGN_BAD_HEAD" set head "$REALIGN_NEW"
+# No rule covers any other tkt-state form, nor a tkt-state that is not installed.
+argv_refuse "$REALIGN" '' "$STATE_CMD" "$REALIGN_STATE" unset head
+argv_refuse "$REALIGN" '' "$STATE_CMD" "$REALIGN_STATE" add head "$REALIGN_NEW"
+argv_refuse "$REALIGN" '' "$STATE_CMD" "$REALIGN_STATE" set review_head "$REALIGN_NEW"
+argv_refuse "$REALIGN" '' "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW" --force
+argv_refuse "$REALIGN" '' "$STATE_CMD" "$REALIGN_STATE" get head
+PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-state $REALIGN_STATE set head $REALIGN_NEW" "$REALIGN"
+unset GH_HEAD_OID
 rm -rf "$HOME/.cache/agents/lane-launch"
 
 # tkt-start runs before the worktree exists, so its check uses the host launch record.
