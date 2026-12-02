@@ -105,13 +105,8 @@ if [ "${FW_NO_TMP_REAP:-0}" != 1 ]; then
       sed 's/^/boxlaunch: tmp reap: /' >&2
   ) </dev/null &
 fi
-# In a build launch, an earlier empty plan-phase grant is not a write fence.
-# Refresh it only when the current plan supplies writes; an unchanged empty
-# plan keeps its existing grant. FW_NO_FENCE remains an explicit override.
 needs_grant=0
 if ! fw_has_grant_file "$n" "$run"; then
-  needs_grant=1
-elif [ "$ph" = phase-build ] && ! fw_has_nonempty_grant "$n" "$run"; then
   needs_grant=1
 fi
 if [ "$needs_grant" -eq 1 ]; then

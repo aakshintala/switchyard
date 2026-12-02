@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for tkt-drive using fake tkt-* and fence-grant commands.
+# Tests for tkt-drive using fake tkt-* and file-claim commands.
 # Usage: bash test/tkt-drive.sh
 set -uo pipefail
 unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
@@ -12,11 +12,11 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/test-tkt-drive.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/inbox"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin" PATH="$T/bin:$PATH" TKT_STOP_INBOX="$T/inbox"
-export TEST_STATE_BIN="$STATE_BIN" TEST_CALLS="$T/calls.log"
+export TEST_CALLS="$T/calls.log"
 export TEST_PLAN_VERDICT="$T/plan-verdict" TEST_POST_VERDICT="$T/post-verdict"
 export TEST_BUILD_VERDICT="$T/build-verdict" TEST_SHIP_VERDICT="$T/ship-verdict"
-export TEST_FENCE_MODE="$T/fence-mode" TEST_FENCE_CALLS="$T/fence-calls.log" TEST_FENCE_RESULTS="$T/fence-results.log" TEST_FENCE_MISSING_PATH="$T/fence-missing-path"
-export TEST_BUILD_EXTRA="$T/build-extra.md" TEST_MERGE_CALLS="$T/merge-calls.log" TEST_STATE_HELPERS="$T/state-helpers.sh"
+export TEST_FILE_CLAIM_ROWS="$T/file-claim-rows" TEST_FILE_CLAIM_ERROR="$T/file-claim-error" TEST_FILE_CLAIM_RC="$T/file-claim-rc" TEST_FILE_CLAIM_CALLS="$T/file-claim-calls.log"
+export TEST_MERGE_CALLS="$T/merge-calls.log" TEST_STATE_HELPERS="$T/state-helpers.sh"
 
 cat >"$TEST_STATE_HELPERS" <<'EOF'
 state_set() {
@@ -71,9 +71,6 @@ set -uo pipefail
 printf 'tkt-build|%s\n' "$*" >>"$TEST_CALLS"
 state="$1"
 verdict="$(cat "$TEST_BUILD_VERDICT")"
-extra="$("$TEST_STATE_BIN" "$state" get extra 2>/dev/null || true)"
-extra="${extra#@}"
-if [ -n "$extra" ]; then cat "$extra" >"$TEST_BUILD_EXTRA"; fi
 state_journal "$state" "tkt-build $verdict"
 printf 'TKT tkt-build %s payload=unchanged\nbuild detail stays here\n' "$verdict"
 case "$verdict" in SET|PLAN-OK|POSTED|MERGED) exit 0 ;; *) exit 1 ;; esac
@@ -107,49 +104,20 @@ case "$verdict" in MERGED) exit 0 ;; *) exit 1 ;; esac
 EOF
 chmod +x "$T/bin/tkt-ship"
 
-cat >"$T/bin/fence-grant" <<'EOF'
+cat >"$T/bin/file-claim" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
-printf 'fence-grant|%s\n' "$*" >>"$TEST_FENCE_CALLS"
-case " $* " in
-  *' --dry '*) echo 'unexpected --dry'; exit 90 ;;
-  *' --ranges '*) echo 'unexpected --ranges'; exit 90 ;;
-esac
-paths=""; newpaths=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --paths) paths="${2:-}"; shift 2 ;;
-    --new) newpaths="${2:-}"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-missing="$(cat "$TEST_FENCE_MISSING_PATH" 2>/dev/null || true)"
-if [ -n "$missing" ]; then
-  case ",$paths," in
-    *,"$missing",*)
-      case ",$newpaths," in
-        *,"$missing",*) ;;
-        *) printf 'MISSING %s\n' "$missing"; exit 4 ;;
-      esac ;;
-  esac
+printf '%s\n' "$*" >>"$TEST_FILE_CLAIM_CALLS"
+if [ "$#" -ne 3 ] || [ "${1:-}" != list ] || [ "${2:-}" != --repo ] || [ "${3:-}" != acme/switchyard ]; then
+  echo "unexpected file-claim arguments: $*" >&2
+  exit 90
 fi
-mode="$(cat "$TEST_FENCE_MODE")"
-if [ "$mode" = mixed ]; then
-  calls="$(wc -l <"$TEST_FENCE_CALLS" | tr -d ' ')"
-  if [ "$calls" -eq 1 ]; then mode=clean; else mode=overlap; fi
-fi
-printf '%s\n' "$mode" >>"$TEST_FENCE_RESULTS"
-case "$mode" in
-  clean) printf 'GRANT src/read.txt\nGRANT src/write.txt\n' ;;
-  overlap) printf 'OVERLAP src/read.txt PR #88\nGRANT src/read.txt\nGRANT src/write.txt\n' ;;
-  sweep) printf 'HELD src/read.txt by lane #88 sweep-88\n' ;;
-  cap) printf 'HELD src/read.txt by file-claim grant cap\n' ;;
-  rc3) printf 'ERROR cannot probe claims\n'; exit 3 ;;
-  rc4) printf 'MISSING src/ghost.txt\nNOSYMBOL src/read.txt:8 does not hold symbol\n'; exit 4 ;;
-  *) echo "unknown fence mode" >&2; exit 90 ;;
-esac
+cat "$TEST_FILE_CLAIM_ROWS"
+cat "$TEST_FILE_CLAIM_ERROR" >&2
+exit "$(cat "$TEST_FILE_CLAIM_RC")"
 EOF
-chmod +x "$T/bin/fence-grant"
+chmod +x "$T/bin/file-claim"
+
 
 # Guard the test against an accidental direct merge route.
 cat >"$T/bin/ship-pr" <<'EOF'
@@ -183,9 +151,9 @@ PLANEOF
   printf 'POSTED\n' >"$TEST_POST_VERDICT"
   printf 'BLOCKED\n' >"$TEST_BUILD_VERDICT"
   printf 'MERGED\n' >"$TEST_SHIP_VERDICT"
-  printf 'clean\n' >"$TEST_FENCE_MODE"
-  : >"$TEST_CALLS"; : >"$TEST_FENCE_CALLS"; : >"$TEST_FENCE_RESULTS"; : >"$TEST_MERGE_CALLS"
-  rm -f "$TEST_BUILD_EXTRA" "$TEST_FENCE_MISSING_PATH"
+  printf '0\n' >"$TEST_FILE_CLAIM_RC"
+  : >"$TEST_FILE_CLAIM_ROWS"; : >"$TEST_FILE_CLAIM_ERROR"
+  : >"$TEST_CALLS"; : >"$TEST_MERGE_CALLS"; : >"$TEST_FILE_CLAIM_CALLS"
   export CASE_DIR STATE PLAN
 }
 
@@ -196,6 +164,15 @@ run_drive() {
 
 assert_no_merge() {
   [ ! -s "$TEST_MERGE_CALLS" ] || fail "merge command ran: $(cat "$TEST_MERGE_CALLS")"
+}
+
+assert_file_claim_calls() {
+  local expected="$1" line
+  [ -s "$TEST_FILE_CLAIM_CALLS" ] || fail 'file-claim list was not called'
+  while IFS= read -r line; do
+    [ "$line" = 'list --repo acme/switchyard' ] || fail "incorrect file-claim arguments: $line"
+  done <"$TEST_FILE_CLAIM_CALLS"
+  [ "$(wc -l <"$TEST_FILE_CLAIM_CALLS" | tr -d ' ')" -eq "$expected" ] || fail "expected $expected file-claim calls, got $(wc -l <"$TEST_FILE_CLAIM_CALLS" | tr -d ' ')"
 }
 
 # An empty job ID is not delegate context; normal driver behavior continues.
@@ -220,7 +197,6 @@ run_drive
 printf '%s\n' "tkt-drive: refusing to run inside delegate job test-job-1893: a delegate job never runs the orchestrator's tkt-* tools; report to your orchestrator instead; if this is a top-level session, DELEGATE_JOB_ID leaked from its launcher (#1748): report that to switchyard" >"$CASE_DIR/expected.err"
 cmp -s "$CASE_DIR/expected.err" "$ERR" || fail "delegate refusal message mismatch: $(cat "$ERR")"
 [ ! -s "$TEST_CALLS" ] || fail "delegate refusal called fake tkt-* tools: $(cat "$TEST_CALLS")"
-[ ! -s "$TEST_FENCE_CALLS" ] || fail "delegate refusal called fence-grant: $(cat "$TEST_FENCE_CALLS")"
 [ "$(find "$T/inbox" -type f | wc -l | tr -d ' ')" -eq 0 ] || fail 'delegate refusal wrote a stop report'
 cmp -s "$CASE_DIR/state.before" "$STATE" || fail 'delegate refusal changed state'
 cmp -s "$CASE_DIR/journal.before" "${STATE%.state}.journal" || fail 'delegate refusal changed journal'
@@ -265,86 +241,19 @@ assert_call_count() {
   [ "$actual" -eq "$expected" ] || fail "expected $expected calls matching [$pattern], got $actual: $(cat "$TEST_CALLS")"
 }
 
-assert_fence_args() {
-  local expected_paths="${1:-src/read.txt,src/write.txt}" expected_new="${2:-}" expected_reads="${3-src/read.txt}" expected line
-  expected="fence-grant|1472 --repo acme/switchyard --paths $expected_paths"
-  [ -z "$expected_new" ] || expected="$expected --new $expected_new"
-  [ -z "$expected_reads" ] || expected="$expected --reads $expected_reads"
-  [ -s "$TEST_FENCE_CALLS" ] || fail 'fence-grant was not called'
-  while IFS= read -r line; do
-    [ "$line" = "$expected" ] || fail "incorrect fence-grant arguments: $line (expected $expected)"
-  done <"$TEST_FENCE_CALLS"
-}
-
-# Explicit `(new)` writes stay in --paths, which is the grant scope, and
-# also reach fence-grant through --new. Existing entries are not inferred.
-reset_case mixed-new-write
+# Plan Files must not be empty.
+reset_case empty-files
 cat >"$PLAN" <<'PLANEOF'
 ## Files
-- `src/existing.txt`
-- `src/new.snap` (new)
+
+## Gate
+
+`true`
 PLANEOF
 run_drive
-[ "$RC" -eq 1 ] || fail "mixed existing/new plan should grant then stop at fake BLOCKED (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
-assert_fence_args 'src/existing.txt,src/new.snap' 'src/new.snap' ''
-grep -q '^.* tkt-drive fence-grant GRANT ' "${STATE%.state}.journal" || fail 'mixed existing/new plan did not record GRANT'
-[ "$(find "$T/inbox" -type f | wc -l | tr -d ' ')" -eq 0 ] || fail 'ordinary tkt-drive STOP does not send a stop report'
-assert_no_merge
-
-reset_case all-new-writes
-cat >"$PLAN" <<'PLANEOF'
-## Files
-- `src/new-a.snap` (new)
-- `fixtures/control-7/events.jsonl` (new-confirmed)
-PLANEOF
-run_drive
-[ "$RC" -eq 1 ] || fail "all-new marked plan should grant then stop at fake BLOCKED (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
-assert_fence_args 'src/new-a.snap,fixtures/control-7/events.jsonl' 'src/new-a.snap,fixtures/control-7/events.jsonl' ''
-grep -q '^.* tkt-drive fence-grant GRANT ' "${STATE%.state}.journal" || fail 'all-new marked plan did not record GRANT'
-assert_no_merge
-
-# Each supported directory-token suffix is normalized to fence-grant's base.
-for suffix in slash star doublestar; do
-  reset_case "new-dir-$suffix"
-  case "$suffix" in
-    slash) token='src/new-dir/' ;;
-    star) token='src/new-dir/*' ;;
-    doublestar) token='src/new-dir/**' ;;
-  esac
-  printf '## Files\n- `%s` (new)\n' "$token" >"$PLAN"
-  run_drive
-  [ "$RC" -eq 1 ] || fail "new dir token $token should grant then stop at fake BLOCKED (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
-  assert_fence_args "$token" 'src/new-dir' ''
-  assert_no_merge
-done
-
-# Reads sub-headings still feed --reads while every Files entry stays in --paths.
-reset_case reads-subheading
-cat >"$PLAN" <<'PLANEOF'
-## Files
-### Reads
-- `src/read.txt`
-### Writes
-- `src/write.txt`
-PLANEOF
-run_drive
-[ "$RC" -eq 1 ] || fail "Reads sub-heading should grant then stop at fake BLOCKED (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
-assert_fence_args 'src/read.txt,src/write.txt' '' 'src/read.txt'
-assert_no_merge
-
-# A missing unmarked file remains in scope but is not exempted by --new.
-reset_case unmarked-missing
-cat >"$PLAN" <<'PLANEOF'
-## Files
-- `src/read.txt` (read)
-- `src/ghost.txt`
-PLANEOF
-printf 'src/ghost.txt\n' >"$TEST_FENCE_MISSING_PATH"
-run_drive
-[ "$RC" -eq 4 ] || fail "unmarked missing path should stop with fence-grant rc 4 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
-grep -q '^MISSING src/ghost.txt$' "$OUT" || fail "unmarked missing path did not report MISSING: $(cat "$OUT")"
-grep -q '^TKT tkt-drive STOP tool=fence-grant verdict=STOP$' "$OUT" || fail 'unmarked missing path did not report the fence-grant STOP'
-assert_fence_args 'src/read.txt,src/ghost.txt' '' 'src/read.txt'
+[ "$RC" -eq 2 ] || fail "plan without Files paths should stop internally (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fq 'plan Files section has no paths' "$ERR" || fail "empty Files stop reason missing: $(cat "$ERR")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'empty Files plan continued to build'
 assert_no_merge
 
 # A Files entry cannot be both a read and a new write.
@@ -357,10 +266,9 @@ run_drive
 [ "$RC" -eq 2 ] || fail "read/new conflict should be refused internally (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
 grep -Fq 'src/conflict.txt' "$ERR" || fail "read/new conflict did not name its path: $(cat "$ERR")"
 grep -Fq 'both read and new' "$ERR" || fail "read/new conflict reason missing: $(cat "$ERR")"
-[ ! -s "$TEST_FENCE_CALLS" ] || fail 'read/new conflict reached fence-grant'
 assert_no_merge
 
-# SET chains to the next plan step; POSTED grants and continues into the build.
+# SET chains to the next plan step; POSTED validates Files and continues into the build.
 reset_case set-chain
 printf 'SET\n' >"$TEST_PLAN_VERDICT"
 run_drive
@@ -368,49 +276,72 @@ run_drive
 assert_call_count '^tkt-plan|.*verify$' 1
 assert_call_count '^tkt-plan|.*post$' 1
 assert_call_count '^tkt-build|' 1
-[ "$(wc -l <"$TEST_FENCE_CALLS" | tr -d ' ')" -eq 1 ] || fail 'SET -> POSTED should grant once'
-assert_fence_args
 assert_prefix $'TKT tkt-build BLOCKED payload=unchanged\nbuild detail stays here\n' "$OUT"
+[ "$(find "$T/inbox" -type f | wc -l | tr -d ' ')" -eq 0 ] || fail 'ordinary tkt-drive STOP does not send a stop report'
 assert_no_merge
 
-# PLAN-OK grants a clean fence, then POSTED grants despite an advisory overlap.
-# Both continue; the overlap reaches the lane brief's existing EXTRA input.
-reset_case plan-ok-overlap
-printf 'mixed\n' >"$TEST_FENCE_MODE"
-printf 'Existing planning context.\n' >"$CASE_DIR/original-extra.md"
-state_set "$STATE" extra "$CASE_DIR/original-extra.md"
+# A running sweep lane holds overlapping Files paths exclusively.
+reset_case sweep-hold
+printf 'src/read.txt\tsweep-88\tlane\t12\thost:/tmp/sweep-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
 run_drive
-[ "$RC" -eq 1 ] || fail "grant chain should stop at fake BLOCKED (rc=$RC)"
-assert_call_count '^tkt-plan|.*verify$' 1
+[ "$RC" -eq 1 ] || fail "sweep claim should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'HELD src/read.txt by lane sweep-88' "$OUT" || fail "sweep hold line missing: $(cat "$OUT")"
+grep -Fxq 'TKT tkt-drive STOP tool=file-claim verdict=STOP' "$OUT" || fail "sweep claim STOP marker missing: $(cat "$OUT")"
+[ "$(grep -c '^tkt-plan|.* post$' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep hold continued to plan post'
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep hold continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
+# A plan glob matching a concrete sweep hold stops before build.
+reset_case sweep-hold-plan-glob
+cat >"$PLAN" <<'PLANEOF'
+## Files
+- `src/*.rs`
+PLANEOF
+printf 'src/read.rs\tsweep-88\tlane\t12\thost:/tmp/sweep-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "sweep claim matching a plan glob should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'HELD src/*.rs by lane sweep-88' "$OUT" || fail "sweep plan-glob hold line missing: $(cat "$OUT")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep plan-glob hold continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
+# A sweep hold glob also matches a literal plan path.
+reset_case sweep-hold-claim-glob
+cat >"$PLAN" <<'PLANEOF'
+## Files
+- `src/read.rs`
+PLANEOF
+printf 'src/*.rs\tsweep-88\tlane\t12\thost:/tmp/sweep-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "sweep claim glob matching a literal plan path should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'HELD src/read.rs by lane sweep-88' "$OUT" || fail "sweep claim-glob hold line missing: $(cat "$OUT")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'sweep claim-glob hold continued to build'
+assert_file_claim_calls 1
+assert_no_merge
+
+# A fiber lane overlap is advisory, so the plan still reaches the build.
+reset_case fiber-overlap
+printf 'src/read.txt\tfiber-88\tlane\t12\thost:/tmp/fiber-88\t88\n' >"$TEST_FILE_CLAIM_ROWS"
+run_drive
+[ "$RC" -eq 1 ] || fail "fiber overlap should continue to fake BLOCKED (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+! grep -q '^HELD ' "$OUT" || fail "fiber claim stopped the plan: $(cat "$OUT")"
 assert_call_count '^tkt-plan|.*post$' 1
 assert_call_count '^tkt-build|' 1
-[ "$(wc -l <"$TEST_FENCE_CALLS" | tr -d ' ')" -eq 2 ] || fail 'PLAN-OK and POSTED should each grant once'
-[ "$(cat "$TEST_FENCE_RESULTS")" = "$(printf 'clean\noverlap')" ] || fail "clean then overlap grants were not observed: $(cat "$TEST_FENCE_RESULTS")"
-assert_fence_args
-[ -s "$TEST_BUILD_EXTRA" ] || fail 'tkt-build did not receive the EXTRA brief input'
-grep -Fxq 'Existing planning context.' "$TEST_BUILD_EXTRA" || fail 'overlap replaced existing brief context'
-grep -Fxq '## Fence overlaps' "$TEST_BUILD_EXTRA" || fail 'overlap heading missing from brief input'
-grep -Fxq 'OVERLAP src/read.txt PR #88' "$TEST_BUILD_EXTRA" || fail 'overlap line missing from brief input'
-[ "$(grep -Fc 'OVERLAP src/read.txt PR #88' "$TEST_BUILD_EXTRA")" -eq 1 ] || fail 'overlap line duplicated in brief input'
+assert_file_claim_calls 2
 assert_no_merge
 
-# Fence-grant stop conditions preserve its output and prevent later steps.
-for mode in sweep cap rc3 rc4; do
-  reset_case "grant-$mode"
-  printf '%s\n' "$mode" >"$TEST_FENCE_MODE"
-  run_drive
-  case "$mode" in
-    sweep) expected=$'HELD src/read.txt by lane #88 sweep-88\n' ;;
-    cap) expected=$'HELD src/read.txt by file-claim grant cap\n' ;;
-    rc3) expected=$'ERROR cannot probe claims\n' ;;
-    rc4) expected=$'MISSING src/ghost.txt\nNOSYMBOL src/read.txt:8 does not hold symbol\n' ;;
-  esac
-  assert_prefix "$expected" "$OUT"
-  [ "$(grep -c '^tkt-plan|.* post$' "$TEST_CALLS" || true)" -eq 0 ] || fail "$mode: plan posting continued after fence stop"
-  [ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail "$mode: build continued after fence stop"
-  case "$mode" in rc3) [ "$RC" -eq 3 ] || fail "exit 3 propagated as $RC";; rc4) [ "$RC" -eq 4 ] || fail "exit 4 propagated as $RC";; *) [ "$RC" -ne 0 ] || fail "$mode hold did not stop";; esac
-  assert_no_merge
-done
+# A failed claim listing stops closed and preserves its diagnostic.
+reset_case claim-list-fails
+printf 'file-claim: cannot list claims\n' >"$TEST_FILE_CLAIM_ERROR"
+printf '2\n' >"$TEST_FILE_CLAIM_RC"
+run_drive
+[ "$RC" -eq 2 ] || fail "failed file-claim list should stop with rc 2 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+grep -Fxq 'TKT tkt-drive STOP tool=file-claim verdict=STOP' "$OUT" || fail "failed file-claim list STOP marker missing: $(cat "$OUT")"
+grep -Fxq 'file-claim: cannot list claims' "$ERR" || fail "failed file-claim list diagnostic missing: $(cat "$ERR")"
+[ "$(grep -c '^tkt-build|' "$TEST_CALLS" || true)" -eq 0 ] || fail 'failed file-claim list continued to build'
+assert_file_claim_calls 1
+assert_no_merge
 
 # A plan Verifier's LINES report is advisory: post the plan and continue to the lane.
 reset_case plan-LINES
@@ -421,10 +352,7 @@ assert_prefix $'TKT tkt-build BLOCKED payload=unchanged\nbuild detail stays here
 assert_call_count '^tkt-plan|.*verify$' 1
 assert_call_count '^tkt-plan|.*post$' 1
 assert_call_count '^tkt-build|' 1
-assert_fence_args
 assert_no_merge
-
-# Other non-routine plan verdicts remain stops.
 for verdict in QUESTIONS; do
   reset_case "plan-$verdict"
   printf '%s\n' "$verdict" >"$TEST_PLAN_VERDICT"
