@@ -596,15 +596,14 @@ expect_refused() {
 }
 no_merge() { ! grep -q '^gh pr \(merge\|ready\)' "$ST/gh.log" 2>/dev/null || fail "$1: no ready or merge call"; }
 
-# #2204 retires local gates: ship-pr refuses --gate before reading the PR.
+# #2204 retires local gates: ship-pr accepts --gate, warns, never runs it, and
+# still merges on green CI (flywheel's deployed lane template still passes it).
 setup
-run 7 --repo O/N --gate 'exit 99'
-expect 2 "retired --gate refuses"
-grep -Fq 'ship-pr: --gate is retired by #2204; CI on the exact head plus the review verdict gates the merge' <<<"$ERR" \
-  || fail "retired --gate message cites #2204: [$ERR]"
-[[ "$ERR" == *'--merge-check'* || "$ERR" != *'flag'* ]] || fail "retired --gate message names --merge-check or no flag: [$ERR]"
-no_merge "retired --gate"
-untouched "retired --gate"
+ship --gate "touch '$T/retired-gate-ran'; exit 99"
+expect 0 "retired --gate is ignored"
+grep -Fq 'warning: ignoring --gate, retired by #2204' <<<"$ERR" || fail "retired --gate warns: [$ERR]"
+[ ! -e "$T/retired-gate-ran" ] || fail "retired --gate command ran"
+grep -q '^gh pr merge' "$ST/gh.log" || fail "retired --gate still merges"
 
 # --merge-check keeps run_gate's cargo-slot setup on a moved, non-strict base.
 setup

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ship-pr: run a reviewed PR's merge tail in one command.
-# Usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--merge-check '<cmd>'] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]
-# --gate is retired by #2204: CI on the exact head plus the review verdict gates the merge.
+# Usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--merge-check '<cmd>'] [--gate '<cmd>' (ignored)] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]
+# --gate is retired by #2204: accepted with its value, warned about and ignored;
+#        CI on the exact head plus the review verdict gates the merge.
 #        Run it after review-loop has a verdict on <sha>. In order: check the PR is
 #        open and its head branch is checked out clean in --worktree, waiting up to
 #        60 s for GitHub's head to match the local HEAD; require a matching
@@ -166,7 +167,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--merge-check '<cmd>'] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]" >&2
+  echo "usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--merge-check '<cmd>'] [--gate '<cmd>' (ignored)] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]" >&2
   echo "       longest wait: 120 s to find ready runs, their completion up to <timeout> s, and 5 CI waits x <timeout> s; run it in the background with no shell timeout" >&2
   exit 2
 }
@@ -400,12 +401,9 @@ run_gate() {
 
 [ $# -ge 1 ] || usage
 ship_args=("$@")
-for ship_arg in "$@"; do
-  [ "$ship_arg" != --gate ] || die 2 "--gate is retired by #2204; CI on the exact head plus the review verdict gates the merge"
-done
 pr="$1"; shift
 case "$pr" in ''|*[!0-9]*) usage ;; esac
-repo="" reviewed="" worktree="" merge_check="" timeout=7200 unverified="" allow_commit_closes="" keep_branch="" no_mutants_label="" mutants_gate="" ticket_state="" legacy_body_flags=0
+repo="" reviewed="" worktree="" merge_check="" timeout=7200 unverified="" allow_commit_closes="" keep_branch="" no_mutants_label="" mutants_gate="" ticket_state="" legacy_body_flags=0 retired_gate=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-commit-closes) allow_commit_closes=1; shift; continue ;;
@@ -423,6 +421,7 @@ while [ $# -gt 0 ]; do
     --body-has) legacy_body_flags=1 ;;
     --body-ends) legacy_body_flags=1 ;;
     --outside-plan) legacy_body_flags=1 ;;
+    --gate) retired_gate=1 ;;
     --unverified-fixes) [ -n "$2" ] || usage; unverified="$2" ;;
     --no-mutants-label) [ -n "$2" ] || usage; no_mutants_label="$2" ;;
     *) usage ;;
@@ -436,6 +435,9 @@ if [ -n "$ticket_state" ]; then
 fi
 if [ "$legacy_body_flags" -eq 1 ]; then
   say "warning: ignoring legacy body options (--body-has, --body-ends, --outside-plan); PR body text is generated output"
+fi
+if [ "$retired_gate" -eq 1 ]; then
+  say "warning: ignoring --gate, retired by #2204: CI on the exact head plus the review verdict gates the merge"
 fi
 case "$timeout" in ''|*[!0-9]*) usage ;; esac
 if [ -n "$unverified" ]; then
