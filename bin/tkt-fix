@@ -920,6 +920,8 @@ if [ "${#ruling_refute_ids[@]}" -gt 0 ] && [ -z "$resume" ] \
   && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] \
   && [ "${recover_unpushed:-0}" -ne 1 ] \
   && ruling_refutes_all_open_rows "$findings" "$ruling_history_source"; then
+  # This routes to tkt-verify's all-refuted path, which uses the rulings to
+  # close findings without consuming or revalidating a fix grant.
   verify_command="tkt-verify $(printf '%q' "$state") --findings $(printf '%q' "$findings")"
   for ruling_id in ${ruling_ids[@]+"${ruling_ids[@]}"}; do
     verify_command="$verify_command --ruling $(printf '%q' "$ruling_id")"
@@ -1067,6 +1069,20 @@ is_clean_main_merge() {
   [ "$automatic_tree" = "$commit_tree" ]
 }
 
+repair_ruling_is_spent_grant() {
+  local ruling_id="$1" grant_candidate recorded_grant slot_grant
+  for grant_candidate in ${ruling_grant_ids[@]+"${ruling_grant_ids[@]}"}; do
+    [ "$grant_candidate" = "$ruling_id" ] || continue
+    [ -n "$grant_round" ] || return 1
+    recorded_grant="$(t get "grant.$grant_round" 2>/dev/null || true)"
+    [ "${recorded_grant%% *}" = "$ruling_id" ] || return 1
+    slot_grant="$(t get "fix_round.$knum.grant" 2>/dev/null || true)"
+    [ "$slot_grant" = "$ruling_id" ] || return 1
+    return 0
+  done
+  return 1
+}
+
 verify_round_coverage() {
   local round_list_file="$1" unaccounted_file="$2" commits commit owner limit n round_start round_head round_findings
   local sha_list missing_rounds repair_command state_arg since_arg path_arg first_round_start first_round_commit concrete_start any_round_start
@@ -1154,6 +1170,7 @@ verify_round_coverage() {
     fi
     verify_command="tkt-fix $state_arg --verify --since $since_arg$repair_resume_args"
     for ruling_id in ${ruling_ids[@]+"${ruling_ids[@]}"}; do
+      if repair_ruling_is_spent_grant "$ruling_id"; then continue; fi
       verify_command="$verify_command --ruling $(printf '%q' "$ruling_id")"
     done
     if [ -n "$missing_rounds" ]; then

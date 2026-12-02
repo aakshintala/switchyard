@@ -1510,6 +1510,92 @@ head -n 1 <<<"$repair_out" | grep -q 'TKT tkt-fix FIX-OK' || fail "printed unkno
 [ -n "$ROUND2_HEAD" ] || fail "unknown-gap-round2 had no recorded round head"
 fi
 
+run_grant_unaccounted_repair() {
+  local name="$1" grant_id="$2" body="$3" run_rc=0 out repair_command hand_head fix_head repair_prompt repair_out repair_rc=0
+  printf 'P1 fix.txt:1 — granted fix finding\nP2 fix.txt:2 — another open finding\n' >"$CDIR/findings.md"
+  bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+  bash "$TKT_STATE" "$S" set round 4 >/dev/null
+  bash "$TKT_STATE" "$S" set fixslot 4 >/dev/null
+  fixture_commit base.txt 'hand commit before granted fix' 'hand: before granted fix'
+  hand_head="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push -q origin tkt-529
+  bash "$TKT_STATE" "$S" set head "$hand_head" >/dev/null
+  write_ruling_comment "$grant_id" "$body"
+  : >"$T/log-git-pushes"
+
+  out="$(bash "$TKT" "$S" --verify --ruling "$grant_id" 2>"$T/stderr")" || run_rc=$?
+  [ "$run_rc" = 1 ] || fail "$name initial granted fix exited $run_rc, want FINDINGS-UNACCOUNTED: $out $(cat "$T/stderr")"
+  grep -Fq "FINDINGS-UNACCOUNTED commits=$hand_head" <<<"$out" \
+    || fail "$name did not report the pre-dispatch commit as unaccounted: $out"
+  [ "$(bash "$TKT_STATE" "$S" get grant.5 | cut -d' ' -f1)" = "$grant_id" ] \
+    || fail "$name did not record grant.5 at dispatch"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.6.grant)" = "$grant_id" ] \
+    || fail "$name did not record the dispatched slot's grant"
+  fix_head="$(git -C "$WT" rev-parse HEAD)"
+  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$fix_head" ] \
+    || fail "$name granted fix was not pushed"
+  grep -q ' push ' "$T/git-pushes.log" || fail "$name did not exercise the push path"
+
+  repair_command="$(sed -n 's/^repair command: //p' <<<"$out")"
+  [[ "$repair_command" == *"tkt-fix $S --verify --since $OLD --resume j1 --prompt <file>"* ]] \
+    || fail "$name printed an unexpected repair command: $repair_command"
+  repair_prompt="$CDIR/round-delta.md"
+  printf 'Verify the granted round delta.\n' >"$repair_prompt"
+  write_job_record j1 "$hand_head" "$fix_head" "" NEEDS_CONTEXT
+  printf 'pushed' >"$T/jobmode"
+  repair_command="${repair_command//<file>/$repair_prompt}"
+  repair_out="$(eval "$repair_command" 2>"$T/stderr")" || repair_rc=$?
+  ! grep -Fq "RULING-REFUSED reason=reused comment=$grant_id" <<<"$repair_out" \
+    || fail "$name printed repair command repeated its spent grant and was refused reused: $repair_out"
+  [[ "$repair_command" != *"--ruling $grant_id"* ]] \
+    || fail "$name printed repair command still repeats its spent grant: $repair_command"
+  [ "$repair_rc" = 1 ] || fail "$name repair exited $repair_rc, want the remaining coverage report: $repair_out $(cat "$T/stderr")"
+  grep -Fq 'FINDINGS-UNACCOUNTED' <<<"$repair_out" \
+    || fail "$name repair did not reach round verification: $repair_out"
+  grep -q '^job|.*--resume j1' "$T/calls.log" \
+    || fail "$name printed repair command did not resume the recorded fix job: $(cat "$T/calls.log")"
+}
+
+if want grant-unaccounted-repair; then
+setup_case grant-unaccounted-repair
+run_grant_unaccounted_repair grant-unaccounted-repair 960 'grants: round 5'
+fi
+
+if want grant-mixed-unaccounted-repair; then
+setup_case grant-mixed-unaccounted-repair
+run_grant_unaccounted_repair grant-mixed-unaccounted-repair 961 $'grants: round 5\nrefutes: P2 fix.txt:2'
+fi
+
+if want grant-unspent-recovery-hint; then
+setup_case grant-unspent-recovery-hint
+printf 'no column-zero finding rows\n' >"$CDIR/findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+bash "$TKT_STATE" "$S" set round 4 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 4 >/dev/null
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+fixture_commit fix.txt 'un-pushed round four fix' 'fix: un-pushed round four fix'
+UNPUSHED_HEAD="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set fix_round.4.start "$OLD" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.4.head "$UNPUSHED_HEAD" >/dev/null
+bash "$TKT_STATE" "$S" set job.fix4 j4 >/dev/null
+write_job_record j4 "$OLD" "$UNPUSHED_HEAD"
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+write_ruling_comment 962 'grants: round 5'
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 962 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "grant-unspent-recovery-hint exited $run_rc, want FINDINGS-UNACCOUNTED: $out $(cat "$T/stderr")"
+grep -Fq "FINDINGS-UNACCOUNTED commits=$UNPUSHED_HEAD" <<<"$out" \
+  || fail "grant-unspent-recovery-hint did not report the missing round findings: $out"
+repair_command="$(sed -n 's/^repair command: //p' <<<"$out")"
+grep -Fq -- "--ruling 962" <<<"$repair_command" \
+  || fail "grant-unspent-recovery-hint dropped its not-yet-spent grant: $repair_command"
+[ -z "$(bash "$TKT_STATE" "$S" get grant.5 2>/dev/null || true)" ] \
+  || fail "grant-unspent-recovery-hint recorded grant.5 without dispatch"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.4.grant 2>/dev/null || true)" ] \
+  || fail "grant-unspent-recovery-hint recorded a slot grant without dispatch"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$UNPUSHED_HEAD" ] \
+  || fail "grant-unspent-recovery-hint did not recover and push the existing fix"
+fi
+
 if want unknown-gap-fresh-prompt; then
 setup_case unknown-gap-fresh-prompt
 printf 'round one fix\n' >"$WT/fix.txt"
