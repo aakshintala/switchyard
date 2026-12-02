@@ -177,7 +177,7 @@ Use `delegate session` for a long-running Muse or pi sub-orchestrator. No subscr
 ```bash
 delegate session start --model openai/gpt-6.1-sol \
   --model-ruling https://github.com/example/repo/issues/1#issuecomment-1 \
-  --brief /abs/brief.md --inbox /abs/inbox --json
+  --brief /abs/brief.md --inbox /abs/inbox --cwd /abs/worktree --json
 delegate session status <id> --json
 delegate session send <id> 'Check the test results'
 delegate session logs <id> --follow
@@ -185,6 +185,8 @@ delegate session watch <id>
 delegate session stop <id>
 delegate session list
 ```
+
+`--cwd <dir>` sets the directory the host starts in; without it the host inherits the starter's cwd. Start a lane session with `--cwd <its worktree>`: pi's bash tool has no workdir argument, so a lane started elsewhere cannot reach its worktree, and `lane-do` refuses its publishing commands. A missing or non-directory `--cwd` fails `start` with a usage error before any host starts. The session record stores the absolute path as `cwd`, and `delegate session status <id>` shows it.
 
 For a Muse model, `start` creates a detached `muse serve` supervisor and sends the brief as the first user turn, unchanged. The brief is user-provided task text, not a system instruction. For a pi model, `start` creates a detached `pi --mode rpc` supervisor and appends the brief file to the system prompt with `--append-system-prompt`; the first user turn is then the fixed trigger `Your instructions are in your system prompt. Begin.` The session can send progress and its final report to the starter's file inbox with `inbox-send`; include this line in its brief:
 
@@ -270,7 +272,7 @@ Errors produce `{"ok":false,"error":{"code":"...","message":"..."}}` on stdout a
 Use this form to start a session on a remote machine through SSH:
 
 ```bash
-ssh box 'cd /abs/worktree && delegate session start --model openai/gpt-6.1-sol --model-ruling https://github.com/example/repo/issues/1#issuecomment-1 --brief /abs/brief.md --inbox ~/flywheel-inbox --json'
+ssh box 'delegate session start --model openai/gpt-6.1-sol --model-ruling https://github.com/example/repo/issues/1#issuecomment-1 --brief /abs/brief.md --inbox ~/flywheel-inbox --cwd /abs/worktree --json'
 ```
 
 The command still runs locally on the box. `delegate` has no `--host` option. Keep `--inbox` on that machine; the caller can pull its files separately.

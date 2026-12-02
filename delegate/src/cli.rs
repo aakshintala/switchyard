@@ -37,7 +37,7 @@ pub(crate) const USAGE: &str =
        delegate doctor
        delegate version
        delegate run --model muse/MODEL ...  (muse exec; standard and strong rungs)
-       delegate session start --model muse/MODEL|fiber/PROVIDER/MODEL[:LEVEL]|PROVIDER/MODEL[:LEVEL] [--model-ruling URL] --brief FILE --inbox DIR [--json]
+       delegate session start --model muse/MODEL|fiber/PROVIDER/MODEL[:LEVEL]|PROVIDER/MODEL[:LEVEL] [--model-ruling URL] --brief FILE --inbox DIR [--cwd D] [--json]
        delegate session status <id-or-prefix> [--json]
        delegate session send <id-or-prefix> TEXT|- [--json]
        delegate session logs <id-or-prefix> [--follow] [--json]
@@ -45,6 +45,22 @@ pub(crate) const USAGE: &str =
        delegate session stop <id-or-prefix> [--interrupt] [--json]
        delegate session list [--json]
        Session exit codes: 0 ok, 1 failed, 2 usage, 3 no session, 4 dead, 5 busy";
+
+/// Resolve a `--cwd D` flag (or the process cwd without one) to an absolute
+/// path, and refuse one that is not a directory. Shared by `run` and
+/// `session start`.
+pub(crate) fn resolve_cwd(dir: Option<&str>) -> Result<String, String> {
+    let cwd = match dir {
+        Some(d) => resolve_path(d),
+        None => std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())?,
+    };
+    if !std::path::Path::new(&cwd).is_dir() {
+        return Err(format!("cwd {cwd} is not a directory"));
+    }
+    Ok(cwd)
+}
 
 /// Bad input: reason on stderr, exit 2.
 pub(crate) struct Usage(pub(crate) String);
@@ -591,15 +607,7 @@ fn run(args: &[String]) -> Result<i32, Usage> {
     check_model_allowed(&deps.config, &resolved, model_ruling).or_else(usage)?;
     let add_dirs = add_directories(&kv, &resolved.backend)?;
     let prompt = read_prompt(&kv)?;
-    let cwd = match flag(&kv, "--cwd") {
-        Some(d) => resolve_path(d),
-        None => std::env::current_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(|e| Usage(e.to_string()))?,
-    };
-    if !std::path::Path::new(&cwd).is_dir() {
-        return usage(format!("cwd {cwd} is not a directory"));
-    }
+    let cwd = resolve_cwd(flag(&kv, "--cwd")).map_err(Usage)?;
 
     match launch(LaunchParams {
         prompt: &prompt,

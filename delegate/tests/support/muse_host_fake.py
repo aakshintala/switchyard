@@ -306,6 +306,7 @@ def main():
             for name in ("DELEGATE_JOB_ID", "DELEGATE_JOB_CHAIN")
         ),
     )
+    write_file("cwd.txt", os.getcwd() + "\n")
     write_file("host.pid", str(os.getpid()) + "\n")
     probe_descriptors()
     input_fd = sys.stdin.fileno()
