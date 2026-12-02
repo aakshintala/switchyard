@@ -206,6 +206,29 @@ open_fix_gate_refused_75() {
     "$latest" >/dev/null 2>&1
 }
 
+# Reconcile a PR push by the open fix job as soon as its refused gate returns,
+# or on entry when recovering a previous interrupted run. The record, fetched
+# branch tip and complete slot chain must all prove ownership before the ff.
+reconcile_refused_open_fix_head() {
+  local openk="$1" fjob="$2" stored="$3" prhead="$4" actual="$5"
+  local wt_status fetched_head current_head fast_forwarded_head
+  [ -n "$fjob" ] && [ "$stored" = "$actual" ] && [ "$prhead" != "$actual" ] || return 1
+  wt_status="$(git -C "$worktree" status --porcelain 2>/dev/null)" || return 1
+  [ -z "$wt_status" ] || return 1
+  open_fix_gate_refused_75 "$fjob" || return 1
+  git -C "$worktree" merge-base --is-ancestor "$stored" "$prhead" 2>/dev/null || return 1
+  git -C "$worktree" fetch origin >/dev/null 2>&1 || return 1
+  fetched_head="$(git -C "$worktree" rev-parse --verify "origin/$branch" 2>/dev/null || true)"
+  current_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  [ "$fetched_head" = "$prhead" ] && [ "$current_head" = "$actual" ] || return 1
+  chain_owned "$openk" "$stored" "$prhead" || return 1
+  git -C "$worktree" merge --ff-only "$prhead" >/dev/null 2>&1 || return 1
+  fast_forwarded_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  [ "$fast_forwarded_head" = "$prhead" ] || return 1
+  t set head "$prhead"
+  t journal "tkt-fix gate-refusal recovery slot=fix$openk head=$stored..$prhead"
+}
+
 # slot_owner ID: print the slot whose stored job id the walk from ID reaches
 # (itself, then supersededBy links); print nothing when none is reached.
 slot_owner() {
@@ -806,29 +829,11 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
           echo "tkt-fix: worktree is ahead of the PR head by open fix job fix$openk's unpushed commits" >&2
           keep=1
         fi
-      elif [ -n "$fjob" ] && [ "$stored" = "$actual" ] \
-        && [ "$prhead" != "$actual" ] && [ "$clean" -eq 1 ] \
-        && open_fix_gate_refused_75 "$fjob"; then
-        # The gate refused without testing code, so its open fix job may have
-        # pushed the exact recorded transition while state and worktree stayed
-        # at the prior head. Fetch and reconcile only when the remote tip is
-        # still the PR head and the open-slot chain proves ownership.
-        if git -C "$worktree" fetch origin >/dev/null 2>&1; then
-          fetched_head="$(git -C "$worktree" rev-parse --verify "origin/$branch" 2>/dev/null || true)"
-          current_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-          if [ "$fetched_head" = "$prhead" ] && [ "$current_head" = "$actual" ] \
-            && git -C "$worktree" merge-base --is-ancestor "$stored" "$prhead" 2>/dev/null \
-            && chain_owned "$openk" "$stored" "$prhead"; then
-            if git -C "$worktree" merge --ff-only "$prhead" >/dev/null 2>&1; then
-              fast_forwarded_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-              if [ "$fast_forwarded_head" = "$prhead" ]; then
-                t set head "$prhead"
-                t journal "tkt-fix gate-refusal recovery slot=fix$openk head=$stored..$prhead"
-                keep=1
-              fi
-            fi
-          fi
-        fi
+      elif [ -n "$fjob" ] \
+        && reconcile_refused_open_fix_head "$openk" "$fjob" "$stored" "$prhead" "$actual"; then
+        # Repair an interrupted older collection only after the refused gate
+        # and the open-slot chain prove this exact PR transition belongs here.
+        keep=1
       fi
     fi
     # Closed slots may be ahead of fixslot when a round skipped a slot.
@@ -1466,6 +1471,19 @@ else
     printf 'tkt-fix: start a fresh fix job (drop --resume) with --fix-model %s\n' "$fixmodel" >&2
   fi
   if [ "$jrc" -ne 0 ]; then
+    case "$(head -n 1 "$tmp/job.out")" in
+      "TKT tkt-job GATE-REFUSED rc=75 "*)
+        if [[ "$slot" =~ ^fix[1-9][0-9]*$ ]]; then
+          refused_job="$(t get "job.$slot" 2>/dev/null || true)"
+          refused_stored="$(t get head 2>/dev/null || true)"
+          refused_actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+          refused_prhead="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
+          if reconcile_refused_open_fix_head "$knum" "$refused_job" "$refused_stored" "$refused_prhead" "$refused_actual"; then
+            echo "tkt-fix: reconciled refused fix$knum gate head $refused_stored..$refused_prhead" >&2
+          fi
+        fi
+        ;;
+    esac
     aborted_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
     [ -z "$aborted_head" ] || record_round_head "$aborted_head"
     if [ "$jrc" -eq 1 ]; then # an abnormal end closes the slot without a round

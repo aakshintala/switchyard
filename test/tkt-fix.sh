@@ -132,6 +132,14 @@ if [ "\$watch_only" -eq 1 ] && [[ " \$* " == *" --expect-commits "* ]]; then
   head_after="\$(jq -r '.result.changeSet.headAfter // ""' "\$record")"
   gate_exit="\$(jq -r '.result.gateResult | if . == null then "none" elif .exitCode != null then (.exitCode | tostring) elif .passed == true then "0" else "1" end' "\$record")"
   gate_word=none; [ "\$gate_exit" = none ] || gate_word=PASS
+  if [ "\$(cat "$T/jobmode")" = remote-refused ]; then
+    wt="\$("$TKT_STATE" "\$state" get worktree)"
+    origin_dir="\$(cd "\$wt/../origin.git" 2>/dev/null && pwd)"
+    [ -n "\$origin_dir" ] || { echo 'cannot resolve fixture origin' >&2; exit 2; }
+    printf 'ORIGIN:%s:refs/heads/tkt-529' "\$origin_dir" >"$T/prhead"
+    echo "TKT tkt-job GATE-REFUSED rc=75 gatelog=x log=x"
+    exit 1
+  fi
   if [ "\$job_status" = DONE_WITH_CONCERNS ] && [ "\$gate_exit" != none ] && [ "\$gate_exit" != 0 ] \\
     && [ -r "$T/collect-gate-mode" ]; then
     remote_head="\$(git -C "\$wt" rev-parse --verify "origin/\$("$TKT_STATE" "\$state" get branch)" 2>/dev/null || true)"
@@ -3648,6 +3656,30 @@ head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "C3 bad
 [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "C3 changed the PR branch tip"
 grep -q '^job|.*--slot fix1 --expect-commits' "$T/calls.log" || fail "C3 did not collect the open fix job: $(cat "$T/calls.log")"
 grep -q '^review-pr|run 7 ' "$T/calls.log" || fail "C3 did not verify the recovered head: $(cat "$T/calls.log")"
+fi
+
+# C3a. A PR may advance during collection, after the entry drift check. A
+# refused open-job gate is the last source-side opportunity to reconcile it.
+if want pr-ahead-gate75-during-collect; then
+setup_case pr-ahead-gate75-during-collect
+fixture_commit fix.txt 'pushed by the open fix job' 'fix: publish open-slot commit'
+NEW="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin HEAD:tkt-529 || fail "C3a push PR head"
+git -C "$WT" reset -q --hard "$OLD" || fail "C3a restore old worktree head"
+git -C "$WT" update-ref refs/remotes/origin/tkt-529 "$OLD" || fail "C3a stale local remote-tracking ref"
+printf '%s' "$OLD" >"$T/prhead"
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+write_refused_gate_job_record j1 "$OLD" "$NEW" 75 true
+record_test_round 1 "$NEW"
+printf remote-refused >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "C3a collect exited $run_rc, want refused gate: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-REFUSED rc=75' || fail "C3a did not preserve the gate refusal: $out"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$NEW" ] || fail "C3a failed to persist the pushed PR head after the refusal"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$NEW" ] || fail "C3a failed to fast-forward the worktree after the refusal"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$NEW" ] || fail "C3a did not fetch the PR branch tip"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "C3a changed the remote PR head"
 fi
 
 # C4. Ownership alone is insufficient: a non-refused exit-1 gate does not
