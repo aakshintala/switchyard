@@ -1933,6 +1933,25 @@ grep -Fq 'is not the verify recorded for latest tkt-fix round 2' <<<"$out" || fa
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "legacy refusal does not add a round"
 fi
 
+# A collect-verify with an empty state findings key reads the findings its
+# round recorded, fix_round.<round>.findings.
+if want collect-verify-round-findings; then
+setup_case collect-verify-round-findings
+printf 'bad' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "round-findings bad verify exited $run_rc, want VERIFY-FAIL: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "round-findings bad verify consumed round 1"
+verify_job="$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job)"
+verify_head="$(bash "$TKT_STATE" "$S" get fix_round.1.verify_head)"
+[ -r "$(bash "$TKT_STATE" "$S" get fix_round.1.findings)" ] || fail "round-findings records a readable fix_round.1.findings"
+bash "$TKT_STATE" "$S" set findings "" >/dev/null
+printf 'ok' >"$T/collectmode"
+run_rc=0; out="$(bash "$TKT" "$S" --collect-verify "$verify_job" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "round-findings collect-verify exited $run_rc: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$verify_head" || fail "round-findings collect-verify applies FIX-OK: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "round-findings collect-verify does not add to round"
+fi
+
 if [ -z "${CASE:-}" ] || [ "$CASE" = model-family-dispatch ]; then
   # Old synthetic state with a same-family verify model stops before dispatch.
   setup_case model-family-dispatch
@@ -1984,7 +2003,7 @@ if [ -z "${CASE:-}" ] || [ "$CASE" = model-fiber-verify ]; then
     || fail "model-fiber-verify passed the invalid fiber/ Claude prefix: $(cat "$T/calls.log")"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|model-fiber-verify) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
