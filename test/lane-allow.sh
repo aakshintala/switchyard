@@ -601,6 +601,36 @@ no_opinion 'gh pr create `true`'
 no_opinion 'git push origin >output'
 no_opinion $'git push origin\ntrue'
 no_opinion 'X=1 git push origin'
+no_opinion 'git push origin main'
+
+# Argv mode (lane-do): the exact argv, no shell-syntax string check.
+argv_allow() {
+  local cwd="$1" rc
+  shift
+  if "$ALLOW" --argv "$cwd" -- "$@" >"$T/out" 2>"$T/err"; then rc=0; else rc=$?; fi
+  [ "$rc" -eq 0 ] || fail "argv mode refused: [$*], stderr [$(cat "$T/err")]"
+  [ ! -s "$T/out" ] && [ ! -s "$T/err" ] || fail "argv mode printed output for [$*]"
+}
+argv_refuse() {
+  local cwd="$1" expected="$2" rc
+  shift 2
+  if "$ALLOW" --argv "$cwd" -- "$@" >"$T/out" 2>"$T/err"; then rc=0; else rc=$?; fi
+  [ "$rc" -ne 0 ] || fail "argv mode allowed unexpectedly: [$*]"
+  [ ! -s "$T/out" ] || fail "argv mode printed stdout for [$*]"
+  [ "$(cat "$T/err")" = "$expected" ] || fail "argv mode stderr differed for [$*]: [$(cat "$T/err")]"
+}
+ARGV_BODY=$'Summary (first line)\n\nDetails; a | b & c `d` <e>\n'
+argv_allow "$REPO" gh pr create --title t --body "$ARGV_BODY"
+argv_allow "$REPO" git push origin feature-2125
+# String mode keeps its shell-syntax refusal for the hook.
+no_opinion "gh pr create --title t --body $(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$ARGV_BODY")"
+no_opinion 'gh pr create --title t --body "one (two)"'
+argv_refuse "$REPO" 'lane-allow: rule-refused' git push origin main
+argv_refuse "$REPO" 'lane-allow: rule-refused' gh pr create --repo other/repo
+argv_refuse "$REPO" '' gh pr merge 1
+argv_refuse "$REPO" '' X=1 git push origin
+argv_refuse "$REPO" ''
+argv_refuse "$T/outside" 'lane-allow: not-lane-worktree' git push origin
 
 GH_FAIL=1
 export GH_FAIL
@@ -656,11 +686,35 @@ lane_do_refuse() {
   [ "$(cat "$T/push-err")" = "$expected" ] || fail "lane-do refusal message differed: [$*]"
   [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a refused command: [$*]"
 }
-lane_do_refuse git push origin main
 lane_do_refuse git worktree add --no-track -b other-lane "$T/allowed/other-lane"
 lane_do_refuse gh pr merge 1
 lane_do_refuse tkt-ship x
 lane_do_refuse 'gh pr comment 17 --body x && git push origin main'
+
+# A rule that covers the command and refuses its arguments gets its own
+# wording: running the command directly would bypass that rule.
+lane_do_rule_refuse() {
+  local rc expected="lane-do: lane-allow refused this command's arguments (a rule covers this command). Do not run it directly: fix the arguments or report the refusal."
+  rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
+  if (cd "$REPO" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
+    fail "lane-do allowed unexpectedly: [$*]"
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 1 ] || fail "lane-do rule refusal did not exit 1: [$*]"
+  [ "$(cat "$T/push-err")" = "$expected" ] || fail "lane-do rule refusal message differed: [$*]: [$(cat "$T/push-err")]"
+  [ ! -e "$GH_CALLS" ] && [ ! -e "$GIT_CALLS" ] && [ ! -e "$TKT_SHIP_CALLS" ] || fail "lane-do ran a refused command: [$*]"
+}
+lane_do_rule_refuse git push origin main
+lane_do_rule_refuse gh pr create --repo other/repo --title t
+lane_do_rule_refuse gh pr create --head other-branch
+
+# lane-do checks the exact argv, so a multi-line, parenthesised --body is data.
+MULTI_BODY=$'Summary (first line)\n\n- item; with | shell & chars\n'
+rm -f "$GH_CALLS"
+(cd "$REPO" && "$LANE_DO" gh pr create --title t --body "$MULTI_BODY") >/dev/null 2>"$T/push-err"
+grep -F -x '<create>' "$GH_CALLS" >/dev/null || fail 'lane-do did not run gh pr create with a multi-line body'
+grep -F 'lane-do:' "$T/push-err" >/dev/null && fail 'lane-do refused gh pr create with a multi-line body'
 
 lane_do_not_worktree_refuse() {
   local cwd="$1" expected rc

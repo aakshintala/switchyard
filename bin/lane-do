@@ -23,8 +23,8 @@ while [ -L "$script_path" ]; do
   case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)" || no_opinion
-command_string="$(python3 -c 'import shlex,sys; print(" ".join(shlex.quote(x) for x in sys.argv[1:]))' "$@")" || no_opinion
-allow_reason="$("$script_dir/lane-allow" "$command_string" "$PWD" 2>&1 >/dev/null)"
+# Argv mode: lane-allow checks this exact argv, which runs below with no shell.
+allow_reason="$("$script_dir/lane-allow" --argv "$PWD" -- "$@" 2>&1 >/dev/null)"
 if [ "$?" -ne 0 ]; then
   if [ "$#" -ge 3 ] && [ "$1" = git ] && [ "$2" = worktree ] && [ "$3" = add ]; then
     no_opinion worktree-add
@@ -32,6 +32,10 @@ if [ "$?" -ne 0 ]; then
   case "$allow_reason" in
     *'lane-allow: not-lane-worktree'*)
       echo "lane-do: not in a lane worktree: $PWD" >&2
+      exit 1
+      ;;
+    *'lane-allow: rule-refused'*)
+      echo "lane-do: lane-allow refused this command's arguments (a rule covers this command). Do not run it directly: fix the arguments or report the refusal." >&2
       exit 1
       ;;
   esac
