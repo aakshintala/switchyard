@@ -544,10 +544,10 @@ rm -f "$INBOX_CALLS" "$INBOX_STDIN"
 cmp -s "$T/report.md" "$INBOX_STDIN" || fail 'lane-do did not pass report bytes on stdin'
 
 lane_do_refuse() {
-  local rc expected='lane-do: lane-allow had no opinion; run the command without lane-do to send it to the reviewer'
+  local rc expected='lane-do: lane-allow has no rule for this command (not a denial); run the command directly and the normal permission reviewer decides'
   rm -f "$GH_CALLS" "$GIT_CALLS" "$TKT_SHIP_CALLS"
   if [ "${1:-}" = git ] && [ "${2:-}" = worktree ] && [ "${3:-}" = add ]; then
-    expected='lane-do: lane-allow had no opinion; run lane-do tkt-start to create a ticket worktree, or run the command without lane-do to send it to the reviewer'
+    expected='lane-do: lane-allow has no rule for this command (not a denial); run lane-do tkt-start to create a ticket worktree, or run the command directly and the normal permission reviewer decides'
   fi
   if (cd "$REPO" && "$LANE_DO" "$@") >"$T/push-out" 2>"$T/push-err"; then
     fail "lane-do allowed unexpectedly: [$*]"
