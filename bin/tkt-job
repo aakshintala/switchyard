@@ -124,6 +124,7 @@ if [ ! -r "$namebase_lib" ]; then
 fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
+model="$(tkt_normalize_model_id "$model")"
 plan_gate_lib="$script_dir/lib/plan-gate-args.sh"
 plan_tokens_lib="$script_dir/lib/plan-tokens.sh"
 if [ ! -r "$plan_tokens_lib" ]; then echo "tkt-job: cannot read shared lib: $plan_tokens_lib" >&2; exit 2; fi
@@ -721,8 +722,8 @@ else
   fi
   retry_gate_attempted=0
   if [ "$fix_dispatch" -eq 1 ] && [ "$expect_commits" -eq 1 ] && [ "$reused" -eq 1 ] \
-    && [[ "$slot" =~ ^fix[1-9][0-9]*$ ]] && [ "$gate_failed" -eq 1 ] \
-    && [ "$gate_refused" != "true" ]; then
+    && [[ "$slot" =~ ^fix[1-9][0-9]*$ ]] \
+    && { [ "$gate_failed" -eq 1 ] || { [ "$gate_refused" = "true" ] && [ "$gate_exit" = "75" ]; }; }; then
     case "$status" in
       DONE|DONE_WITH_CONCERNS)
         if retry_failed_fix_gate "$record"; then
@@ -735,9 +736,15 @@ else
             if [ "$retry_gate_rc" -eq 0 ]; then
               gate_word="PASS"
               gate_failed=0
+              gate_refused="false"
+            elif [ "$retry_gate_rc" -eq 75 ]; then
+              gate_word="REFUSED"
+              gate_failed=0
+              gate_refused="true"
             else
               gate_word="FAIL"
               gate_failed=1
+              gate_refused="false"
             fi
           fi
         else

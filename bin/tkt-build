@@ -47,6 +47,9 @@ namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-build: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
+lane_model="$(tkt_normalize_model_id "$lane_model")"
+review_model="$(tkt_normalize_model_id "$review_model")"
+overbuild_model="$(tkt_normalize_model_id "$overbuild_model")"
 verdict_lib="$script_dir/lib/plan-verdict.sh"
 if [ ! -r "$verdict_lib" ]; then echo "tkt-build: cannot read shared lib: $verdict_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090

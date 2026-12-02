@@ -535,6 +535,62 @@ unset TKT_FIX_DISPATCH
 expect_verdict "TKT tkt-job GATE-FAIL rc=1 gatelog=$T/gate-retry.log*reused=stub-1 log=*" "still-failing fix gate retry"
 grep -Fq "gateRetry=exit=1 log=$T/gate-retry.log" <<<"$OUT" || fail "still-failing fix gate retry did not report its failure"
 
+# A refused exit-75 gate is retried for the collected fix job on its recorded,
+# pushed head. This record mirrors the full delegate job-record shape.
+setup_case fix-gate-refused-recheck
+reset_stub
+make_record stub-1 DONE 75 1 2 1
+original_log="$CDIR/original-gate-refusal.log"
+printf 'original gate refusal output\n' >"$original_log"
+printf 'pass' >"$T/gate-recheck-mode"
+printf '%s' "$H" >"$T/gate-recheck-head"
+git init -q --bare "$CDIR/origin.git"
+git -C "$WT" remote add origin "$CDIR/origin.git"
+git -C "$WT" push -q origin HEAD:refs/heads/tkt-job
+git -C "$WT" fetch -q origin refs/heads/tkt-job:refs/remotes/origin/tkt-job
+jq --arg head "$H" --arg cwd "$WT" --arg output "$original_log" \
+  '.status = "DONE"
+   | .startedAtMs = 1700000000000
+   | .endedAtMs = 1700000001000
+   | .caller = "test"
+   | .callerCommand = "test"
+   | .callerCwd = $cwd
+   | .callerPid = 1
+   | .supervisorPid = 1
+   | .supersededBy = null
+   | .result.status = "DONE"
+   | .result.backend = "fiber"
+   | .result.costEstimated = true
+   | .result.costUsd = 0
+   | .result.durationMs = 100
+   | .result.jobId = "stub-1"
+   | .result.model = "fiber/codex/gpt-6-luna:xhigh"
+   | .result.sessionId = "test-session"
+   | .result.usage = {inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0}
+   | .result.changeSet.headBefore = $head
+   | .result.changeSet.headAfter = $head
+   | .result.changeSet.newCommits = [$head]
+   | .result.changeSet.filesChanged = []
+   | .result.changeSet.diffstat = ""
+   | .result.changeSet.uncommittedFiles = []
+   | .result.changeSet.dirtyAfter = false
+   | .result.gateResult.refused = true
+   | .result.gateResult.outputPath = $output
+   | .resume = {addDirs: [], backend: "fiber", cwd: $cwd, gate: "bash gate.sh", idleMs: null,
+               model: "fiber/codex/gpt-6-luna:xhigh", modelRuling: null, sessionId: "test-session",
+               toolIdleMs: 7200000, wallMs: null}' \
+  "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp" \
+  && mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json" \
+  || fail "prepare refused fix gate job record"
+bash "$TKT_STATE" "$S" set job.fix1 stub-1 || fail "store refused fix job"
+export TKT_FIX_DISPATCH=1
+run_job --slot fix1 --expect-commits
+unset TKT_FIX_DISPATCH
+[ "$RC" = 0 ] || fail "exit-75 fix gate retry succeeds (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job DONE id=stub-1 head=$H commits=1 gate=PASS reused=stub-1 log=*" "exit-75 fix gate retry"
+grep -Fq "tkt-gate|$S --expect-head $H" "$T/gate-recheck-calls.log" || fail "exit-75 fix gate was not rerun on the recorded head"
+[ "$(grep -c '^run|' "$T/stub.log")" -eq 0 ] || fail "exit-75 retry did not redispatch the fix job"
+
 # --- DONE with a failed gate is a GATE-FAIL too: the script exit rules ---
 setup_case done-badgate
 reset_stub

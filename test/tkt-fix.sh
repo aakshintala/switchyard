@@ -132,6 +132,14 @@ if [ "\$watch_only" -eq 1 ] && [[ " \$* " == *" --expect-commits "* ]]; then
   head_after="\$(jq -r '.result.changeSet.headAfter // ""' "\$record")"
   gate_exit="\$(jq -r '.result.gateResult | if . == null then "none" elif .exitCode != null then (.exitCode | tostring) elif .passed == true then "0" else "1" end' "\$record")"
   gate_word=none; [ "\$gate_exit" = none ] || gate_word=PASS
+  if [ "\$(cat "$T/jobmode")" = remote-refused ]; then
+    wt="\$("$TKT_STATE" "\$state" get worktree)"
+    origin_dir="\$(cd "\$wt/../origin.git" 2>/dev/null && pwd)"
+    [ -n "\$origin_dir" ] || { echo 'cannot resolve fixture origin' >&2; exit 2; }
+    printf 'ORIGIN:%s:refs/heads/tkt-529' "\$origin_dir" >"$T/prhead"
+    echo "TKT tkt-job GATE-REFUSED rc=75 gatelog=x log=x"
+    exit 1
+  fi
   if [ "\$job_status" = DONE_WITH_CONCERNS ] && [ "\$gate_exit" != none ] && [ "\$gate_exit" != 0 ] \\
     && [ -r "$T/collect-gate-mode" ]; then
     remote_head="\$(git -C "\$wt" rev-parse --verify "origin/\$("$TKT_STATE" "\$state" get branch)" 2>/dev/null || true)"
@@ -574,6 +582,26 @@ write_job_record() {
   fi
 }
 
+write_refused_gate_job_record() {
+  local id="$1" before="$2" after="$3" exit_code="$4" refused="$5" record cwd="$WT"
+  mkdir -p "$TMPDIR/delegate-jobs"
+  record="$TMPDIR/delegate-jobs/$id.json"
+  jq -n --arg id "$id" --arg before "$before" --arg after "$after" --arg cwd "$cwd" \
+    --argjson exit "$exit_code" --argjson refused "$refused" \
+    '{status:"DONE",startedAtMs:1700000000000,endedAtMs:1700000001000,
+      caller:"test",callerCommand:"test",callerCwd:$cwd,callerPid:1,supersededBy:null,supervisorPid:1,
+      result:{backend:"fiber",costEstimated:true,costUsd:0,durationMs:100,
+        gateResult:{command:"bash gate.sh",exitCode:$exit,passed:false,refused:$refused,
+          outputPath:"gate.log",outputTail:"gate not tested",startedAtMs:1700000000000,durationMs:1},
+        jobId:$id,model:"fiber/codex/gpt-6-luna:xhigh",sessionId:"test-session",status:"DONE",
+        text:"fix job completed",usage:{inputTokens:10,outputTokens:2,cacheReadTokens:0,cacheWriteTokens:0},
+        changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],filesChanged:["fix.txt"],
+          diffstat:"1 file changed",uncommittedFiles:[],dirtyAfter:false}},
+      resume:{addDirs:[],backend:"fiber",cwd:$cwd,gate:"bash gate.sh",idleMs:null,
+        model:"fiber/codex/gpt-6-luna:xhigh",modelRuling:null,sessionId:"test-session",toolIdleMs:7200000,wallMs:null}}' \
+    >"$record" || fail "write full-shape $id refused-gate record"
+}
+
 prepare_round_two_resume() {
   local status="$1"
   set_closed_round 2
@@ -781,11 +809,15 @@ fi
 
 write_ruling_comment() {
   local id="$1" body="$2" ruling_issue="${3:-$(bash "$TKT_STATE" "$S" get issue)}" author_association="${4:-OWNER}" created_at="${5:-2026-11-14T00:00:00Z}"
-  local ruling_repo
+  local ruling_repo html_url
   ruling_repo="$(bash "$TKT_STATE" "$S" get repo)"
+  html_url="https://github.com/switchyard/switchyard/issues/$ruling_issue#issuecomment-$id"
+  if [ "$ruling_issue" = "$(bash "$TKT_STATE" "$S" get pr 2>/dev/null || true)" ]; then
+    html_url="https://github.com/switchyard/switchyard/pull/$ruling_issue#issuecomment-$id"
+  fi
   jq -n --arg body "$body" --arg author_association "$author_association" \
     --arg issue_url "https://api.github.com/repos/$ruling_repo/issues/$ruling_issue" \
-    --arg html_url "https://github.com/switchyard/switchyard/issues/$ruling_issue#issuecomment-$id" \
+    --arg html_url "$html_url" \
     --arg created_at "$created_at" \
     '{body:$body, author_association:$author_association, issue_url:$issue_url, html_url:$html_url, created_at:$created_at}' \
     >"$T/comment-$id.json"
@@ -812,11 +844,11 @@ expect_findings_empty_refusal() {
 }
 
 run_ruling_refutes_row() {
-  local name="$1" row="$2" prefix="$3" run_rc=0 out history
+  local name="$1" row="$2" prefix="$3" ruling_issue="${4:-$(bash "$TKT_STATE" "$S" get issue)}" run_rc=0 out history
   setup_case "$name"
   printf 'P1 fix.txt:1 — a\n%s\n' "$row" >"$CDIR/findings.md"
   bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
-  write_ruling_comment 99 "refutes: $prefix"
+  write_ruling_comment 99 "refutes: $prefix" "$ruling_issue"
   printf 'ruling' >"$T/vermode"
   out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
   [ "$run_rc" = 1 ] || fail "$name exited $run_rc, want 1: $out $(cat "$T/stderr")"
@@ -827,6 +859,15 @@ run_ruling_refutes_row() {
   grep -F "$row [tkt-history:" "$history" | grep -Fq 'status=closed in fix round 1' || \
     fail "$name did not close its row in history: $(cat "$history")"
 }
+
+run_ruling_refutes_pr() {
+  run_ruling_refutes_row roundgrant-refutes-pr 'P1 base.txt:1 — a' 'P1 base.txt:1' 7
+}
+
+if [ "${CASE:-}" = roundgrant-refutes-pr ]; then
+  run_ruling_refutes_pr
+  exit 0
+fi
 
 run_ruling_no_match_row() {
   local name="$1" row="$2" prefix="$3"
@@ -1469,6 +1510,92 @@ head -n 1 <<<"$repair_out" | grep -q 'TKT tkt-fix FIX-OK' || fail "printed unkno
 [ -n "$ROUND2_HEAD" ] || fail "unknown-gap-round2 had no recorded round head"
 fi
 
+run_grant_unaccounted_repair() {
+  local name="$1" grant_id="$2" body="$3" run_rc=0 out repair_command hand_head fix_head repair_prompt repair_out repair_rc=0
+  printf 'P1 fix.txt:1 — granted fix finding\nP2 fix.txt:2 — another open finding\n' >"$CDIR/findings.md"
+  bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+  bash "$TKT_STATE" "$S" set round 4 >/dev/null
+  bash "$TKT_STATE" "$S" set fixslot 4 >/dev/null
+  fixture_commit base.txt 'hand commit before granted fix' 'hand: before granted fix'
+  hand_head="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push -q origin tkt-529
+  bash "$TKT_STATE" "$S" set head "$hand_head" >/dev/null
+  write_ruling_comment "$grant_id" "$body"
+  : >"$T/log-git-pushes"
+
+  out="$(bash "$TKT" "$S" --verify --ruling "$grant_id" 2>"$T/stderr")" || run_rc=$?
+  [ "$run_rc" = 1 ] || fail "$name initial granted fix exited $run_rc, want FINDINGS-UNACCOUNTED: $out $(cat "$T/stderr")"
+  grep -Fq "FINDINGS-UNACCOUNTED commits=$hand_head" <<<"$out" \
+    || fail "$name did not report the pre-dispatch commit as unaccounted: $out"
+  [ "$(bash "$TKT_STATE" "$S" get grant.5 | cut -d' ' -f1)" = "$grant_id" ] \
+    || fail "$name did not record grant.5 at dispatch"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.6.grant)" = "$grant_id" ] \
+    || fail "$name did not record the dispatched slot's grant"
+  fix_head="$(git -C "$WT" rev-parse HEAD)"
+  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$fix_head" ] \
+    || fail "$name granted fix was not pushed"
+  grep -q ' push ' "$T/git-pushes.log" || fail "$name did not exercise the push path"
+
+  repair_command="$(sed -n 's/^repair command: //p' <<<"$out")"
+  [[ "$repair_command" == *"tkt-fix $S --verify --since $OLD --resume j1 --prompt <file>"* ]] \
+    || fail "$name printed an unexpected repair command: $repair_command"
+  repair_prompt="$CDIR/round-delta.md"
+  printf 'Verify the granted round delta.\n' >"$repair_prompt"
+  write_job_record j1 "$hand_head" "$fix_head" "" NEEDS_CONTEXT
+  printf 'pushed' >"$T/jobmode"
+  repair_command="${repair_command//<file>/$repair_prompt}"
+  repair_out="$(eval "$repair_command" 2>"$T/stderr")" || repair_rc=$?
+  ! grep -Fq "RULING-REFUSED reason=reused comment=$grant_id" <<<"$repair_out" \
+    || fail "$name printed repair command repeated its spent grant and was refused reused: $repair_out"
+  [[ "$repair_command" != *"--ruling $grant_id"* ]] \
+    || fail "$name printed repair command still repeats its spent grant: $repair_command"
+  [ "$repair_rc" = 1 ] || fail "$name repair exited $repair_rc, want the remaining coverage report: $repair_out $(cat "$T/stderr")"
+  grep -Fq 'FINDINGS-UNACCOUNTED' <<<"$repair_out" \
+    || fail "$name repair did not reach round verification: $repair_out"
+  grep -q '^job|.*--resume j1' "$T/calls.log" \
+    || fail "$name printed repair command did not resume the recorded fix job: $(cat "$T/calls.log")"
+}
+
+if want grant-unaccounted-repair; then
+setup_case grant-unaccounted-repair
+run_grant_unaccounted_repair grant-unaccounted-repair 960 'grants: round 5'
+fi
+
+if want grant-mixed-unaccounted-repair; then
+setup_case grant-mixed-unaccounted-repair
+run_grant_unaccounted_repair grant-mixed-unaccounted-repair 961 $'grants: round 5\nrefutes: P2 fix.txt:2'
+fi
+
+if want grant-unspent-recovery-hint; then
+setup_case grant-unspent-recovery-hint
+printf 'no column-zero finding rows\n' >"$CDIR/findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+bash "$TKT_STATE" "$S" set round 4 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 4 >/dev/null
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+fixture_commit fix.txt 'un-pushed round four fix' 'fix: un-pushed round four fix'
+UNPUSHED_HEAD="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set fix_round.4.start "$OLD" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.4.head "$UNPUSHED_HEAD" >/dev/null
+bash "$TKT_STATE" "$S" set job.fix4 j4 >/dev/null
+write_job_record j4 "$OLD" "$UNPUSHED_HEAD"
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+write_ruling_comment 962 'grants: round 5'
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 962 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "grant-unspent-recovery-hint exited $run_rc, want FINDINGS-UNACCOUNTED: $out $(cat "$T/stderr")"
+grep -Fq "FINDINGS-UNACCOUNTED commits=$UNPUSHED_HEAD" <<<"$out" \
+  || fail "grant-unspent-recovery-hint did not report the missing round findings: $out"
+repair_command="$(sed -n 's/^repair command: //p' <<<"$out")"
+grep -Fq -- "--ruling 962" <<<"$repair_command" \
+  || fail "grant-unspent-recovery-hint dropped its not-yet-spent grant: $repair_command"
+[ -z "$(bash "$TKT_STATE" "$S" get grant.5 2>/dev/null || true)" ] \
+  || fail "grant-unspent-recovery-hint recorded grant.5 without dispatch"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.4.grant 2>/dev/null || true)" ] \
+  || fail "grant-unspent-recovery-hint recorded a slot grant without dispatch"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$UNPUSHED_HEAD" ] \
+  || fail "grant-unspent-recovery-hint did not recover and push the existing fix"
+fi
+
 if want unknown-gap-fresh-prompt; then
 setup_case unknown-gap-fresh-prompt
 printf 'round one fix\n' >"$WT/fix.txt"
@@ -1864,7 +1991,19 @@ if [ -z "${CASE:-}" ] || [ "$CASE" = model-family-fix-override ]; then
     || fail "model-family-fix-override changed the round"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings) exit 0;; esac
+if [ -z "${CASE:-}" ] || [ "$CASE" = model-fiber-verify ]; then
+  setup_case model-fiber-verify
+  bash "$TKT_STATE" "$S" set model.verify fiber/claude-haiku-5-5 >/dev/null
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "model-fiber-verify exited $?: $out $(cat "$T/stderr")"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' \
+    || fail "model-fiber-verify did not finish FIX-OK: $out"
+  grep -Fq -- '--model claude-haiku-5-5' "$T/calls.log" \
+    || fail "model-fiber-verify did not pass the canonical Claude model to review-pr: $(cat "$T/calls.log")"
+  ! grep -Fq -- '--model fiber/claude-haiku-5-5' "$T/calls.log" \
+    || fail "model-fiber-verify passed the invalid fiber/ Claude prefix: $(cat "$T/calls.log")"
+fi
+
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
@@ -3177,9 +3316,9 @@ setup_case collect-fix-roundgrant
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
 write_ruling_comment 920 'grants: round 3'
 run_wrapper_death grant-wrapper --ruling 920
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "grant dispatch advanced round before collection"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "grant dispatch advanced round before collection"
 [ "$(bash "$TKT_STATE" "$S" get grant.3)" = '920 https://github.com/switchyard/switchyard/issues/529#issuecomment-920' ] || fail "grant dispatch did not record grant.3"
-[ "$(bash "$TKT_STATE" "$S" get job.fix3)" = j1 ] || fail "grant dispatch did not store job.fix3"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "grant dispatch did not store job.fix4"
 cp "$S" "$T/state-before-grant-collect"
 : >"$T/calls.log"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 --ruling 920 2>"$T/stderr")" || run_rc=$?
@@ -3193,8 +3332,8 @@ out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || fail "colle
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "round-2 grant collect did not finish normal verify: $out"
 ! grep -q 'ROUND-LIMIT' <<<"$out" || fail "round-2 grant collect hit ROUND-LIMIT: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "round-2 grant collect did not advance to round 3"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.3.head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "round-2 grant collect did not record fix_round.3.head"
-grep -Fq "job|$S --slot fix3 --expect-commits" "$T/calls.log" || fail "round-2 grant collect did not use the watch-only job path: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.4.head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "round-2 grant collect did not record fix_round.4.head"
+grep -Fq "job|$S --slot fix4 --expect-commits" "$T/calls.log" || fail "round-2 grant collect did not use the watch-only job path: $(cat "$T/calls.log")"
 [ "$(grep -c '^job|' "$T/calls.log")" = 1 ] || fail "round-2 grant collect dispatched another job: $(cat "$T/calls.log")"
 
 # --collect-fix refuses dispatch modifiers and conflicting collection modes.
@@ -3590,6 +3729,74 @@ rc=$?; [ "$rc" = "3" ] || fail "C2 exited $rc, want 3"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "C2 bad verdict: $(head -n 1 <<<"$out")"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "C2 head moved"
 grep -q "job|" "$T/calls.log" && fail "C2 dispatched a job"
+fi
+
+prepare_pr_ahead_gate_case() {
+  local name="$1" gate_exit="$2" refused="$3"
+  setup_case "$name"
+  printf 'fix committed before gate refusal\n' >"$WT/fix.txt"
+  git -C "$WT" add fix.txt
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -qm "fix: pushed by open slot"
+  NEW="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push -q origin HEAD:tkt-529 || fail "$name push PR head"
+  git -C "$WT" reset -q --hard "$OLD" || fail "$name restore worktree to pre-fix head"
+  git -C "$WT" update-ref refs/remotes/origin/tkt-529 "$OLD" || fail "$name stale local remote-tracking ref"
+  printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+  bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+  bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+  write_refused_gate_job_record j1 "$OLD" "$NEW" "$gate_exit" "$refused"
+  record_test_round 1 "$NEW"
+}
+
+# C3. A refused exit-75 gate permits only its recorded open slot's pushed
+# transition: fetch, fast-forward the clean worktree and persist the PR head.
+if want pr-ahead-gate75; then
+prepare_pr_ahead_gate_case pr-ahead-gate75 75 true
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || fail "C3 collect exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "C3 bad verdict: $(head -n 1 <<<"$out")"
+! grep -q 'DRIFT' <<<"$out" || fail "C3 still reports DRIFT: $out"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$NEW" ] || fail "C3 did not fast-forward the worktree to the PR head"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$NEW" ] || fail "C3 did not persist the PR head to state"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$NEW" ] || fail "C3 did not fetch the verified PR branch tip"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "C3 changed the PR branch tip"
+grep -q '^job|.*--slot fix1 --expect-commits' "$T/calls.log" || fail "C3 did not collect the open fix job: $(cat "$T/calls.log")"
+grep -q '^review-pr|run 7 ' "$T/calls.log" || fail "C3 did not verify the recovered head: $(cat "$T/calls.log")"
+fi
+
+# C3a. A PR may advance during collection, after the entry drift check. A
+# refused open-job gate is the last source-side opportunity to reconcile it.
+if want pr-ahead-gate75-during-collect; then
+setup_case pr-ahead-gate75-during-collect
+fixture_commit fix.txt 'pushed by the open fix job' 'fix: publish open-slot commit'
+NEW="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin HEAD:tkt-529 || fail "C3a push PR head"
+git -C "$WT" reset -q --hard "$OLD" || fail "C3a restore old worktree head"
+git -C "$WT" update-ref refs/remotes/origin/tkt-529 "$OLD" || fail "C3a stale local remote-tracking ref"
+printf '%s' "$OLD" >"$T/prhead"
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+write_refused_gate_job_record j1 "$OLD" "$NEW" 75 true
+record_test_round 1 "$NEW"
+printf remote-refused >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "C3a collect exited $run_rc, want refused gate: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-REFUSED rc=75' || fail "C3a did not preserve the gate refusal: $out"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$NEW" ] || fail "C3a failed to persist the pushed PR head after the refusal"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$NEW" ] || fail "C3a failed to fast-forward the worktree after the refusal"
+[ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$NEW" ] || fail "C3a did not fetch the PR branch tip"
+[ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "C3a changed the remote PR head"
+fi
+
+# C4. Ownership alone is insufficient: a non-refused exit-1 gate does not
+# authorize an open slot to reconcile a PR-ahead head.
+if want pr-ahead-gate-not75; then
+prepare_pr_ahead_gate_case pr-ahead-gate-not75 1 false
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" && fail "C4 exited 0"
+rc=$?; [ "$rc" = "3" ] || fail "C4 exited $rc, want 3"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix DRIFT' || fail "C4 bad verdict: $(head -n 1 <<<"$out")"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$OLD" ] || fail "C4 moved the worktree"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "C4 moved state head"
+grep -q '^job|' "$T/calls.log" && fail "C4 collected a job on the refused path"
 fi
 
 # E. A worktree ahead of the PR head by the open fix job's own unpushed
@@ -4664,6 +4871,32 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix DRIFT' || fail "K7 bad verdict: $(hea
 [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "K7 pushed"
 fi
 
+# A grant advances the state before the fix slot is selected; collection must
+# use that same slot and the current review's findings.
+if want roundgrant-dispatch-collect-slot; then
+setup_case roundgrant-dispatch-collect-slot
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+printf 'P1 obsolete review finding\n' >"$CDIR/old-findings.md"
+printf 'P1 latest review finding\n' >"$CDIR/latest-findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/latest-findings.md" >/dev/null
+write_ruling_comment 947 'grants: round 3'
+run_wrapper_death roundgrant-dispatch-collect-slot --ruling 947
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-dispatch-collect-slot did not advance round at dispatch"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 4 ] || fail "roundgrant-dispatch-collect-slot did not leave fix4 open"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-dispatch-collect-slot did not store the job in fix4"
+expect_slot fix4
+grep -Fq 'P1 latest review finding' "$T/job-findings.md" || fail "roundgrant-dispatch-collect-slot brief omitted latest findings: $(cat "$T/job-findings.md")"
+! grep -Fq 'P1 obsolete review finding' "$T/job-findings.md" || fail "roundgrant-dispatch-collect-slot brief included obsolete findings: $(cat "$T/job-findings.md")"
+head_after="$(git -C "$WT" rev-parse HEAD)"
+write_refused_gate_job_record j1 "$OLD" "$head_after" 75 true
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "roundgrant-dispatch-collect-slot collect exited $run_rc: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-dispatch-collect-slot collect did not finish FIX-OK: $out"
+grep -q '^job|.*--slot fix4 --expect-commits' "$T/calls.log" || fail "roundgrant-dispatch-collect-slot collected a different slot: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-dispatch-collect-slot counted the granted round twice"
+fi
+
 # Round grants buy one counted fix round, and retries reuse the same slot token.
 if want roundgrant-one; then
 setup_case roundgrant-one
@@ -4688,7 +4921,7 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=3' || fail "roundgr
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-one next call dispatched a fix job"
 fi
 
-# A grant also lifts the limit on a closed-slot recovery push.
+# A grant lets recovery pass its gate but is spent only by a fix dispatch.
 if want roundgrant-closed-recovery; then
 setup_case roundgrant-closed-recovery
 set_closed_round 2
@@ -4701,10 +4934,18 @@ write_ruling_comment 944 'grants: round 3'
 printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
 out="$(bash "$TKT" "$S" --verify --ruling 944 2>"$T/stderr")" || fail "roundgrant-closed-recovery exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$A" || fail "roundgrant-closed-recovery did not verify: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-closed-recovery did not consume round 3"
-[ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-closed-recovery did not record grant.3"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-closed-recovery spent a round without dispatch"
+[ -z "$(bash "$TKT_STATE" "$S" get grant.3 2>/dev/null || true)" ] || fail "roundgrant-closed-recovery consumed grant.3"
 [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$A" ] || fail "roundgrant-closed-recovery did not push the owned commit"
-! grep -q '^job|' "$T/calls.log" || fail "roundgrant-closed-recovery dispatched a new fix job"
+! grep -q '^job|' "$T/calls.log" || fail "roundgrant-closed-recovery dispatched a fix job during recovery"
+printf 'done' >"$T/jobmode"
+: >"$T/calls.log"
+out="$(bash "$TKT" "$S" --verify --ruling 944 --findings "$CDIR/findings.md" 2>"$T/stderr")" || fail "roundgrant-closed-recovery grant retry exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-closed-recovery grant retry did not finish: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-closed-recovery dispatched grant did not advance round 3"
+[ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-closed-recovery dispatch did not record grant.3"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-closed-recovery grant did not dispatch fix4"
+grep -q '^job|.*--slot fix4 ' "$T/calls.log" || fail "roundgrant-closed-recovery grant used the wrong slot: $(cat "$T/calls.log")"
 fi
 
 # An abnormal fix end does not count the grant's round, so the same grant retries.
@@ -4718,6 +4959,7 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || run_r
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ASK' || fail "roundgrant-retry first run did not stop abnormally: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-retry abnormal end counted a round"
 [ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-retry did not retain grant.3"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.4.grant)" ] || fail "roundgrant-retry retained the failed slot's grant marker"
 printf 'done' >"$T/jobmode"
 out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || fail "roundgrant-retry second run exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-retry did not rerun FIX-OK: $out"
@@ -4807,7 +5049,7 @@ grep -Fq 'only one grants-bearing ruling per run' <<<"$out" || fail "roundgrant-
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-multiple-comments changed round"
 fi
 
-# A grant may live on the PR; refutations remain ticket-only.
+# A grant and a refutation may both live on the PR.
 if want roundgrant-pr; then
 setup_case roundgrant-pr
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
@@ -4815,10 +5057,53 @@ write_ruling_comment 938 'grants: round 3' 7
 out="$(bash "$TKT" "$S" --verify --ruling 938 2>"$T/stderr")" || fail "roundgrant-pr exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-pr did not finish: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-pr did not count round 3"
-setup_case roundgrant-refutes-pr
+run_ruling_refutes_pr
+fi
+
+# A grant posted on this ticket's PR is accepted when the legacy state has no
+# stored PR number; branch lookup must resolve that PR before fetching rulings.
+if want roundgrant-pr-unset; then
+setup_case roundgrant-pr-unset
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
-write_ruling_comment 939 'refutes: P1 base.txt:1' 7
-expect_fix_grant_refused refutes-on-pr issue 939
+drop_state_key pr
+jq -n --argjson number 7 --arg head "$OLD" '[{number:$number,headRefOid:$head,isCrossRepository:false}]' >"$T/prlist"
+write_ruling_comment 938 'grants: round 3' 7
+jq '.html_url = "https://github.com/switchyard/switchyard/pull/7#issuecomment-938"' \
+  "$T/comment-938.json" >"$T/comment-938.json.tmp" \
+  && mv "$T/comment-938.json.tmp" "$T/comment-938.json" || fail "roundgrant-pr-unset mark the comment as PR-posted"
+out="$(bash "$TKT" "$S" --verify --ruling 938 2>"$T/stderr")" \
+  || fail "roundgrant-pr-unset exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-pr-unset did not finish: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-pr-unset did not count round 3"
+[ "$(bash "$TKT_STATE" "$S" get pr)" = 7 ] || fail "roundgrant-pr-unset did not resolve and store the branch PR"
+fi
+
+# A comment on a different PR stays outside the accepted source set when the
+# stored PR key is absent and branch lookup found this ticket's PR #7.
+if want roundgrant-pr-unset-other; then
+setup_case roundgrant-pr-unset-other
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+drop_state_key pr
+jq -n --argjson number 7 --arg head "$OLD" '[{number:$number,headRefOid:$head}]' >"$T/prlist"
+write_ruling_comment 939 'grants: round 3' 8
+jq '.html_url = "https://github.com/switchyard/switchyard/pull/8#issuecomment-939"' \
+  "$T/comment-939.json" >"$T/comment-939.json.tmp" \
+  && mv "$T/comment-939.json.tmp" "$T/comment-939.json" || fail "roundgrant-pr-unset-other mark the comment as PR-posted"
+expect_fix_grant_refused roundgrant-pr-unset-other issue 939
+fi
+
+# A fork PR with the same head branch name is never the ticket's PR, even
+# when gh lists it first.
+if want roundgrant-pr-unset-fork; then
+setup_case roundgrant-pr-unset-fork
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+drop_state_key pr
+jq -n --arg head "$OLD" '[{number:8,headRefOid:"fork",isCrossRepository:true},{number:7,headRefOid:$head,isCrossRepository:false}]' >"$T/prlist"
+write_ruling_comment 940 'grants: round 3' 8
+jq '.html_url = "https://github.com/switchyard/switchyard/pull/8#issuecomment-940"' \
+  "$T/comment-940.json" >"$T/comment-940.json.tmp" \
+  && mv "$T/comment-940.json.tmp" "$T/comment-940.json" || fail "roundgrant-pr-unset-fork mark the comment as PR-posted"
+expect_fix_grant_refused roundgrant-pr-unset-fork issue 940
 fi
 
 # Legacy states use the latest available review-verdict timestamp.

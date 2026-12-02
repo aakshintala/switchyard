@@ -53,6 +53,7 @@ namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-verify: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$namebase_lib"
+verifymodel="$(tkt_normalize_model_id "$verifymodel")"
 history_lib="$script_dir/lib/findings-history.sh"
 if [ ! -r "$history_lib" ]; then echo "tkt-verify: cannot read shared lib: $history_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
