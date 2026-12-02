@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Record a lane's exact tkt-start argv, so lane-allow lets only that argv run.
+
+Usage:
+  lane-launch-record --issue N -- tkt-start <args...>
+  lane-launch-record --issue N -- lane-do tkt-start <args...>
+  lane-launch-record --print --issue N -- tkt-start <args...>
+
+The Start argv must run tkt-start with exactly one each of --issue, --branch
+and --worktree, each with a value. Its --issue must equal N, its --worktree
+must be absolute, and its --branch must not be main or master.
+
+Without --print, the record is written to
+~/.cache/agents/lane-launch/<sha256(worktree)>.json as {"argv": [...]}, the
+argv after tkt-start, with umask 077, through a tmp file and a rename, mode 600.
+With --print, nothing is written: stdout gets the key on line 1 and the record
+on line 2, for a caller that writes it on another host (bin/boxlaunch.sh).
+
+Every launcher calls this one script before it starts a lane, so a brief's
+Start command is validated and recorded the same way on every host.
+
+Exit 0 on success, 2 on a usage error or an unsafe Start argv, 1 when the
+record cannot be written.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+
+USAGE = "usage: lane-launch-record [--print] --issue N -- tkt-start <args...>"
+
+
+class Refused(Exception):
+    pass
+
+
+def start_args(argv):
+    """Return the argv after tkt-start, or raise Refused."""
+    if argv[:2] == ["lane-do", "tkt-start"]:
+        return argv[2:]
+    if argv[:1] == ["tkt-start"]:
+        return argv[1:]
+    raise Refused("Start command must run tkt-start")
+
+
+def only_value(args, flag):
+    hits = [i for i, token in enumerate(args) if token == flag]
+    if len(hits) != 1 or hits[0] + 1 >= len(args) or not args[hits[0] + 1]:
+        raise Refused(f"Start command needs exactly one {flag} with a value")
+    return args[hits[0] + 1]
+
+
+def make_record(expected_issue, argv):
+    """Validate a Start argv; return (key, record line)."""
+    args = start_args(argv)
+    issue, branch, worktree = (only_value(args, flag)
+                               for flag in ("--issue", "--branch", "--worktree"))
+    if issue != expected_issue or not re.fullmatch(r"[0-9]+", issue):
+        raise Refused("Start command issue does not match the launch ticket")
+    if not worktree.startswith("/") or branch in ("main", "master"):
+        raise Refused("Start command has an unsafe worktree or branch")
+    # lane-allow permits tkt-start only with exactly this argv.
+    key = hashlib.sha256(worktree.encode("utf-8")).hexdigest()
+    return key, json.dumps({"argv": args}, separators=(",", ":"))
+
+
+def write_record(key, line):
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    directory = os.path.join(home, ".cache", "agents", "lane-launch")
+    os.umask(0o077)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=key + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(line + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, os.path.join(directory, key + ".json"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv):
+    print_only = False
+    issue = None
+    i = 0
+    while i < len(argv) and argv[i] != "--":
+        if argv[i] == "--print" and not print_only:
+            print_only = True
+            i += 1
+        elif argv[i] == "--issue" and issue is None and i + 1 < len(argv):
+            issue = argv[i + 1]
+            i += 2
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+    if issue is None or i >= len(argv) or not re.fullmatch(r"[0-9]+", issue):
+        print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        key, line = make_record(issue, argv[i + 1:])
+    except Refused as exc:
+        print(f"lane-launch-record: {exc}", file=sys.stderr)
+        return 2
+    if print_only:
+        print(key)
+        print(line)
+        return 0
+    try:
+        write_record(key, line)
+    except OSError as exc:
+        print(f"lane-launch-record: cannot write the record: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

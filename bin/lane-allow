@@ -215,11 +215,35 @@ def has_repo_override(args):
     return malformed or bool(found)
 
 
-def create_pr_allowed(args, branch):
+GITHUB_REMOTE = re.compile(
+    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+
+
+def origin_repo(cwd):
+    """The owner/name of the worktree's GitHub origin remote, or None."""
+    url = git_config(cwd, "remote.origin.url")
+    if url is None or not url[0] or "\n" in url[1]:
+        return None
+    match = GITHUB_REMOTE.match(url[1])
+    return match.group(1) if match else None
+
+
+def own_repo_values(cwd, repos):
+    """No repo flag, or exactly one naming the origin remote's repo."""
+    if not repos:
+        return True
+    own = origin_repo(cwd)
+    return len(repos) == 1 and own is not None and repos[0] == own
+
+
+def create_pr_allowed(args, branch, cwd):
     _, found, malformed = option_values(
         args, GH_VALUE_FLAGS, {"H": "head", "R": "repo", "l": "label"},
         {"head", "repo", "label"})
-    if malformed or any(name == "repo" for name, _ in found):
+    if malformed:
+        return False
+    if not own_repo_values(cwd, [value for name, value in found if name == "repo"]):
         return False
     heads = [value for name, value in found if name == "head"]
     label_values = [value for name, value in found if name == "label"]
@@ -445,6 +469,57 @@ def pr_action_allowed(cwd, branch, action, args):
         return False
     pr = read_own_pr(cwd, branch, True)
     return pr is not None and (explicit is None or explicit == pr["number"])
+
+
+def pr_view_allowed(cwd, branch, args):
+    # Read-only views of the lane's own PR: --json, -q/--jq and --comments.
+    # --web, any other flag and a repo other than origin's are refused.
+    value_long = {"json", "jq", "repo"}
+    value_short = {"q": "jq", "R": "repo"}
+    repos = []
+    positionals = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token.startswith("--"):
+            name, separator, value = token[2:].partition("=")
+            if name == "comments" and not separator:
+                i += 1
+                continue
+            if name not in value_long:
+                return False
+            if not separator:
+                if i + 1 >= len(args):
+                    return False
+                i += 1
+                value = args[i]
+        elif token.startswith("-") and len(token) > 1:
+            name = value_short.get(token[1])
+            if name is None:
+                return False
+            if len(token) > 2:
+                value = token[2:]
+            elif i + 1 < len(args):
+                i += 1
+                value = args[i]
+            else:
+                return False
+        else:
+            positionals.append(token)
+            i += 1
+            continue
+        if name == "repo":
+            repos.append(value)
+        i += 1
+    if len(positionals) > 1 or not own_repo_values(cwd, repos):
+        return False
+    if not positionals or positionals[0] == branch:
+        return True
+    target = positionals[0]
+    if not target.isdigit() or int(target) < 1:
+        return False
+    pr = read_own_pr(cwd, branch, False)
+    return pr is not None and int(target) == pr["number"]
 
 
 def issue_comment_allowed(cwd, branch, args):
@@ -853,7 +928,9 @@ def allowed(args, cwd):
             return True
         return len(refs) == 1 and refs[0] in (branch, "HEAD:" + branch)
     if len(args) >= 3 and args[:3] == ["gh", "pr", "create"]:
-        return create_pr_allowed(args[3:], branch)
+        return create_pr_allowed(args[3:], branch, os.path.realpath(cwd))
+    if len(args) >= 3 and args[:3] == ["gh", "pr", "view"]:
+        return pr_view_allowed(os.path.realpath(cwd), branch, args[3:])
     if len(args) >= 3 and args[:2] == ["gh", "pr"]:
         action = args[2]
         if action in ("edit", "comment", "ready"):
