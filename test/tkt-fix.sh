@@ -3203,9 +3203,9 @@ setup_case collect-fix-roundgrant
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
 write_ruling_comment 920 'grants: round 3'
 run_wrapper_death grant-wrapper --ruling 920
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "grant dispatch advanced round before collection"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "grant dispatch advanced round before collection"
 [ "$(bash "$TKT_STATE" "$S" get grant.3)" = '920 https://github.com/switchyard/switchyard/issues/529#issuecomment-920' ] || fail "grant dispatch did not record grant.3"
-[ "$(bash "$TKT_STATE" "$S" get job.fix3)" = j1 ] || fail "grant dispatch did not store job.fix3"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "grant dispatch did not store job.fix4"
 cp "$S" "$T/state-before-grant-collect"
 : >"$T/calls.log"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 --ruling 920 2>"$T/stderr")" || run_rc=$?
@@ -3219,8 +3219,8 @@ out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || fail "colle
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "round-2 grant collect did not finish normal verify: $out"
 ! grep -q 'ROUND-LIMIT' <<<"$out" || fail "round-2 grant collect hit ROUND-LIMIT: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "round-2 grant collect did not advance to round 3"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.3.head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "round-2 grant collect did not record fix_round.3.head"
-grep -Fq "job|$S --slot fix3 --expect-commits" "$T/calls.log" || fail "round-2 grant collect did not use the watch-only job path: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.4.head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "round-2 grant collect did not record fix_round.4.head"
+grep -Fq "job|$S --slot fix4 --expect-commits" "$T/calls.log" || fail "round-2 grant collect did not use the watch-only job path: $(cat "$T/calls.log")"
 [ "$(grep -c '^job|' "$T/calls.log")" = 1 ] || fail "round-2 grant collect dispatched another job: $(cat "$T/calls.log")"
 
 # --collect-fix refuses dispatch modifiers and conflicting collection modes.
@@ -4734,6 +4734,32 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix DRIFT' || fail "K7 bad verdict: $(hea
 [ "$(git -C "$WT" rev-parse origin/tkt-529)" = "$OLD" ] || fail "K7 pushed"
 fi
 
+# A grant advances the state before the fix slot is selected; collection must
+# use that same slot and the current review's findings.
+if want roundgrant-dispatch-collect-slot; then
+setup_case roundgrant-dispatch-collect-slot
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+printf 'P1 obsolete review finding\n' >"$CDIR/old-findings.md"
+printf 'P1 latest review finding\n' >"$CDIR/latest-findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/latest-findings.md" >/dev/null
+write_ruling_comment 947 'grants: round 3'
+run_wrapper_death roundgrant-dispatch-collect-slot --ruling 947
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-dispatch-collect-slot did not advance round at dispatch"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 4 ] || fail "roundgrant-dispatch-collect-slot did not leave fix4 open"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-dispatch-collect-slot did not store the job in fix4"
+expect_slot fix4
+grep -Fq 'P1 latest review finding' "$T/job-findings.md" || fail "roundgrant-dispatch-collect-slot brief omitted latest findings: $(cat "$T/job-findings.md")"
+! grep -Fq 'P1 obsolete review finding' "$T/job-findings.md" || fail "roundgrant-dispatch-collect-slot brief included obsolete findings: $(cat "$T/job-findings.md")"
+head_after="$(git -C "$WT" rev-parse HEAD)"
+write_refused_gate_job_record j1 "$OLD" "$head_after" 75 true
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "roundgrant-dispatch-collect-slot collect exited $run_rc: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-dispatch-collect-slot collect did not finish FIX-OK: $out"
+grep -q '^job|.*--slot fix4 --expect-commits' "$T/calls.log" || fail "roundgrant-dispatch-collect-slot collected a different slot: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-dispatch-collect-slot counted the granted round twice"
+fi
+
 # Round grants buy one counted fix round, and retries reuse the same slot token.
 if want roundgrant-one; then
 setup_case roundgrant-one
@@ -4786,13 +4812,15 @@ printf 'ask' >"$T/jobmode"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 1 ] || fail "roundgrant-retry first run exited $run_rc, want ASK: $out"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ASK' || fail "roundgrant-retry first run did not stop abnormally: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-retry abnormal end counted a round"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-retry dispatched fix did not consume round 3"
 [ "$(bash "$TKT_STATE" "$S" get grant.3)" != '' ] || fail "roundgrant-retry did not retain grant.3"
 printf 'done' >"$T/jobmode"
-out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || fail "roundgrant-retry second run exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-retry did not rerun FIX-OK: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-retry did not count round 3"
-[ "$(grep -c ' grants round 3$' "$CDIR/tkt.journal")" = 1 ] || fail "roundgrant-retry repeated the grant journal entry"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 921 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "roundgrant-retry reused comment exited $run_rc, want 2: $out"
+grep -Fq 'TKT tkt-fix RULING-REFUSED reason=reused comment=921' <<<"$out" || fail "roundgrant-retry did not refuse its spent grant: $out"
+! grep -q '^job|' "$T/calls.log" || fail "roundgrant-retry reused a spent grant to dispatch"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-retry reuse changed round"
 fi
 
 # A new grant for a round still open under its recorded grant is round-open, not reused;

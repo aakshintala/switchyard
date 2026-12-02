@@ -362,6 +362,8 @@ fixslot="$(t get fixslot 2>/dev/null || printf '0')"; case "$fixslot" in ''|*[!0
 part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
 if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
 slot="fix$n"
+round_granted=0
+grant_dispatch=0
 adopt_pending=0
 adopt_job=""
 resume_owner=""
@@ -428,6 +430,8 @@ if [ -n "$collect_fix_job" ]; then
   [ -n "$findings" ] || { echo "tkt-fix: missing recorded round findings: fix_round.$knum.findings" >&2; exit 2; }
   [ -r "$findings" ] || { echo "tkt-fix: cannot read recorded round findings: fix_round.$knum.findings=$findings" >&2; exit 2; }
 fi
+round_grant_marker="$(t get "fix_round.$knum.grant" 2>/dev/null || true)"
+[ -z "$round_grant_marker" ] || round_granted=1
 history_file="$(history_path "$knum")"
 if [ "$check_mode" -ne 1 ]; then
   tmp="$(mktemp "${TMPDIR:-/tmp}/tkt-fix.XXXXXX")"; rm -f "$tmp"; mkdir "$tmp"
@@ -747,6 +751,7 @@ if [ -z "$pr" ] || [ -z "$stored" ]; then
   [ -n "$(t get head 2>/dev/null || true)" ] || t set head "$stored"
 fi
 # Entry: state head, PR head and worktree HEAD must agree exactly.
+recover_unpushed=0
 if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
   prhead="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)" || { echo "tkt-fix: cannot read PR head" >&2; exit 2; }
   actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || { echo "tkt-fix: cannot read worktree HEAD: $worktree" >&2; exit 2; }
@@ -872,6 +877,21 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
 fi
 if [ "$limited" -eq 1 ] && [ "${recover_unpushed:-0}" -ne 1 ]; then round_limit; fi
 recover_unpushed="${recover_unpushed:-0}"
+# A fresh fix dispatched under a grant belongs to the granted round. Move the
+# slot calculation to that round before dispatch; recovery gates do not consume
+# the grant and keep the original round and recovery slot.
+if [ "$grant_accepted" -eq 1 ] && [ "$recover_unpushed" -ne 1 ] \
+  && [ -z "$collect_fix_job" ] && [ "$adopt_pending" -eq 0 ]; then
+  round="$grant_round"
+  round_granted=1
+  grant_dispatch=1
+  if [ -z "$resume" ]; then
+    if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
+    slot="fix$n"
+    knum="$n"
+    history_file="$(history_path "$knum")"
+  fi
+fi
 if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" ] \
   && job="$(t get "job.$slot" 2>/dev/null || true)" && [ -n "$job" ]; then
   if job_slot_clear_if_collected "$tkt_state" "$state" "$slot" "$job" "$worktree" tkt-fix; then
@@ -1412,6 +1432,10 @@ else
     args+=("EXTRA=@$fix_extra_file")
   fi
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch fix slot=$slot" 0; fi
+  if [ "$grant_dispatch" -eq 1 ]; then
+    t set round "$round"
+    t set "fix_round.$knum.grant" "$grant_id"
+  fi
   t set fixopen "$knum" # this job's commits may land ahead of head
   if [ "$adopt_pending" -eq 0 ]; then
   jrc=0; TKT_FIX_DISPATCH=1 "$tktjob" "$state" "${args[@]}" >"$tmp/job.out" 2>"$tmp/job.err" || jrc=$?
@@ -1434,7 +1458,7 @@ else
     [ -z "$aborted_head" ] || record_round_head "$aborted_head"
     if [ "$jrc" -eq 1 ]; then # an abnormal end closes the slot without a round
       # ...except a failed gate rerun on a collected fix: that judges the round.
-      if [[ "$gate_retry_note" == gateRetry=exit=[1-9]* ]]; then
+      if [[ "$gate_retry_note" == gateRetry=exit=[1-9]* ]] && [ "$round_granted" -eq 0 ]; then
         round=$((round + 1)); t set round "$round"; stamp_verdict_at t
       fi
       close_slot "$knum"
@@ -1489,7 +1513,11 @@ if [ -s "$tmp/gate.err" ]; then cat "$tmp/gate.err" >&2; fi
 if [ "$grc" -eq 1 ]; then
   case "$(head -n 1 "$tmp/gate.out")" in
     "TKT tkt-gate STOP-LIST "*) close_slot "$knum" ;;
-    *) round=$((round + 1)); t set round "$round"; stamp_verdict_at t; close_slot "$knum" ;;
+    *)
+      if [ "$round_granted" -eq 0 ]; then
+        round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+      fi
+      close_slot "$knum" ;;
   esac
 fi
 if [ "$grc" -ne 0 ]; then
@@ -1554,8 +1582,12 @@ if [ "$recover_unpushed" -ne 1 ] && [ "$gate_retry_credited" -ne 1 ]; then
   fi
 fi
 
-# A successful gate counts the round before scoped verification.
-round=$((round + 1)); t set round "$round"; stamp_verdict_at t; close_slot "$knum"
+# A successful gate counts the round before scoped verification. A granted
+# dispatch already advanced it.
+if [ "$round_granted" -eq 0 ]; then
+  round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+fi
+close_slot "$knum"
 
 # Digest lines after the verdict: the CI notes, and the concerns file the
 # orchestrator reads before it accepts the verdict.
