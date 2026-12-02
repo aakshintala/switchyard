@@ -1835,7 +1835,7 @@ cmp -s "$S" "$CDIR/state.before" || fail "partmissingn: state changed"
 fi
 
 # Claude IDs are canonical bare delegate model names, never fiber/-prefixed.
-if [ "${TKT_START_TEST_ONLY:-}" = claude-model-canonical ]; then
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = claude-model-canonical ]; then
   setup claude-model-canonical ONE AGAINST
   run_start --no-preflight --model verify=fiber/claude-haiku-5-5
   want "SKIPPED filing=" 0 claude-model-canonical
