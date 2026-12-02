@@ -1254,7 +1254,9 @@ chmod +x "$WT/scripts/check"
 run_build
 [ "$RC" -eq 0 ] || fail "gate-script-run exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "gate-script-run"
-grep -q "GATE=scripts/check" "$T/calls.log" || fail "gate-script-run: the lane gets the gate script"
+grep -q "GATE=scripts/check --rules-by-path" "$T/calls.log" || fail "gate-script-run: the lane gets the mapped local-check command"
+[ "$(grep -Fc "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" "$CDIR/stderr.txt")" -eq 1 ] \
+  || fail "gate-script-run: mapping notice reaches the caller's stderr: $(cat "$CDIR/stderr.txt")"
 
 # --- usage arms ---
 setup_case usage

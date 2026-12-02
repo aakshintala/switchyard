@@ -224,6 +224,16 @@ expect_logfile merged
 [ ! -e "$S.lock" ] || fail "merged: lock not released"
 [ "$(printf '%s\n' "$OUT" | wc -l)" -le 41 ] || fail "merged: over 40 digest lines"
 
+# merge_gate=gate is retired: CI on the exact head and review verdict gate shipping.
+reset_stub; setup_case retired-merge-gate
+printf 'merge_gate=gate\n' >>"$S"
+run_ship
+[ "$RC" -eq 2 ] || fail "retired-merge-gate: exit $RC, want 2: $OUT"
+expect_line1 "PRECONDITION merge_gate=retired" retired-merge-gate
+grep -Fq "Repair command: tkt-state $S set merge_gate ci" <<<"$OUT" \
+  || fail "retired-merge-gate: repair command missing: [$OUT]"
+[ "$(grep -c '^ship-pr|' "$T/calls.log" || true)" -eq 0 ] || fail "retired-merge-gate: ship-pr was called"
+
 # A P3-only incomplete verify records its head for tkt-ship's ship-pr call.
 reset_stub; setup_case incomplete-p3
 mkdir -p "$CDIR/origin.git"
@@ -325,17 +335,16 @@ expect_line1 "MERGED sha=" "missing plan verdict key permits ship"
 reset_stub; setup_case takeover
 printf '0' >"$T/exitcodes"
 printf 'Title\n\nImplemented by: m/a\n' >"$T/prbody"
-printf 'plan=takeover #123\ngate=bash test/run && bash bin/check-pack\nmerge_gate=gate\n' >>"$S"
+printf 'plan=takeover #123\ngate=bash test/run && bash bin/check-pack\nmerge_gate=ci\n' >>"$S"
 run_ship
 [ "$RC" -eq 0 ] || fail "takeover: exit $RC: $OUT"
 expect_line1 "MERGED sha=" takeover
 [ "$(grep -Fc 'Takeover of #123: no plan; review against the ticket.' "$T/prbody")" -eq 1 ] || fail "takeover line missing or duplicated in PR body: $(cat "$T/prbody")"
-got="$(grep -A1 -x -F 'arg|--gate' "$T/calls.log" | sed -n 2p)"
-[ "$got" = 'arg|bash test/run && bash bin/check-pack' ] || fail "takeover gate not passed to ship-pr: [$got]"
+[ "$(grep -c -x -F 'arg|--gate' "$T/calls.log" || true)" -eq 0 ] || fail "takeover gate is not passed to ship-pr: $(cat "$T/calls.log")"
 
 reset_stub; setup_case takeover-note-fail
 printf '0' >"$T/exitcodes"
-printf 'plan=takeover #123\ngate=bash test/run\nmerge_gate=gate\n' >>"$S"
+printf 'plan=takeover #123\ngate=bash test/run\nmerge_gate=ci\n' >>"$S"
 printf 'Title\n' >"$T/prbody"
 : >"$T/body-write-fail"
 run_ship
@@ -344,23 +353,25 @@ expect_line1 "MERGED sha=" "takeover body-write failure"
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "takeover body-write failure still invokes ship-pr"
 grep -q 'warning: cannot update PR 7 body' "$CDIR/stderr" || fail "takeover body-write failure warns: $(cat "$CDIR/stderr")"
 
-# --- ordinary missing plan, bare takeover and takeover without a gate refuse ---
+# --- ordinary missing plan reaches ship-pr's state fence; takeovers need a gate ---
 reset_stub; setup_case no-plan
-printf 'merge_gate=gate\n' >>"$S"
+printf '5' >"$T/exitcodes"
+printf 'ship-pr: refused SHIP ticket state has no plan or takeover fence\n' >"$T/shiplog"
+printf 'merge_gate=ci\n' >>"$S"
 run_ship
-[ "$RC" -eq 2 ] || fail "ordinary missing plan: exit $RC"
-expect_line1 "PRECONDITION missing=plan" "ordinary missing plan"
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "ordinary missing plan invoked ship-pr"
+[ "$RC" -eq 1 ] || fail "ordinary missing plan: exit $RC: $OUT $(cat "$CDIR/stderr")"
+expect_line1 "SHIP" "ordinary missing plan"
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "ordinary missing plan did not reach ship-pr"
 
 reset_stub; setup_case bare-takeover
-printf 'plan=takeover\ngate=bash test/run\nmerge_gate=gate\n' >>"$S"
+printf 'plan=takeover\ngate=bash test/run\nmerge_gate=ci\n' >>"$S"
 run_ship
 [ "$RC" -eq 2 ] || fail "bare takeover: exit $RC"
 case "$OUT" in *takeover*) ;; *) fail "bare takeover refusal does not name takeover: [$OUT]" ;; esac
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "bare takeover invoked ship-pr"
 
 reset_stub; setup_case takeover-no-gate
-printf 'plan=takeover #123\nmerge_gate=gate\n' >>"$S"
+printf 'plan=takeover #123\nmerge_gate=ci\n' >>"$S"
 run_ship
 [ "$RC" -eq 2 ] || fail "takeover without gate: exit $RC"
 case "$OUT" in *gate*) ;; *) fail "takeover without gate refusal does not name gate: [$OUT]" ;; esac
@@ -647,12 +658,10 @@ reset_stub; setup_case flags
 printf '0' >"$T/exitcodes"
 printf 'body_has=%s\n' 'Resolves #515' 'Co-authored-by: T' >>"$S"
 printf 'outside_plan=%s\n' 'src/outside-a.go' 'src/outside-b.go' >>"$S"
-printf 'known_flake=%s\n' 516 517 >>"$S"
-printf 'known_flake_by=%s\n' flywheel >>"$S"
 printf 'body_ends=%s\n' 'Co-authored with Claude Code.' >>"$S"
 printf 'unverified text\n' >"$CDIR/unverified.md"
 printf 'unverified=%s\n' "$CDIR/unverified.md" >>"$S"
-printf 'merge_gate=%s\n' gate >>"$S"
+printf 'merge_gate=%s\n' ci >>"$S"
 printf 'merge_check=%s\n' 'cargo check --all-targets' >>"$S"
 printf 'env=%s\n' 'FOO=1 BAR=2' >>"$S"
 printf '# Plan\n\n## Gate\n\n`bash test/gate.sh`\n' >"$CDIR/plan.md"
@@ -665,14 +674,9 @@ run_ship
 [ "$(grep -c -x -F 'arg|--ticket-state' "$T/calls.log")" -eq 1 ] || fail "flags: state path reaches ship-pr: $(cat "$T/calls.log")"
 got="$(grep -A1 -x -F 'arg|--ticket-state' "$T/calls.log" | sed -n 2p)"
 [ "$got" = "arg|$S" ] || fail "flags: ticket-state path is absolute and correct: [$got]"
-[ "$(grep -c -x -F 'arg|--known-flake' "$T/calls.log")" -eq 2 ] || fail "flags: known-flake passed once per ticket: $(cat "$T/calls.log")"
-[ "$(grep -c -x -F 'arg|516' "$T/calls.log")" -eq 1 ] || fail "flags: first known-flake ticket missing"
-[ "$(grep -c -x -F 'arg|517' "$T/calls.log")" -eq 1 ] || fail "flags: second known-flake ticket missing"
-[ "$(grep -c -x -F 'arg|--by' "$T/calls.log")" -eq 1 ] || fail "flags: known-flake by missing"
-grep -A1 -x -F 'arg|--by' "$T/calls.log" | grep -qx 'arg|flywheel' || fail "flags: by value missing"
 grep -F -q -- "--unverified-fixes $CDIR/unverified.md" "$T/calls.log" || fail "flags: unverified missing"
-grep -F -q -- '--gate FOO=1 BAR=2 bash test/gate.sh' "$T/calls.log" || fail "flags: gate missing"
-[ "$(grep -c -x -F 'arg|--merge-check' "$T/calls.log")" -eq 0 ] || fail "flags: merge-check omitted when merge_gate=gate"
+grep -F -q -- '--merge-check FOO=1 BAR=2 cargo check --all-targets' "$T/calls.log" || fail "flags: merge-check missing"
+[ "$(grep -c -x -F 'arg|--gate' "$T/calls.log" || true)" -eq 0 ] || fail "flags: no local gate passed to ship-pr"
 [ "$(grep -c 'ignoring legacy body' "$CDIR/stderr")" -eq 1 ] || fail "flags: one warning for legacy body state: $(cat "$CDIR/stderr")"
 
 # --- a recorded grant and tkt-gate PASS allow an empty PR body to ship ---
@@ -723,7 +727,7 @@ run_ship
 # --- gate.script set: a Gate line that hand-expands it stops ship before ship-pr ---
 reset_stub; setup_case gate-script-hand
 printf '0' >"$T/exitcodes"
-printf 'merge_gate=%s\n' gate >>"$S"
+printf 'merge_gate=%s\n' ci >>"$S"
 printf 'gate.script=%s\n' test/gate.sh >>"$S"
 printf '# Plan\n\n## Gate\n\n`cargo test`\n' >"$CDIR/plan.md"
 printf 'plan=%s\n' "$CDIR/plan.md" >>"$S"
@@ -822,10 +826,6 @@ grep -q 'unverified' "$T/usage-err" \
   || fail "usage names the unverified state key: [$(cat "$T/usage-err")]"
 grep -q -F -- '--unverified-fixes' "$T/usage-err" \
   || fail "usage names --unverified-fixes: [$(cat "$T/usage-err")]"
-grep -q 'known_flake' "$T/usage-err" \
-  || fail "usage names the known_flake state key: [$(cat "$T/usage-err")]"
-grep -q -F -- '--known-flake' "$T/usage-err" \
-  || fail "usage names --known-flake: [$(cat "$T/usage-err")]"
 grep -q -F -- 'merge_check' "$T/usage-err" && grep -q -F -- '--merge-check' "$T/usage-err" \
   || fail "usage names the merge_check state key and --merge-check: [$(cat "$T/usage-err")]"
 
@@ -923,7 +923,6 @@ run_ship
 [ "$RC" -eq 0 ] || fail "gateship-main-merge-journal: exit $RC"
 expect_line1 "MERGED sha=" gateship-main-merge-journal
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-main-merge-journal: ship-pr was not invoked"
-! grep -q 'GATE-STALE' "$CDIR/stderr" || fail "gateship-main-merge-journal: merge-only head was refused: [$(cat "$CDIR/stderr")]"
 
 # --- a stale Local gate line also permits a merge-only head with newer main ---
 reset_stub; setup_case gateship-main-merge-body
@@ -937,7 +936,6 @@ run_ship
 [ "$RC" -eq 0 ] || fail "gateship-main-merge-body: exit $RC"
 expect_line1 "MERGED sha=" gateship-main-merge-body
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-main-merge-body: ship-pr was not invoked"
-! grep -q 'GATE-STALE' "$CDIR/stderr" || fail "gateship-main-merge-body: merge-only head was refused: [$(cat "$CDIR/stderr")]"
 
 # --- a new commit on top of the gated sha still refuses ship ---
 reset_stub; setup_case gateship-new-commit
@@ -951,12 +949,10 @@ bash "$REAL_BIN/tkt-state" "$S" set head "$NEW_HEAD" || fail "gateship-new-commi
 printf '%s' "$NEW_HEAD" >"$T/prhead"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$GATED" || fail "gateship-new-commit: journal the gate PASS"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-new-commit: exit $RC"
-expect_line1 "GATE-STALE gate=$GATED head=$NEW_HEAD" gateship-new-commit
-grep -Fq "origin/main diff patch-id differs: gated sha=$GATED patch-id=" "$CDIR/stderr" \
-  && grep -Fq "head sha=$NEW_HEAD patch-id=" "$CDIR/stderr" \
-  || fail "gateship-new-commit: stderr misses the changed-diff comparison: [$(cat "$CDIR/stderr")]"
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-new-commit: did not invoke ship-pr after refusing"
+[ "$RC" -eq 0 ] || fail "gateship-new-commit: exit $RC"
+expect_line1 "MERGED sha=" gateship-new-commit
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-new-commit: ship-pr was not invoked"
+! grep -q 'Local gate: pass at' "$T/prbody" || fail "gateship-new-commit: an older local pass was not added to the body"
 
 # --- an old Local gate line is informational when the journal has no PASS ---
 reset_stub; setup_case gateship-stale
@@ -1072,14 +1068,10 @@ bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$OLD" || fail "gates
 printf 'Title\n' >"$T/prbody"
 cp "$T/prbody" "$CDIR/body-before"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-earlier: exit $RC"
-expect_line1 "GATE-STALE gate=$OLD head=$H" gateship-earlier
-grep -Fq "tkt-ship: tkt-gate last passed at $OLD but PR head is $H; gated diff comparison failed: merge-base with origin/main is unavailable for sha=$OLD (gate: bash test/gate.sh)" "$CDIR/stderr" \
-  || fail "gateship-earlier: stderr misses the stale-gate comparison failure: [$(cat "$CDIR/stderr")]"
-[ "$(grep -c 'tkt-gate last passed at' "$CDIR/stderr")" = "1" ] || fail "gateship-earlier: head-drift refusal is not printed exactly once"
+[ "$RC" -eq 0 ] || fail "gateship-earlier: older local pass blocked ship: $OUT $(cat "$CDIR/stderr")"
+expect_line1 "MERGED sha=" gateship-earlier
 cmp -s "$CDIR/body-before" "$T/prbody" || fail "gateship-earlier: body changed after an older PASS"
-! grep -q '^gh|pr edit ' "$T/calls.log" || fail "gateship-earlier: no body edit after an older PASS"
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-earlier: did not invoke ship-pr after refusing"
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-earlier: ship-pr was not invoked"
 
 # A matching fix-job credit remains the comparison base across a clean main-only merge.
 reset_stub; setup_case gateship-fix-credit-main-merge
@@ -1108,7 +1100,6 @@ run_ship
 [ "$RC" -eq 0 ] || fail "gateship-fix-credit-main-merge: exit $RC: $OUT $(cat "$CDIR/stderr")"
 expect_line1 "MERGED sha=" gateship-fix-credit-main-merge
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-fix-credit-main-merge: ship-pr was not invoked"
-! grep -q 'GATE-STALE' "$CDIR/stderr" || fail "gateship-fix-credit-main-merge: clean main-only merge was refused: [$(cat "$CDIR/stderr")]"
 
 # A valid fix-job credit still refuses a further code commit.
 reset_stub; setup_case gateship-fix-credit-new-commit
@@ -1137,11 +1128,11 @@ NEW_HEAD="$(git -C "$WT" rev-parse HEAD)"
 bash "$REAL_BIN/tkt-state" "$S" set head "$NEW_HEAD" || fail "gateship-fix-credit-new-commit: update state head"
 printf '%s' "$NEW_HEAD" >"$T/prhead"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-fix-credit-new-commit: exit $RC"
-expect_line1 "GATE-STALE gate=$GATED head=$NEW_HEAD" gateship-fix-credit-new-commit
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-fix-credit-new-commit: invoked ship-pr after stale refusal"
+[ "$RC" -eq 0 ] || fail "gateship-fix-credit-new-commit: exit $RC"
+expect_line1 "MERGED sha=" gateship-fix-credit-new-commit
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-fix-credit-new-commit: ship-pr was not invoked"
 
-# A fix-job credit at the PR head and for the required full gate replaces an
+# A fix-job credit at the PR head and for the required plan local-check command replaces an
 # older tkt-gate PASS and writes the same Local gate body line as a current PASS.
 reset_stub; setup_case gateship-fix-credit
 printf '0' >"$T/exitcodes"
@@ -1174,9 +1165,8 @@ Local gate: pass at $H (bash test/gate.sh)
 EOF
 cmp -s "$CDIR/body-expected" "$T/prbody" || fail "gateship-fix-credit: body appends the informational gate line: [$(cat "$T/prbody")]"
 grep -q '^gh|pr edit ' "$T/calls.log" || fail "gateship-fix-credit: did not write body after matching credit"
-! grep -q 'GATE-STALE' "$CDIR/stderr" || fail "gateship-fix-credit: matching credit was refused: [$(cat "$CDIR/stderr")]"
 
-# A credit with a different command hash is ignored and leaves GATE-STALE active.
+# A credit with a different command hash is ignored for the informational body line.
 reset_stub; setup_case gateship-fix-credit-hash
 printf '0' >"$T/exitcodes"
 cat >"$CDIR/plan.md" <<'EOF'
@@ -1197,12 +1187,12 @@ GOOD_HASH="$(gate_hash '' 'bash test/gate.sh')"
 BAD_HASH="$(printf 'wrong command' | shasum -a 256 | awk '{print $1}')"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-fix gate PASS head=$H cmd=$BAD_HASH" || fail "gateship-fix-credit-hash: journal mismatched credit"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-fix-credit-hash: exit $RC"
-expect_line1 "GATE-STALE gate=$OLD_GATE head=$H" gateship-fix-credit-hash
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-fix-credit-hash: invoked ship-pr after stale refusal"
+[ "$RC" -eq 0 ] || fail "gateship-fix-credit-hash: exit $RC"
+expect_line1 "MERGED sha=" gateship-fix-credit-hash
+! grep -q 'Local gate: pass at' "$T/prbody" || fail "gateship-fix-credit-hash: mismatched credit was added to body"
 [ "$GOOD_HASH" != "$BAD_HASH" ] || fail "gateship-fix-credit-hash fixture hashes unexpectedly match"
 
-# A matching credit at another head is the newer evidence and becomes the base.
+# A matching credit at another head does not block shipping or appear in the body.
 reset_stub; setup_case gateship-fix-credit-head
 printf '0' >"$T/exitcodes"
 cat >"$CDIR/plan.md" <<'EOF'
@@ -1223,11 +1213,11 @@ bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$OLD_GATE" || fail "
 CREDIT_HASH="$(gate_hash '' 'bash test/gate.sh')"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-fix gate PASS head=$OTHER_HEAD cmd=$CREDIT_HASH" || fail "gateship-fix-credit-head: journal other-head credit"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-fix-credit-head: exit $RC"
-expect_line1 "GATE-STALE gate=$OTHER_HEAD head=$H" gateship-fix-credit-head
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-fix-credit-head: invoked ship-pr after stale refusal"
+[ "$RC" -eq 0 ] || fail "gateship-fix-credit-head: exit $RC"
+expect_line1 "MERGED sha=" gateship-fix-credit-head
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-fix-credit-head: ship-pr was not invoked"
 
-# A newer tkt-gate PASS takes precedence over an older valid fix-job credit.
+# A newer local PASS does not block shipping when it names another head.
 reset_stub; setup_case gateship-fix-credit-newer-gate
 printf '0' >"$T/exitcodes"
 cat >"$CDIR/plan.md" <<'EOF'
@@ -1248,11 +1238,11 @@ CREDIT_HASH="$(gate_hash '' 'bash test/gate.sh')"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-fix gate PASS head=$OLD_CREDIT cmd=$CREDIT_HASH" || fail "gateship-fix-credit-newer-gate: journal valid credit"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$NEWER_GATE" || fail "gateship-fix-credit-newer-gate: journal newer gate PASS"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-fix-credit-newer-gate: exit $RC"
-expect_line1 "GATE-STALE gate=$NEWER_GATE head=$H" gateship-fix-credit-newer-gate
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-fix-credit-newer-gate: invoked ship-pr after stale refusal"
+[ "$RC" -eq 0 ] || fail "gateship-fix-credit-newer-gate: exit $RC"
+expect_line1 "MERGED sha=" gateship-fix-credit-newer-gate
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-fix-credit-newer-gate: ship-pr was not invoked"
 
-# A valid credit at the exact PR head still counts when an older-head
+# A valid credit at the PR head still adds the informational line.
 # tkt-gate PASS was journaled after it.
 reset_stub; setup_case gateship-fix-credit-head-then-gate
 printf '0' >"$T/exitcodes"
@@ -1306,7 +1296,7 @@ EOF
 cmp -s "$CDIR/body-expected" "$T/prbody" || fail "gateship-pass-current-stale-body: stale informational line is rewritten at the end: [$(cat "$T/prbody")]"
 grep -q '^gh|pr edit ' "$T/calls.log" || fail "gateship-pass-current-stale-body: edited body after a current PASS"
 
-# A full PASS that records its tip case (#2016) still counts as a full gate.
+# A local-check PASS that records its tip case (#2016) still counts as a local gate pass.
 reset_stub; setup_case gateship-pass-tip-case
 printf '0' >"$T/exitcodes"
 cat >"$CDIR/plan.md" <<'EOF'
@@ -1356,14 +1346,11 @@ bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$B checks-only tip=l
 printf 'Title\n\nImplemented by: m/a\n' >"$T/prbody"
 cp "$T/prbody" "$CDIR/body-before"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-checks-only-at-new-head: exit $RC"
-expect_line1 "GATE-STALE gate=$A head=$B" gateship-checks-only-at-new-head
-grep -Fq "origin/main diff patch-id differs: gated sha=$A patch-id=" "$CDIR/stderr" \
-  && grep -Fq "head sha=$B patch-id=" "$CDIR/stderr" \
-  || fail "gateship-checks-only-at-new-head: stderr misses the changed-diff comparison: [$(cat "$CDIR/stderr")]"
+[ "$RC" -eq 0 ] || fail "gateship-checks-only-at-new-head: exit $RC"
+expect_line1 "MERGED sha=" gateship-checks-only-at-new-head
 ! grep -q 'Local gate: pass at' "$T/prbody" || fail "gateship-checks-only-at-new-head: checks-only PASS inserted a body line"
-cmp -s "$CDIR/body-before" "$T/prbody" || fail "gateship-checks-only-at-new-head: body changed after an older full PASS"
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-checks-only-at-new-head: did not invoke ship-pr after refusing"
+cmp -s "$CDIR/body-before" "$T/prbody" || fail "gateship-checks-only-at-new-head: body changed after a checks-only PASS"
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-checks-only-at-new-head: ship-pr was not invoked"
 
 # A body line cannot hide a stale journal PASS.
 reset_stub; setup_case gateship-pass-with-body
@@ -1383,13 +1370,10 @@ printf 'plan=%s\n' "$CDIR/plan.md" >>"$S"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$OLD" || fail "gateship-pass-with-body: journal the old gate PASS"
 printf 'Title\n\nLocal gate: pass at %s (bash test/gate.sh)\nImplemented by: m/a\n' "$H" >"$T/prbody"
 run_ship
-[ "$RC" -eq 1 ] || fail "gateship-pass-with-body: exit $RC"
-expect_line1 "GATE-STALE gate=$OLD head=$H" gateship-pass-with-body
-grep -Fq "tkt-ship: tkt-gate last passed at $OLD but PR head is $H; gated diff comparison failed: merge-base with origin/main is unavailable for sha=$OLD (gate: bash test/gate.sh)" "$CDIR/stderr" \
-  || fail "gateship-pass-with-body: body line hid the stale-gate comparison failure: [$(cat "$CDIR/stderr")]"
-[ "$(grep -c 'tkt-gate last passed at' "$CDIR/stderr")" = "1" ] || fail "gateship-pass-with-body: stale-gate refusal is not printed exactly once"
-! grep -q '^gh|pr edit ' "$T/calls.log" || fail "gateship-pass-with-body: no body edit after an older PASS"
-[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "gateship-pass-with-body: did not invoke ship-pr after refusing"
+[ "$RC" -eq 0 ] || fail "gateship-pass-with-body: old pass blocked shipping: $OUT $(cat "$CDIR/stderr")"
+expect_line1 "MERGED sha=" gateship-pass-with-body
+! grep -q '^gh|pr edit ' "$T/calls.log" || fail "gateship-pass-with-body: no body edit for an old PASS"
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 1 ] || fail "gateship-pass-with-body: ship-pr was not invoked"
 
 # --- body read failure only warns, and body write failure only warns ---
 reset_stub; setup_case gateship-readfail
@@ -1412,7 +1396,6 @@ run_ship
 [ "$RC" -eq 0 ] || fail "gateship-readfail: exit $RC"
 expect_line1 "MERGED sha=" gateship-readfail
 grep -q 'cannot read PR 7 body; skipping informational body updates' "$CDIR/stderr" || fail "gateship-readfail: missing read warning: [$(cat "$CDIR/stderr")]"
-! grep -q 'tkt-gate last passed at' "$CDIR/stderr" || fail "gateship-readfail: unexpected stale-gate refusal: [$(cat "$CDIR/stderr")]"
 ! grep -q '^gh|pr edit ' "$T/calls.log" || fail "gateship-readfail: no edit after a failed body read"
 
 reset_stub; setup_case gateship-writefail

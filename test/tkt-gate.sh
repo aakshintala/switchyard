@@ -1576,7 +1576,7 @@ grep -Fq 'Host: ~/project/file and <lane worktree>/src/file' "$T/pr-body" \
 ! grep -Fq "/$mac_top/" "$T/pr-body" || fail "posted gate body has no home prefix"
 ! grep -Fq '/srv/lanes' "$T/pr-body" || fail "posted gate body has no lane prefix"
 
-# --- --from-job journals a delegate's full-gate PASS for tkt-ship ---
+# --- --from-job journals a local-check PASS for tkt-ship's informational body line ---
 setup_from_job_case from-job-pass
 bash "$TKT_STATE" "$S" set reviewed 1111111111111111111111111111111111111111 || fail "from-job set reviewed"
 plant_job_record job-from-job present 0 "$H" false
@@ -1590,8 +1590,7 @@ grep -q " tkt-gate from-job id=job-from-job head=$H$" "$CDIR/tkt.journal" || fai
 [ "$(tail -n 1 "$CDIR/tkt.journal" | cut -d' ' -f2-)" = "tkt-gate PASS head=$H tip=pushed" ] || fail "--from-job journals the pushed tip case"
 OUT="$(bash "$SHIP" "$S" 2>"$CDIR/ship-stderr.txt")"; RC=$?
 [ "$RC" -eq 0 ] || fail "tkt-ship accepts --from-job PASS (rc=$RC): $(cat "$CDIR/ship-stderr.txt")"
-case "$(head -n 1 <<<"$OUT")" in "TKT tkt-ship MERGED "*) ;; *) fail "tkt-ship passes GATE-STALE check: $(head -n 1 <<<"$OUT")" ;; esac
-! grep -q 'GATE-STALE' <<<"$OUT" || fail "tkt-ship does not report GATE-STALE after --from-job PASS"
+case "$(head -n 1 <<<"$OUT")" in "TKT tkt-ship MERGED "*) ;; *) fail "tkt-ship accepts the --from-job local-check PASS: $(head -n 1 <<<"$OUT")" ;; esac
 
 # --- --from-job with no state PR and no branch PR validates the local/tip head ---
 setup_from_job_case from-job-no-pr no-pr

@@ -1535,13 +1535,39 @@ grep -q "GATE PASS" <<<"$gout" || fail "a passing gate script prints GATE PASS"
 grep -Fq "tkt-stray-run.sh" "$1" || fail "a plan gate absorbs stray run files"
 plan_journal_cmd="$(grep 'tkt-job gate slot=lane job=stub-1 ' "$CDIR/tkt.journal" | sed -E 's/.*cmd64=([^ ]+).*/\1/' | base64 -D)"
 [ "$plan_journal_cmd" = true ] || fail "--gate-from-plan journals the bare plan Gate, not the stray-run step: $plan_journal_cmd"
+
+# A bare workflow gate maps to the local subset, while the NOTICE stays on stderr.
+setup_case gate-script-mapped
+reset_stub
+make_record stub-1 DONE none 0 1 0
+cat >"$CDIR/plan.md" <<'PLAN'
+# Plan
+
+## Gate
+
+scripts/check
+PLAN
+bash "$TKT_STATE" "$S" set plan "$CDIR/plan.md" || fail "mapped gate: store plan"
+bash "$TKT_STATE" "$S" set gate.script scripts/check || fail "mapped gate: store gate.script"
+run_job --slot lane --template "$T/tmpl-basic.md" --gate-from-plan
+[ "$RC" -eq 0 ] || fail "mapped gate dispatch exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$(grep -Fc "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" "$CDIR/stderr.txt")" -eq 1 ] \
+  || fail "mapped gate NOTICE reaches stderr exactly once: $(cat "$CDIR/stderr.txt")"
+set -- "$CDIR"/run/switchyard-502-lane-gate-*.sh
+[ "$#" -eq 1 ] || fail "mapped gate script is written (found $#)"
+grep -Fq 'scripts/check --rules-by-path' "$1" || fail "mapped gate script runs the local subset"
+! grep -Fq 'plan-gate: NOTICE' "$1" || fail "mapping NOTICE is not captured as a gate command"
+mapped_journal_cmd="$(grep 'tkt-job gate slot=lane job=stub-1 ' "$CDIR/tkt.journal" | sed -E 's/.*cmd64=([^ ]+).*/\1/' | base64 -D)"
+[ "$mapped_journal_cmd" = 'scripts/check --rules-by-path' ] \
+  || fail "mapped gate journal keeps only the command: [$mapped_journal_cmd]"
+
 # gate-credit and tkt-gate --from-job read the row through job_gate_journal_match
 # and compare it with the plan Gate, so the row they read must equal it.
 (
   script_dir="$REAL_BIN"
   . "$REAL_BIN/lib/job-walk.sh"
   job_gate_journal_match "$CDIR/tkt.journal" stub-1
-  [ "$job_gate_journal_cmd" = true ] || { echo "fresh row reads back as: $job_gate_journal_cmd"; exit 1; }
+  [ "$job_gate_journal_cmd" = 'scripts/check --rules-by-path' ] || { echo "fresh row reads back as: $job_gate_journal_cmd"; exit 1; }
   legacy_cmd="bash $REAL_BIN/lib/tkt-stray-run.sh $CDIR/tkt.state $CDIR/run && true"
   printf '%s tkt-job gate slot=fix1 job=legacy-1 cmd64=%s env64=%s\n' "2026-11-15T22:23:55Z" \
     "$(printf '%s' "$legacy_cmd" | jq -Rrs '@base64')" "$(printf '' | jq -Rrs '@base64')" >"$T/legacy.journal"
@@ -1871,7 +1897,7 @@ grep -qx "idle=7200000" "$T/stub.log" || fail "muse with gate passes --tool-idle
 grep -qx "idleMs=1800000" "$T/stub.log" || fail "muse with gate passes --idle-ms 1800000"
 
 # --- a non-muse model gets the 2-hour tool-idle limit and the 30-minute idle limit, gated and ungated ---
-# The tool-idle window also bounds the job-end gate, and a full gate on a loaded box can run past 30 min.
+# The tool-idle window also bounds the job-end local-check command; it can run past 30 min on a loaded box.
 setup_case plain-idle-nogate
 reset_stub
 make_record stub-1 DONE none 0 1 0

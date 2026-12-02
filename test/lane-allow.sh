@@ -340,7 +340,6 @@ no_opinion 'gh issue create --label needs-triage,needs-owner --repo aakshintala/
 no_opinion 'ship-pr 18'
 # ship-pr flags outside the allow-list, or with a value that isn't the lane's.
 no_opinion 'ship-pr 17 --no-merge'
-no_opinion 'ship-pr 17 --known-flake 123'
 no_opinion 'ship-pr 17 --by flywheel'
 no_opinion 'ship-pr 17 --allow-commit-closes'
 no_opinion 'ship-pr 17 --unverified-fixes findings.md'

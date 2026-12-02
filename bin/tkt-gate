@@ -171,7 +171,7 @@ from_job_pass() {
     [ -n "$plan" ] || from_job_refuse "gate command check failed: current plan is missing"
     [ -r "$plan" ] || from_job_refuse "gate command check failed: cannot read current plan: $plan"
     plan_gate_args tkt
-    expected_gate="$("$plangate" ${plan_gate_argv[@]+"${plan_gate_argv[@]}"} "$plan" 2>/dev/null)" || from_job_refuse "gate command check failed: cannot resolve the current plan gate"
+    expected_gate="$("$plangate" ${plan_gate_argv[@]+"${plan_gate_argv[@]}"} "$plan")" || from_job_refuse "gate command check failed: cannot resolve the current plan gate"
   fi
   [ -n "$expected_gate" ] || from_job_refuse "gate command check failed: current plan gate is empty"
   gate_exit="$(jq -r '.result.gateResult.exitCode | tostring' "$record")" || from_job_refuse "delegate gateResult check failed: cannot read exitCode for id=$jobid"

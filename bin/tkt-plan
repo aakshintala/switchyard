@@ -296,8 +296,10 @@ ticket_extra() {
 
 runjob() {
   slot="$1"; tmpl="$2"; rep="$3"; shift 3
-  job_out="$("$tktjob" "$state" --slot "$slot" --template "$tmpl" --out-file "$rep" "$@" 2>&1)" || {
-    jrc=$?; line="$(grep -m1 '^TKT tkt-job ' <<<"$job_out" || head -n 1 <<<"$job_out")"
+  job_err="${tmp}.${slot}.err"
+  job_out="$("$tktjob" "$state" --slot "$slot" --template "$tmpl" --out-file "$rep" "$@" 2>"$job_err")" || {
+    jrc=$?
+    line="$(grep -m1 '^TKT tkt-job ' <<<"$job_out" || head -n 1 <<<"$job_out")"
     # DONE_WITH_CONCERNS exits 1 with its report on disk: the report is the product.
     if [ "$jrc" -ne 1 ] || [ ! -s "$rep" ] || [ "${line#"TKT tkt-job CONCERNS "}" = "$line" ]; then
       case "$line" in
@@ -313,9 +315,13 @@ runjob() {
       if reanchor_has_changed_symbols; then
         extra+=("re-anchor symbols: $(format_reanchor_symbols)")
       fi
+      [ ! -s "$job_err" ] || cat "$job_err" >&2
+      rm -f "$job_err"
       w="${line#TKT tkt-job }"; emit "${w% log=*}" "$jrc" ${extra[@]+"${extra[@]}"} "$(head -n "$REPORT_LINES" <<<"$job_out")"
     fi
   }
+  [ ! -s "$job_err" ] || cat "$job_err" >&2
+  rm -f "$job_err"
   [ -s "$rep" ] || { echo "tkt-plan: tkt-job wrote no report: $rep" >&2; exit 3; }
   report_passed "$rep" && { RV="PLAN-OK out=$rep"; REC=0; } || { RV="LINES report_lines=$(wc -l <"$rep" | tr -d ' ') out=$rep"; REC=1; }
 }
@@ -1454,7 +1460,11 @@ do_post() {
       *) emit "POST-FAIL reason=verdict verdict=$verdict_refusal" 1 "$verdict_digest" ;;
     esac
   fi
-  "$plangate" ${gate_args[@]+"${gate_args[@]}"} "$plan" >"$tmp" 2>&1 || emit "POST-FAIL reason=gate" 1 "$(head -n 10 "$tmp")"
+  if "$plangate" ${gate_args[@]+"${gate_args[@]}"} "$plan" > /dev/null 2>"$tmp"; then
+    [ ! -s "$tmp" ] || cat "$tmp" >&2
+  else
+    emit "POST-FAIL reason=gate" 1 "$(head -n 10 "$tmp")"
+  fi
   post_run_id="$(t get post_run 2>/dev/null || true)"
   if [ -z "$post_run_id" ]; then
     post_run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -1475,7 +1485,11 @@ do_set() {
   base="$(base_of "$plan")"
   # A set with gate.script checks the Gate line before any state write.
   if [ -n "$gate_script" ]; then
-    "$plangate" ${gate_args[@]+"${gate_args[@]}"} "$plan" >"$tmp" 2>&1 || emit "SET-FAIL reason=gate" 1 "$(head -n 10 "$tmp")"
+    if "$plangate" ${gate_args[@]+"${gate_args[@]}"} "$plan" > /dev/null 2>"$tmp"; then
+      [ ! -s "$tmp" ] || cat "$tmp" >&2
+    else
+      emit "SET-FAIL reason=gate" 1 "$(head -n 10 "$tmp")"
+    fi
   fi
   pack_out="$run/$namebase-pack.md"
   old_plan="$(t get plan 2>/dev/null || true)"

@@ -35,12 +35,12 @@ for tpl in template-pi.md template-tkt.md; do
 done
 
 # The short-path flake line names both CI title forms (#1828).
-for tpl in template-pi.md template.md template-tkt.md; do
+for tpl in template-pi.md template-tkt.md; do
   grep -qF -- '`Flaky test:` and `Flaky tests:` tickets' "$SCRIPT_DIR/../bin/lib/$tpl" || fail "$tpl flake line names both Flaky test: and Flaky tests:"
 done
 
 # Model routing has one source: the pool injected into each filled brief.
-for tpl in template-pi.md template.md template-tkt.md; do
+for tpl in template-pi.md template-tkt.md; do
   tpl_path="$SCRIPT_DIR/../bin/lib/$tpl"
   if grep -Eq 'muse/|openai/|grok-|claude-' "$tpl_path"; then fail "$tpl names a model instead of using the pool"; fi
   if grep -Eqiw 'luna|muse|grok|sol|gpt|haiku|sonnet|opus|fable' "$tpl_path"; then fail "$tpl names a model family instead of using the pool"; fi

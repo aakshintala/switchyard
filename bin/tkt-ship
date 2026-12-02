@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # tkt-ship: run ship-pr from state, rerun on 124, digest red CI.
-# Full-gate coverage comes from the journal; a Local gate line is informational only.
-# Longest wait: four ship-pr attempts x five CI waits x 7200 s, plus the gate.
+# Local-gate journal entries and a Local gate body line are informational only.
+# Longest wait: four ship-pr attempts x five CI waits x 7200 s.
 # Usage: tkt-ship <state>
 # State key no_mutants_label: reason passed to ship-pr as --no-mutants-label.
-# State key merge_check: command passed to ship-pr as --merge-check unless merge_gate is gate.
+# State key merge_check: command passed to ship-pr as --merge-check.
 # State keys body_has and body_ends are legacy no-ops; tkt-ship warns once when set.
 # State outside_plan and plan/fence are passed as --ticket-state for ship-pr's diff check.
-# State key known_flake: each ticket number is passed as --known-flake.
-# State key known_flake_by: caller passed as --by (must be flywheel with known_flake).
 # State key unverified: path passed to ship-pr as --unverified-fixes.
 # State plan value `takeover <ref>` has no plan file; it requires state key
 # gate and adds an informational ticket-review line to the PR body best-effort.
@@ -18,8 +16,8 @@ set -euo pipefail
 
 usage() {
   echo "usage: tkt-ship <state>" >&2
-  echo "       longest wait 144000 s (40 h): 4 ship-pr attempts x 5 CI waits x 7200 s, plus the gate; run it in the background with no shell timeout" >&2
-  echo "       state keys: no_mutants_label passes --no-mutants-label, outside_plan and plan/fence are checked from --ticket-state, known_flake passes --known-flake, known_flake_by passes --by, unverified passes --unverified-fixes, merge_check passes --merge-check unless merge_gate is gate" >&2
+  echo "       longest wait 144000 s (40 h): 4 ship-pr attempts x 5 CI waits x 7200 s; run it in the background with no shell timeout" >&2
+  echo "       state keys: no_mutants_label passes --no-mutants-label, outside_plan and plan/fence are checked from --ticket-state, unverified passes --unverified-fixes, merge_check passes --merge-check" >&2
   echo "       body_has/body_ends are legacy no-ops; takeover note and Local gate line are best-effort body updates" >&2
   exit 2
 }
@@ -166,6 +164,11 @@ fi
 repo="$(tkt get repo)"
 issue="$(tkt get issue)"
 pr="$(tkt get pr)"
+if [ "$(tkt get merge_gate 2>/dev/null || true)" = gate ]; then
+  msg="tkt-ship: merge_gate=gate is retired by #2204; CI on the exact head plus the review verdict gates the merge"
+  printf '%s\n' "$msg" >&2
+  emit "PRECONDITION merge_gate=retired" 2 "$msg" "Repair command: tkt-state $state set merge_gate ci"
+fi
 reviewed="$(tkt get reviewed 2>/dev/null || true)"
 if [ -z "$reviewed" ]; then
   emit "PRECONDITION missing=reviewed" 2 "tkt-state: missing key: reviewed" "$(ship_repair_hint reviewed)"
@@ -227,43 +230,10 @@ if [ "$stored_head" != "$actual" ] || [ "$stored_head" != "$pr_head" ]; then
   emit "DRIFT state=$stored_head worktree=$actual pr=$pr_head" 3 "$msg"
 fi
 
-# Compare the patch each gate covered with the PR head's patch against
-# origin/main. A main-only merge keeps the patch-id; changed content or an
-# unavailable comparison refuses ship. tkt-ship already uses origin/main and
-# deliberately does not fetch it here.
-gate_diff_patch_id() {
-  local sha="$1" side="$2" merge_base patch
-  merge_base="$(git -C "$worktree" merge-base origin/main "$sha" 2>/dev/null)" || {
-    gate_diff_error="$side diff comparison failed: merge-base with origin/main is unavailable for sha=$sha"
-    return 1
-  }
-  if ! patch="$(git -C "$worktree" diff --no-ext-diff "$merge_base" "$sha" | git patch-id --stable 2>/dev/null | awk '{print $1}')"; then
-    gate_diff_error="$side diff comparison failed: patch-id --stable failed for sha=$sha relative to merge-base=$merge_base"
-    return 1
-  fi
-  gate_diff_id="$patch"
-}
 
-gate_diff_comparison() {
-  local gated_sha="$1" head_sha="$2" gated_patch head_patch
-  gate_diff_error=""
-  gate_diff_patch_id "$gated_sha" gated || return 2
-  gated_patch="$gate_diff_id"
-  gate_diff_patch_id "$head_sha" head || return 2
-  head_patch="$gate_diff_id"
-  if [ "$gated_patch" != "$head_patch" ]; then
-    gate_diff_error="origin/main diff patch-id differs: gated sha=$gated_sha patch-id=$gated_patch; head sha=$head_sha patch-id=$head_patch"
-    return 1
-  fi
-  return 0
-}
-
-# The journal is the source of truth for full-gate coverage. The latest
-# full-gate PASS by journal order becomes the comparison base; a stale or
-# missing Local gate body line never decides whether shipping may proceed.
-# A current-PASS line is written to the PR body best-effort for information.
-# A full PASS may end in the tip case tkt-gate recorded (#2016); a checks-only
-# PASS never matches.
+# The newest local-check PASS can add an informational PR-body line only when
+# it is for the exact PR head; it never authorizes shipping.
+# A PASS may include the tip case tkt-gate recorded (#2016); checks-only PASSes do not match.
 journal_path="${state%.state}.journal"
 last_pass=""
 last_pass_head=""
@@ -305,18 +275,11 @@ while IFS=: read -r _ journal_line; do
     fi
   fi
 done < <(grep -nE "$gate_pass_ere"'|(^| )tkt-fix gate PASS head=[0-9a-fA-F]{40} cmd=[0-9a-fA-F]{64}$' "$journal_path" 2>/dev/null || true)
-# A valid credit at the exact PR head is a full gate at that head, whatever
-# came after it in the journal.
+# A matching local-check pass at the exact PR head can add an informational body line,
+# even when a later journal entry records an older head.
 if [ "$credit_at_head" -eq 1 ]; then
   last_pass_head="$pr_head"
   last_pass="tkt-gate PASS head=$pr_head"
-fi
-if [ -n "$last_pass" ] && [ "$last_pass_head" != "$pr_head" ]; then
-  if ! gate_diff_comparison "$last_pass_head" "$pr_head"; then
-    msg="tkt-ship: tkt-gate last passed at $last_pass_head but PR head is $pr_head; $gate_diff_error (gate: $local_gate_cmd)"
-    printf '%s\n' "$msg" >&2
-    emit "GATE-STALE gate=$last_pass_head head=$pr_head" 1 "$msg"
-  fi
 fi
 if pr_body_text="$(gh pr view "$pr" --repo "$repo" --json body --jq '.body // ""' 2>/dev/null)"; then
   body_changed=0
@@ -363,13 +326,6 @@ legacy_body_ends="$(tkt get body_ends 2>/dev/null || true)"
 if [ -n "$legacy_body_has" ] || [ -n "$legacy_body_ends" ]; then
   echo "tkt-ship: warning: ignoring legacy body state; PR body text is generated output" >&2
 fi
-while IFS= read -r n; do
-  [ -n "$n" ] || continue
-  args+=(--known-flake "$n")
-done <<<"$(tkt list known_flake 2>/dev/null || true)"
-if known_by="$(tkt get known_flake_by 2>/dev/null)" && [ -n "$known_by" ]; then
-  args+=(--by "$known_by")
-fi
 if u="$(tkt get unverified 2>/dev/null)" && [ -n "$u" ]; then
   u="$(abspath "$u")" || {
     msg="tkt-ship: relative path does not exist as given: $u"
@@ -381,32 +337,17 @@ fi
 if nm="$(tkt get no_mutants_label 2>/dev/null)" && [ -n "$nm" ]; then
   args+=(--no-mutants-label "$nm")
 fi
-if [ "$(tkt get merge_gate 2>/dev/null || true)" = "gate" ]; then
-  if [ "$takeover" -eq 1 ]; then
-    gate_cmd="$takeover_gate"
-  else
-    if ! plan_err="$(tkt require plan 2>&1)"; then
-      printf '%s\n' "$plan_err" >&2
-      emit "PRECONDITION missing=plan" 2 "$plan_err" "$(ship_repair_hint plan)"
-    fi
-    plan_gate_args tkt
-    gate_cmd="$("$bin_dir/plan-gate" ${plan_gate_argv[@]+"${plan_gate_argv[@]}"} "$(tkt get plan)")" || emit "PRECONDITION gate=failed" 2 "plan-gate rejected $(tkt get plan)"
+# A CI-gated ship runs no local gate, but a Gate line that skips gate.script
+# still stops it: the plan's Gate line is checked on every read.
+if [ "$takeover" -eq 0 ]; then
+  plan_gate_args tkt
+  if [ -n "${plan_gate_argv[*]+x}" ] && plan="$(tkt get plan 2>/dev/null)" && [ -n "$plan" ]; then
+    "$bin_dir/plan-gate" "${plan_gate_argv[@]}" "$plan" >/dev/null || emit "PRECONDITION gate=failed" 2 "plan-gate rejected $plan"
   fi
+fi
+if merge_check="$(tkt get merge_check 2>/dev/null)" && [ -n "$merge_check" ]; then
   e="$(tkt get env 2>/dev/null || true)"
-  args+=(--gate "${e:+$e }$gate_cmd")
-else
-  # A CI-gated ship runs no local gate, but a Gate line that skips gate.script
-  # still stops it: the plan's Gate line is checked on every read.
-  if [ "$takeover" -eq 0 ]; then
-    plan_gate_args tkt
-    if [ -n "${plan_gate_argv[*]+x}" ] && plan="$(tkt get plan 2>/dev/null)" && [ -n "$plan" ]; then
-      "$bin_dir/plan-gate" "${plan_gate_argv[@]}" "$plan" >/dev/null || emit "PRECONDITION gate=failed" 2 "plan-gate rejected $plan"
-    fi
-  fi
-  if merge_check="$(tkt get merge_check 2>/dev/null)" && [ -n "$merge_check" ]; then
-    e="$(tkt get env 2>/dev/null || true)"
-    args+=(--merge-check "${e:+$e }$merge_check")
-  fi
+  args+=(--merge-check "${e:+$e }$merge_check")
 fi
 
 longest_wait=144000
@@ -494,7 +435,7 @@ case "$rc" in
     emit "PATCH-CHANGED head=$patch_head" 1 "$(tail -n 20 "$runlog")" ${ruling_hint:+"$ruling_hint"} ;;
   5)
     family="$(sed -n 's/^ship-pr: refused //p' "$runlog" | tail -n 1)"
-    case "$family" in BODY|LABEL|REVIEW|MUTANTS|KNOWN-FLAKE) ;; *) family=SHIP ;; esac
+    case "$family" in BODY|LABEL|REVIEW|MUTANTS) ;; *) family=SHIP ;; esac
     if [ "$family" = BODY ]; then
       detail="$(grep -h 'missing body line' "$runlog" || tail -n 20 "$runlog")"
     else

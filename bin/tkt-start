@@ -11,14 +11,14 @@
 # tkt-start also counts tagged finding lines (including column-0 `core`/`non-blocking` tags, which count only when `:` or ` --` follows, so prose such as `core question: ...` does not; `core` lines other than a nil `core: none`). A `Core items` field above the tagged core count emits PREFLIGHT core=mismatch footer=<n> tagged=<m> and exits 1; a lower field is allowed.
 # After the currency check, merged PRs mentioning the issue stop the run on a Resolves line or note the PR and its files on a Part-of line; an OPEN issue with a comment newer than the newest Resolves merge notes the recurrence and continues instead of stopping.
 # --part N archives the prior state after its PR merges; merged-PR head drift tells you the next --part.
-# Usage: tkt-start --run DIR --repo R --issue N --spec FILE --branch B --worktree DIR --workflow-doc PATH --closing TEXT [--part N] [--split <label>] [--env PREFIX] [--body-has LINE]... [--body-ends TEXT] [--spec-issue N] [--extra FILE] [--merge-gate ci|gate] [--merge-check CMD] [--mutant-job NAME] [--model ROLE=ID]... [--files PATHS] [--no-preflight] [--takeover PR-OR-BRANCH --gate CMD]
+# Usage: tkt-start --run DIR --repo R --issue N --spec FILE --branch B --worktree DIR --workflow-doc PATH --closing TEXT [--part N] [--split <label>] [--env PREFIX] [--body-has LINE]... [--body-ends TEXT] [--spec-issue N] [--extra FILE] [--merge-gate ci] [--merge-check CMD] [--mutant-job NAME] [--model ROLE=ID]... [--files PATHS] [--no-preflight] [--takeover PR-OR-BRANCH --gate CMD]
 # Legacy body flags are accepted, warned about once and ignored.
 # PATHS are separated by commas or spaces, and repeats of --files add more paths.
 # Words after --files run to the next word starting with '-': write such a path as ./-name.
 # Example: --files a b c, the same as --files a,b,c.
 set -euo pipefail
 usage() {
-  echo "usage: tkt-start --run DIR --repo R --issue N --spec FILE --branch B --worktree DIR --workflow-doc PATH --closing TEXT [--part N] [--split <label>] [--env PREFIX] [--body-has LINE]... [--body-ends TEXT] [--spec-issue N] [--extra FILE] [--merge-gate ci|gate] [--merge-check CMD] [--mutant-job NAME] [--model ROLE=ID]... [--files PATHS] [--no-preflight] [--takeover PR-OR-BRANCH --gate CMD]" >&2
+  echo "usage: tkt-start --run DIR --repo R --issue N --spec FILE --branch B --worktree DIR --workflow-doc PATH --closing TEXT [--part N] [--split <label>] [--env PREFIX] [--body-has LINE]... [--body-ends TEXT] [--spec-issue N] [--extra FILE] [--merge-gate ci] [--merge-check CMD] [--mutant-job NAME] [--model ROLE=ID]... [--files PATHS] [--no-preflight] [--takeover PR-OR-BRANCH --gate CMD]" >&2
   echo "  --takeover PR-OR-BRANCH records plan=takeover PR-OR-BRANCH; --gate CMD records its required check command; non-blank --files PATHS is required for its file fence" >&2
   echo "  --spec FILE: ticket body/spec input; its shape does not decide --closing" >&2
   echo "  --spec-issue N: the issue holding the spec, when it is not this ticket; review-pr checks the spec axis against it" >&2
@@ -104,6 +104,7 @@ while [ -L "$script_path" ]; do
   case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+. "$script_dir/lib/plan-gate-args.sh"
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
 model_family_lib="$script_dir/lib/model-family.sh"
@@ -158,7 +159,11 @@ for m in ${models[@]+"${models[@]}"}; do
     [ -n "${model_id//[[:space:]]/}" ] && planner_flag_available=1
   fi
 done
-case "$merge_gate" in ""|ci|gate) ;; *) echo "tkt-start: --merge-gate needs ci or gate: $merge_gate" >&2; exit 2 ;; esac
+case "$merge_gate" in
+  ""|ci) ;;
+  gate) echo "tkt-start: --merge-gate gate is retired by #2204; CI on the exact head plus the review verdict gates the merge" >&2; exit 2 ;;
+  *) echo "tkt-start: --merge-gate needs ci: $merge_gate" >&2; exit 2 ;;
+esac
 # Issue text remains available as a spec; its shape does not gate the closing value.
 tkt_state="$script_dir/tkt-state"
 namebase_lib="$script_dir/lib/namebase.sh"
@@ -167,6 +172,17 @@ if [ ! -r "$namebase_lib" ]; then echo "tkt-start: cannot read shared lib: $name
 . "$namebase_lib"
 bin_dir="${TKT_BIN:-$HOME/.agents/bin}"; sweep="$bin_dir/plan-sweep"; tktjob="$bin_dir/tkt-job"
 set_namebase "$repo" "$issue"; state="$run/$namebase.state"
+if [ "$takeover_given" -eq 1 ]; then
+  takeover_gate_script="$("$tkt_state" "$state" get gate.script 2>/dev/null || true)"
+  if [ -z "$takeover_gate_script" ]; then
+    if [ -x "$worktree/scripts/check" ] || [ -x "$script_dir/../scripts/check" ]; then
+      takeover_gate_script=scripts/check
+    fi
+  fi
+  if [ -n "$takeover_gate_script" ]; then
+    takeover_gate="$(plan_gate_map_command "$takeover_gate_script" "$takeover_gate" Gate)" || exit 1
+  fi
+fi
 part_notes=()
 emit() {
   local rest="$1" code="$2"; shift 2; local twelve log out note
@@ -480,7 +496,6 @@ for k in repo issue spec branch worktree run workflow_doc closing; do tkt set "$
 for k in env extra merge_gate merge_check; do [ -n "${!k}" ] && tkt set "$k" "${!k}"; done
 if [ "$takeover_given" -eq 1 ]; then
   tkt set plan "takeover $takeover_ref"
-  tkt set gate "$takeover_gate"
   if [ -n "$files" ]; then
     IFS=',' read -ra takeover_paths <<<"$files"
     for takeover_path in ${takeover_paths[@]+"${takeover_paths[@]}"}; do
@@ -514,6 +529,13 @@ fi
 if [ -z "$(tkt get gate.script 2>/dev/null || true)" ] \
   && [ -f "$worktree/scripts/check" ] && [ -x "$worktree/scripts/check" ]; then
   tkt set gate.script scripts/check
+fi
+if [ "$takeover_given" -eq 1 ]; then
+  takeover_gate_script="$(tkt get gate.script 2>/dev/null || true)"
+  if [ -n "$takeover_gate_script" ]; then
+    takeover_gate="$(plan_gate_map_command "$takeover_gate_script" "$takeover_gate" Gate)" || exit 1
+  fi
+  tkt set gate "$takeover_gate"
 fi
 tkt journal "tkt-start worktree $worktree $wt_note"; fpaths=()
 if [ -n "$files" ]; then IFS=',' read -ra parts <<<"$files"
