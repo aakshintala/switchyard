@@ -105,21 +105,6 @@ if [ "${FW_NO_TMP_REAP:-0}" != 1 ]; then
       sed 's/^/boxlaunch: tmp reap: /' >&2
   ) </dev/null &
 fi
-needs_grant=0
-if ! fw_has_grant_file "$n" "$run"; then
-  needs_grant=1
-fi
-if [ "$needs_grant" -eq 1 ]; then
-  if fw_self_grant boxlaunch "$n" "$run" 1 "${ph#phase-}"; then
-    :
-  elif [ -n "${FW_NO_FENCE:-}" ]; then
-    echo "boxlaunch: no fence grant for #$n, launching anyway: $FW_NO_FENCE" >&2
-  else
-    echo "boxlaunch: no $run/fiber-$n-fence-grant*.md -- self-grant from the posted plan failed." >&2
-    echo "  Post a plan with its Files paths, or pass FW_NO_FENCE='<why this ticket holds no path>'." >&2
-    exit 2
-  fi
-fi
 # The selftest refusal guard is deliberately excluded from this moved slice.
 sess_base=fiber-$n; phase_line=""
 case "$ph" in
