@@ -5066,7 +5066,7 @@ if want roundgrant-pr-unset; then
 setup_case roundgrant-pr-unset
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
 drop_state_key pr
-jq -n --argjson number 7 --arg head "$OLD" '[{number:$number,headRefOid:$head}]' >"$T/prlist"
+jq -n --argjson number 7 --arg head "$OLD" '[{number:$number,headRefOid:$head,isCrossRepository:false}]' >"$T/prlist"
 write_ruling_comment 938 'grants: round 3' 7
 jq '.html_url = "https://github.com/switchyard/switchyard/pull/7#issuecomment-938"' \
   "$T/comment-938.json" >"$T/comment-938.json.tmp" \
@@ -5090,6 +5090,20 @@ jq '.html_url = "https://github.com/switchyard/switchyard/pull/8#issuecomment-93
   "$T/comment-939.json" >"$T/comment-939.json.tmp" \
   && mv "$T/comment-939.json.tmp" "$T/comment-939.json" || fail "roundgrant-pr-unset-other mark the comment as PR-posted"
 expect_fix_grant_refused roundgrant-pr-unset-other issue 939
+fi
+
+# A fork PR with the same head branch name is never the ticket's PR, even
+# when gh lists it first.
+if want roundgrant-pr-unset-fork; then
+setup_case roundgrant-pr-unset-fork
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+drop_state_key pr
+jq -n --arg head "$OLD" '[{number:8,headRefOid:"fork",isCrossRepository:true},{number:7,headRefOid:$head,isCrossRepository:false}]' >"$T/prlist"
+write_ruling_comment 940 'grants: round 3' 8
+jq '.html_url = "https://github.com/switchyard/switchyard/pull/8#issuecomment-940"' \
+  "$T/comment-940.json" >"$T/comment-940.json.tmp" \
+  && mv "$T/comment-940.json.tmp" "$T/comment-940.json" || fail "roundgrant-pr-unset-fork mark the comment as PR-posted"
+expect_fix_grant_refused roundgrant-pr-unset-fork issue 940
 fi
 
 # Legacy states use the latest available review-verdict timestamp.
