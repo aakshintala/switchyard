@@ -55,6 +55,18 @@ TKT_GATE_VALUE_FLAGS = {"--expect-head", "--from-job"}
 TKT_FIX_VALUE_FLAGS = {"--collect-fix"}
 # bin/boxlaunch.sh:137 tells the lane to run fix rounds with --verify.
 TKT_FIX_SWITCH_FLAGS = {"--verify"}
+# bin/tkt-job's usage lists these flags. --gate '<cmd>' is left out on
+# purpose: delegate runs its value as a shell command, so allowing it would
+# let a lane run any command as "a gate" without the permission reviewer.
+# --gate-from-plan builds the gate from the reviewed plan instead.
+TKT_JOB_VALUE_FLAGS = {
+    "--slot", "--template", "--brief", "--resume", "--prompt", "--model",
+    "--out-file",
+}
+TKT_JOB_SWITCH_FLAGS = {"--gate-from-plan", "--expect-commits"}
+TKT_JOB_PATH_FLAGS = ("--template", "--brief", "--prompt", "--out-file")
+SLOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
 # bin/lib/template-tkt.md:28 mentions --no-verifier only as recovery; #2138 explicitly
 # excludes it and all authority, grant and waiver forms from lane allow-lists.
 TKT_FORBIDDEN_FLAGS = {
@@ -883,6 +895,61 @@ def tkt_fix_allowed(cwd, args):
     return lane_state_branch(cwd, args[0]) is not None
 
 
+def path_within(path, cwd, roots):
+    """Whether path, read as tkt-job reads it from cwd, resolves in a root."""
+    full = path if os.path.isabs(path) else os.path.join(cwd, path)
+    real = os.path.realpath(full)
+    for root in roots:
+        try:
+            if root and os.path.commonpath((root, real)) == root:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def tkt_job_allowed(cwd, args):
+    if not args or forbidden_tkt_arguments(args):
+        return False
+    state = args[0]
+    parsed = parse_tkt_options(args[1:], TKT_JOB_VALUE_FLAGS,
+                               TKT_JOB_SWITCH_FLAGS)
+    if parsed is None:
+        return False
+    options, positionals = parsed
+    # KEY=VALUE fills go to fill-brief, so they need a --template.
+    if positionals and "--template" not in options:
+        return False
+    if not all(ASSIGNMENT.match(arg) for arg in positionals):
+        return False
+    slot = options.get("--slot", [None])[0]
+    # Fix slots dispatch through tkt-fix; Verifier slots are not a lane's.
+    if (slot is None or not SLOT_NAME.fullmatch(slot)
+            or slot.startswith("fix") or slot.startswith("verifier")):
+        return False
+    if "--model" in options and not MODEL_ID.fullmatch(options["--model"][0]):
+        return False
+    if "--resume" in options and not JOB_ID.fullmatch(options["--resume"][0]):
+        return False
+    if lane_state_branch(cwd, state) is None:
+        return False
+    # tkt-start writes the state as <run>/<name>.state. Requiring that keeps
+    # a state from naming some other run directory for the paths below.
+    run = state_value(state, "run", cwd)
+    if not run:
+        return False
+    run = os.path.realpath(run if os.path.isabs(run) else os.path.join(cwd, run))
+    state_path = state if os.path.isabs(state) else os.path.join(cwd, state)
+    if run != os.path.dirname(os.path.realpath(state_path)):
+        return False
+    roots = (worktree_top(cwd), run)
+    paths = [options[flag][0] for flag in TKT_JOB_PATH_FLAGS if flag in options]
+    # fill-brief reads a VALUE of @FILE from that file.
+    paths += [arg.partition("=")[2][1:] for arg in positionals
+              if arg.partition("=")[2].startswith("@")]
+    return all(path and path_within(path, cwd, roots) for path in paths)
+
+
 def inbox_path_allowed(path, cwd):
     expanded = os.path.expanduser(path)
     if ".." in expanded.split(os.path.sep):
@@ -988,6 +1055,8 @@ def allowed(args, cwd):
         return rule(tkt_gate_allowed(os.path.realpath(cwd), args[1:]))
     if installed_command(command, "tkt-fix"):
         return rule(tkt_fix_allowed(os.path.realpath(cwd), args[1:]))
+    if installed_command(command, "tkt-job"):
+        return rule(tkt_job_allowed(os.path.realpath(cwd), args[1:]))
     branch = lane_branch(cwd)
     if branch is None:
         mark_not_lane_worktree()

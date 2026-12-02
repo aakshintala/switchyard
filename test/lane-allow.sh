@@ -73,7 +73,7 @@ export HOME="$T/home"
 mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
 printf '#!/usr/bin/env bash\necho ran >>"$TKT_SHIP_CALLS"\n' >"$HOME/.agents/bin/tkt-ship"
-for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix; do
+for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix tkt-job; do
   printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/$tool"
   cp "$HOME/.agents/bin/$tool" "$T/decoy/$tool"
 done
@@ -89,8 +89,9 @@ chmod 755 "$HOME/.agents/bin/ship-pr" "$HOME/.agents/bin/tkt-ship" \
   "$HOME/.agents/bin/inbox-send" "$T/decoy/ship-pr" "$T/decoy/tkt-ship" \
   "$HOME/.agents/bin/tkt-start" "$HOME/.agents/bin/tkt-plan" \
   "$HOME/.agents/bin/tkt-build" "$HOME/.agents/bin/tkt-gate" \
-  "$HOME/.agents/bin/tkt-fix" "$T/decoy/tkt-start" "$T/decoy/tkt-plan" \
-  "$T/decoy/tkt-build" "$T/decoy/tkt-gate" "$T/decoy/tkt-fix" \
+  "$HOME/.agents/bin/tkt-fix" "$HOME/.agents/bin/tkt-job" "$T/decoy/tkt-start" \
+  "$T/decoy/tkt-plan" "$T/decoy/tkt-build" "$T/decoy/tkt-gate" \
+  "$T/decoy/tkt-fix" "$T/decoy/tkt-job" \
   "$T/decoy/inbox-send"
 BASE_PATH="$T/fakebin:$PATH"
 export PATH="$T/fakebin:$HOME/.agents/bin:$PATH"
@@ -127,6 +128,24 @@ allow() {
   [ "$rc" -eq 0 ] || fail "not allowed: [$command], exit $rc, stderr [$(cat "$T/err")]"
   [ ! -s "$T/out" ] || fail "allow printed stdout for [$command]"
   [ ! -s "$T/err" ] || fail "allow printed stderr for [$command]"
+}
+
+# Argv mode, as lane-do calls it: lane-allow --argv <cwd> -- <arg>...
+argv_allow() {
+  local cwd="$1" rc
+  shift
+  if "$ALLOW" --argv "$cwd" -- "$@" >"$T/out" 2>"$T/err"; then rc=0; else rc=$?; fi
+  [ "$rc" -eq 0 ] || fail "argv mode refused: [$*], stderr [$(cat "$T/err")]"
+  [ ! -s "$T/out" ] && [ ! -s "$T/err" ] || fail "argv mode printed output for [$*]"
+}
+
+argv_refuse() {
+  local cwd="$1" expected="$2" rc
+  shift 2
+  if "$ALLOW" --argv "$cwd" -- "$@" >"$T/out" 2>"$T/err"; then rc=0; else rc=$?; fi
+  [ "$rc" -ne 0 ] || fail "argv mode allowed unexpectedly: [$*]"
+  [ ! -s "$T/out" ] || fail "argv mode printed stdout for [$*]"
+  [ "$(cat "$T/err")" = "$expected" ] || fail "argv mode stderr differed for [$*]: [$(cat "$T/err")]"
 }
 
 write_ship_state() {
@@ -507,6 +526,48 @@ no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE --checks-only --expect-head $
 PATH="$BASE_PATH" no_opinion "tkt-build $LANE_STATE"
 PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-build $LANE_STATE"
 
+# tkt-job: this lane's own state, a non-fix, non-Verifier slot, tkt-job's
+# listed flags, and paths inside the worktree or the state's run directory.
+JOB_RUN="$T/job-run"
+mkdir -p "$JOB_RUN" "$T/job-other-run"
+JOB_STATE="$JOB_RUN/lane.state"
+write_lane_state "$JOB_STATE" "$REPO" feature-2125
+printf 'run=%s\n' "$JOB_RUN" >>"$JOB_STATE"
+printf 'brief\n' >"$JOB_RUN/brief.md"
+printf 'brief\n' >"$REPO/brief.md"
+printf 'outside\n' >"$T/outside-brief.md"
+JOB="$HOME/.agents/bin/tkt-job"
+allow "$JOB $JOB_STATE --slot lane --brief $JOB_RUN/brief.md --gate-from-plan --model openai/gpt-5.5:medium"
+allow "$JOB $JOB_STATE --slot rebase1 --template $REPO/brief.md KEY=value FILE=@brief.md --expect-commits --out-file $JOB_RUN/out.md"
+allow "$JOB $JOB_STATE --slot lane --resume job-1 --prompt brief.md --gate-from-plan"
+argv_allow "$REPO" "$JOB" "$JOB_STATE" --slot lane --brief brief.md --gate-from-plan
+# Fix slots go through tkt-fix; Verifier slots and a missing slot are refused.
+argv_refuse "$REPO" 'lane-allow: rule-refused' "$JOB" "$JOB_STATE" --slot fix1 --brief brief.md
+no_opinion "$JOB $JOB_STATE --slot verifier-r1 --brief brief.md"
+no_opinion "$JOB $JOB_STATE --brief brief.md"
+# --gate takes a shell command, so it is the reviewer's, as is any other flag.
+argv_refuse "$REPO" 'lane-allow: rule-refused' "$JOB" "$JOB_STATE" --slot lane --brief brief.md --gate 'true'
+no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md --gate=true"
+no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md --no-verifier"
+no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md KEY=value"
+no_opinion "$JOB $JOB_STATE --slot lane --model 'a b' --brief brief.md"
+# Paths outside the worktree and run directory are refused, @FILE fills too.
+for path_args in "--brief $T/outside-brief.md" "--brief ../../outside-brief.md" \
+    "--template brief.md KEY=@$T/outside-brief.md" "--out-file $T/out.md" \
+    "--resume job-1 --prompt $T/outside-brief.md"; do
+  no_opinion "$JOB $JOB_STATE --slot lane $path_args"
+done
+# Another lane's state, and a state naming a run directory it does not live in.
+JOB_OTHER_STATE="$JOB_RUN/other.state"
+write_lane_state "$JOB_OTHER_STATE" "$T/allowed/other-lane" other-lane
+printf 'run=%s\n' "$JOB_RUN" >>"$JOB_OTHER_STATE"
+no_opinion "$JOB $JOB_OTHER_STATE --slot lane --brief brief.md"
+JOB_MOVED_STATE="$JOB_RUN/moved.state"
+write_lane_state "$JOB_MOVED_STATE" "$REPO" feature-2125
+printf 'run=%s\n' "$T/job-other-run" >>"$JOB_MOVED_STATE"
+no_opinion "$JOB $JOB_MOVED_STATE --slot lane --out-file $T/job-other-run/out.md"
+PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-job $JOB_STATE --slot lane --brief brief.md"
+
 # tkt-start runs before the worktree exists, so its check uses the host launch record.
 START_TARGET="$T/allowed/start-2137"
 START_CALL="$HOME/.agents/bin/tkt-start --run $T/run --repo owner/repo --issue 2137 --spec $T/spec.md --branch start-2137 --worktree $START_TARGET --workflow-doc $T/workflow.md --closing 'Resolves #2137' --env CARGO_BUILD_JOBS=3 --extra $T/extra.md --merge-gate ci --merge-check scripts/check --model lane=test --model fix=test --files src/a src/b"
@@ -604,21 +665,6 @@ no_opinion 'X=1 git push origin'
 no_opinion 'git push origin main'
 
 # Argv mode (lane-do): the exact argv, no shell-syntax string check.
-argv_allow() {
-  local cwd="$1" rc
-  shift
-  if "$ALLOW" --argv "$cwd" -- "$@" >"$T/out" 2>"$T/err"; then rc=0; else rc=$?; fi
-  [ "$rc" -eq 0 ] || fail "argv mode refused: [$*], stderr [$(cat "$T/err")]"
-  [ ! -s "$T/out" ] && [ ! -s "$T/err" ] || fail "argv mode printed output for [$*]"
-}
-argv_refuse() {
-  local cwd="$1" expected="$2" rc
-  shift 2
-  if "$ALLOW" --argv "$cwd" -- "$@" >"$T/out" 2>"$T/err"; then rc=0; else rc=$?; fi
-  [ "$rc" -ne 0 ] || fail "argv mode allowed unexpectedly: [$*]"
-  [ ! -s "$T/out" ] || fail "argv mode printed stdout for [$*]"
-  [ "$(cat "$T/err")" = "$expected" ] || fail "argv mode stderr differed for [$*]: [$(cat "$T/err")]"
-}
 ARGV_BODY=$'Summary (first line)\n\nDetails; a | b & c `d` <e>\n'
 argv_allow "$REPO" gh pr create --title t --body "$ARGV_BODY"
 argv_allow "$REPO" git push origin feature-2125
