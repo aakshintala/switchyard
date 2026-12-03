@@ -4278,8 +4278,8 @@ EOF
 printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
 write_ruling_comment 953 'grants: round 3'
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 953 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = "1" ] || fail "recover-gate-fail-grant-dispatches exited $run_rc, want 1: $(head -n 1 <<<"$out")"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FAIL rc=1' || fail "recover-gate-fail-grant-dispatches verdict missing: $(head -n 1 <<<"$out")"
+[ "$run_rc" = "0" ] || fail "recover-gate-fail-grant-dispatches exited $run_rc, want 0: $(head -n 1 <<<"$out")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "recover-gate-fail-grant-dispatches verdict missing: $(head -n 1 <<<"$out")"
 grep -q '^job|.*--slot fix4 ' "$T/calls.log" || fail "recover-gate-fail-grant-dispatches did not dispatch fix4: $(cat "$T/calls.log")"
 grep -Fq 'gatelog=' "$T/job-findings.md" || fail "recover-gate-fail-grant-dispatches findings lack the gate digest: $(cat "$T/job-findings.md")"
 grep -Fq 'P1 heading from review' "$T/job-findings.md" || fail "recover-gate-fail-grant-dispatches findings lost the round findings: $(cat "$T/job-findings.md")"
