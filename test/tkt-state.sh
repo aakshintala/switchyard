@@ -651,4 +651,37 @@ record_round_grant 717 'https://example.invalid/ruling' 3 grant_state_call || fa
 grep -q 'ruling https://example.invalid/ruling grants round 3' "${GRANT_STATE%.state}.journal" \
   || fail "round grant is recorded in the journal"
 
+# set refuses an env value with a bad word, naming it; other keys are
+# unaffected and a good value passes. add is not checked: tkt-job refuses a
+# bad word when it builds the gate.
+ES="$T/env.state"
+bash "$TKT" "$ES" set env 'A=1 B_2=x' || fail "set of a valid env exits 0"
+[ "$(bash "$TKT" "$ES" get env)" = 'A=1 B_2=x' ] || fail "get returns the valid env"
+bash "$TKT" "$ES" set env '' || fail "set of an empty env exits 0"
+bash "$TKT" "$ES" set note 'NEX汲TEST=2' || fail "a non-env key keeps a value that is a bad env word"
+BAD_ES="$T/env-bad.state"
+bash "$TKT" "$BAD_ES" set env 'GOOD=1' || fail "seed env exits 0"
+cp "$BAD_ES" "$T/env-bad.expected"
+for bad in 'NEX汲TEST=2' 'NOEQUALS' '9LIVES=3'; do
+  bash "$TKT" "$BAD_ES" set env "GOOD=1 $bad" 2>"$T/err-env-set.txt" && fail "set env with [$bad] exits non-zero"
+  [ "$?" = "2" ] || fail "set env with [$bad] exits 2"
+  grep -Fq "$bad" "$T/err-env-set.txt" || fail "set env with [$bad] names the word"
+done
+cmp -s "$T/env-bad.expected" "$BAD_ES" || fail "rejected env writes leave the state file unchanged"
+[ ! -e "${BAD_ES%.state}.journal" ] || fail "rejected env writes leave the journal untouched"
+
+# check_env_words leaves the caller's globbing mode as it found it, and a glob
+# character in a word never expands.
+(
+  . "$SCRIPT_DIR/../bin/lib/env-words.sh"
+  set -f
+  check_env_words 'A=1 B=*' >/dev/null || fail "check_env_words accepts a glob character in a value"
+  case "$-" in *f*) ;; *) fail "check_env_words re-enabled globbing in a shell that had it off" ;; esac
+  set +f
+  check_env_words 'A=1 B=*' >/dev/null || fail "check_env_words accepts a glob character with globbing on"
+  case "$-" in *f*) fail "check_env_words disabled globbing in a shell that had it on" ;; esac
+  bad="$(check_env_words '* A=1')" && fail "a bare glob word is refused"
+  [ "$bad" = '*' ] || fail "a bare glob word is named as written, not expanded: $bad"
+) || exit 1
+
 echo "tkt-state: all cases passed"
