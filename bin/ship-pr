@@ -15,8 +15,10 @@
 #        round past limit two, and the state Files fence/outside_plan list is
 #        checked against the pinned diff. CI on the exact head plus the review
 #        verdict gates the merge. Legacy body flags are accepted, warned about once and
-#        ignored; PR body text supplies no process or closure evidence. Run
-#        pr-closes against title/commit messages plus state closing, then merge
+#        ignored; PR body text supplies no process. Run pr-closes against
+#        title/commit messages plus state closing, then check GitHub's closure
+#        references against intended issues (state closing, or line-anchored
+#        body keywords when no ticket state was passed), then merge
 #        origin/main when required (see below);
 #        compare the reviewed patch with the new head's diff against origin/main by
 #        `git patch-id --stable`, ignoring context lines (with --unverified-fixes, a
@@ -68,10 +70,12 @@
 #        completed run on the pinned head whose Selection job log contains
 #        `mutants in the diff: 0`; an in-progress or absent run fails before ready.
 #        Step 2 checks title and commit closure keywords against the state `closing`
-#        value; PR body text supplies no matches or authorization. With
-#        --allow-commit-closes, a stray commit match warns and does not fail; a
-#        title match still exits 5. Without the flag every stray title or commit
-#        match exits 5.
+#        value; without ticket state, line-anchored Resolves/Fixes/Closes lines in
+#        the body define intended closures. GitHub's `closingIssuesReferences`
+#        must contain no other same-repo issue; PR body text supplies no other
+#        process or authorization. --allow-commit-closes only relaxes pr-closes
+#        commit matches; it does not bypass this closure-set check. A title match
+#        still exits 5; without the flag every stray title or commit match exits 5.
 #        When `gh-ci wait` fails on the pinned head, ship-pr reads `gh-ci failures
 #        --pr <pr>` and, only when the failure is outside the diff, reruns each failed
 #        or cancelled run on the pinned head with `gh run rerun <run id> --failed`,
@@ -536,10 +540,15 @@ if [ -z "$mutants_gate" ]; then
   fi
 fi
 
-# Step 2: check title and commit closure keywords against ticket closing state;
-# generated PR-body prose supplies no closure evidence.
-closes_json="$(gh pr view "$pr" --repo "$repo" --json number,title,commits)" \
+# Step 2: check title and commit closure keywords against ticket closing state,
+# then ensure GitHub's closure set matches the intended issue list.
+# Generated PR-body prose is not substituted into ticket closing state.
+closes_json="$(gh pr view "$pr" --repo "$repo" --json number,title,commits,body,closingIssuesReferences)" \
   || die 2 "cannot read PR $pr closure metadata"
+if [ -z "$ticket_state" ]; then
+  pr_body="$(jq -er 'if .body == null then "" elif (.body | type) == "string" then .body else error("PR body is not a string") end' <<<"$closes_json")" \
+    || die 2 "cannot read PR $pr body"
+fi
 closes_body="$ticket_closing"
 closes_body="${closes_body:+$closes_body$'\n'}Resolves $repo#$pr"
 closes_json="$(jq -c --arg body "$closes_body" '. + {body:$body}' <<<"$closes_json")" \
@@ -570,6 +579,32 @@ case "$rc" in
     ;;
   *) die_after_ready 1 "pr-closes failed (exit $rc)" ;;
 esac
+
+closes_intended=""
+if [ -n "$ticket_state" ]; then
+  closes_intended="$(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?resolves[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$ticket_closing" \
+    | grep -Eo '[0-9]+' || true)"
+else
+  closes_intended="$(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?(resolves|fixes|closes)[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$pr_body" \
+    | grep -Eo '[0-9]+' || true)"
+fi
+github_closures="$(jq -cer --arg repo "$repo" '
+  .closingIssuesReferences as $refs
+  | if ($refs | type) != "array" then error("closingIssuesReferences is not an array")
+    elif any($refs[]; (type != "object") or ((.number | type) != "number") or ((.repository.nameWithOwner | type) != "string")) then error("invalid closing issue reference")
+    else [$refs[] | select((.repository.nameWithOwner | ascii_downcase) == ($repo | ascii_downcase)) | .number] | unique
+    end
+' <<<"$closes_json")" || die 2 "cannot read PR $pr GitHub closure set"
+while IFS= read -r referenced_issue; do
+  [ -n "$referenced_issue" ] || continue
+  case " $closes_intended " in
+    *" $referenced_issue "*) ;;
+    *)
+      printf 'GitHub would close issue #%s\n' "$referenced_issue"
+      refuse BODY "GitHub would close issue #$referenced_issue, which this PR does not resolve; reword the PR title or body, or use Refs #$referenced_issue" ready-only
+      ;;
+  esac
+done < <(jq -r '.[]' <<<"$github_closures")
 
 # The yard trial owns issues carrying the yard label: refuse a PR whose
 # resolved issue carries it, before any merge. One issue read per resolved
