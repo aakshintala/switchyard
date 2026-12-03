@@ -2672,6 +2672,8 @@ expected_gate="bash test/run --since $OLD && bash bin/check-pack"
 grep -Fq -- "--gate FOO=1 BAR=2 $expected_gate" "$T/calls.log" || fail "fix-gate job gate was not substituted with env: $(cat "$T/calls.log")"
 ! grep -Fq -- '--gate-from-plan' "$T/calls.log" || fail "fix-gate passed --gate-from-plan: $(cat "$T/calls.log")"
 grep -Fq "GATE=$expected_gate" "$T/calls.log" || fail "fix-gate brief did not name substituted gate: $(cat "$T/calls.log")"
+grep -Fq 'tkt-fix: scoped Fix gate ran; no full-Gate credit' "$T/stderr" || fail "fix-gate did not print the scoped-credit note: $(cat "$T/stderr")"
+! grep -Fq 'gate not credited' "$T/stderr" || fail "fix-gate printed a credit mismatch for a scoped round: $(cat "$T/stderr")"
 fi
 
 # A resumed fix job also receives its plan-declared gate with the round-start SHA.
@@ -5525,7 +5527,11 @@ EOF
     fi
   else
     ! grep -q 'tkt-fix gate PASS ' "$journal" || fail "$name wrote a credit after refusal: $(cat "$journal")"
-    grep -Fq 'tkt-fix: gate not credited:' "$T/stderr" || fail "$name omitted its stderr-only refusal: $(cat "$T/stderr")"
+    if [ "$mode" = scoped ]; then
+      grep -Fq 'tkt-fix: scoped Fix gate ran; no full-Gate credit' "$T/stderr" || fail "$name omitted its scoped-credit note: $(cat "$T/stderr")"
+    else
+      grep -Fq 'tkt-fix: gate not credited:' "$T/stderr" || fail "$name omitted its stderr-only refusal: $(cat "$T/stderr")"
+    fi
     if [ "$mode" = earlier-chain ]; then
       jq -e '.supersededBy == "j2"' "$TMPDIR/delegate-jobs/j1.json" >/dev/null || fail "$name lacks the supersededBy link to j2"
       ! grep -Fq 'tkt-job gate slot=fix1 job=j2 ' "$journal" || fail "$name unexpectedly journals the newest chain id"
