@@ -1547,7 +1547,7 @@ expect_refused SHIP
 [[ "$ERR" == *'outside.txt'* ]] || fail "outside-plan refusal names outside.txt: [$ERR]"
 
 # A resolved issue carrying the yard label refuses before any merge, naming
-# the issue; labels ride the same issue read as state.
+# the issue.
 setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
 printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
 printf 'plan=%s\nround=0\nclosing=Resolves #97\n' "$PLAN" >"$STATE"
