@@ -21,6 +21,15 @@ export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Switchyard Test' GIT_AUTHOR_EMAIL='switchyard-test@example.invalid'
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 export T PR_HEAD
+# The model-id check reads TKT_MODELS_FILE; the fixture is the real table
+# plus the fake ids the cases below store. tkt-verify reads the real table
+# itself for its family guard, so the claude/claude-sonnet-5-5 row keeps the
+# reverify-family refusal meaningful.
+jq '.models["state-verify-model"] = {"label": "State verify model", "backend": "test"}
+  | .models["claude/claude-sonnet-5-5"] = {"label": "Claude Sonnet 5.5 (claude)", "backend": "test"}' \
+  "$SCRIPT_DIR/../delegate/config/models.json" >"$T/models.json" \
+  || fail "fixture models table build failed"
+export TKT_MODELS_FILE="$T/models.json"
 
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash

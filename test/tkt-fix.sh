@@ -29,6 +29,16 @@ mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CACHE_HOME="$T/cache" TKT_BIN="$T/bin"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset TKT_FIX_DISPATCH
+# The model-id check reads TKT_MODELS_FILE; the fixture is the real table
+# plus the fake ids the cases below store. tkt-fix reads the real table
+# itself, so unknown-model stays refused by its delegate model-check.
+jq '.models["fix-model"] = {"label": "Fix model", "backend": "test"}
+  | .models["verify-model"] = {"label": "Verify model", "backend": "test"}
+  | .models["unknown-model"] = {"label": "Unknown model", "backend": "test"}
+  | .models["claude/claude-sonnet-5-5"] = {"label": "Claude Sonnet 5.5 (claude)", "backend": "test"}' \
+  "$SCRIPT_DIR/../delegate/config/models.json" >"$T/models.json" \
+  || fail "fixture models table build failed"
+export TKT_MODELS_FILE="$T/models.json"
 
 REAL_GIT="$(command -v git)"
 cat >"$T/bin/git" <<EOF

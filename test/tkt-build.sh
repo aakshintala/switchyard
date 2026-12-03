@@ -25,6 +25,15 @@ export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin" TKT_STOP_INBOX="$T/inbox"
 export PATH="$T/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs"
 unset DELEGATE_JOBS_DIR
+# The model-id check reads TKT_MODELS_FILE; the fixture is the real table
+# plus the fake ids the cases below store.
+jq '.models["vm"] = {"label": "Vm", "backend": "test"}
+  | .models["codex/test-model"] = {"label": "Test model", "backend": "test"}
+  | .models["codex/default-review-model"] = {"label": "Default review model", "backend": "test"}
+  | .models["cursor/default-overbuild-model"] = {"label": "Default overbuild model", "backend": "test"}' \
+  "$SCRIPT_DIR/../delegate/config/models.json" >"$T/models.json" \
+  || fail "fixture models table build failed"
+export TKT_MODELS_FILE="$T/models.json"
 
 [ -x "$REAL_BIN/tkt-job" ] || fail "real tkt-job missing"
 [ -x "$REAL_BIN/tkt-gate" ] || fail "real tkt-gate missing"
