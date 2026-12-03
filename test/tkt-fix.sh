@@ -2059,6 +2059,16 @@ bash "$TKT_STATE" "$S" set fix_round.1.verify_job dead-verify-job >/dev/null
 expect_verify_only_refused verify-only-dead-running-job 'fix slot fix1 is still open'
 bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
 
+# With no reviewed key, --verify-only needs --since for the verify's scope.
+grep -v '^reviewed=' "$S" >"$CDIR/no-reviewed.state" && cat "$CDIR/no-reviewed.state" >"$S"
+[ -z "$(bash "$TKT_STATE" "$S" get reviewed 2>/dev/null || true)" ] || fail "verify-only: could not drop reviewed"
+cp "$S" "$CDIR/before.state"; : >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only 2>&1)" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "verify-only without reviewed or --since exited $run_rc, want 2: $out"
+grep -Fq 'missing key: reviewed; pass --since' <<<"$out" || fail "verify-only without reviewed omits the --since route: $out"
+cmp -s "$CDIR/before.state" "$S" || fail "verify-only without reviewed changed state"
+! grep -Eq '^(review-pr|job)\|' "$T/calls.log" || fail "verify-only without reviewed started a job"
+
 # The recovery verifies the slot head with the given model and finishes the
 # round. The recorded verify job ended ERROR before it reviewed, so it gives no
 # verdict; the new verify replaces it and the journal names the replaced job.
@@ -2066,12 +2076,13 @@ printf '{"status":"ERROR","result":{"status":"ERROR"}}\n' >"$TMPDIR/delegate-job
 bash "$TKT_STATE" "$S" set fix_round.1.verify_job error-verify-job >/dev/null
 printf 'ok' >"$T/vermode"
 : >"$T/calls.log"; : >"$T/model-check.log"
-run_rc=0; out="$(JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" bash "$TKT" "$S" --verify-only --verify-model other-verify-model 2>"$T/stderr")" || run_rc=$?
+run_rc=0; out="$(JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" bash "$TKT" "$S" --verify-only --since "$OLD" --verify-model other-verify-model 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 0 ] || fail "verify-only exited $run_rc: $out $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$fixed_head" || fail "verify-only applies FIX-OK: $out"
 grep -Fq 'model-check other-verify-model' "$T/model-check.log" || fail "verify-only did not check its model"
 grep -Fq "review-pr|run 7 --repo switchyard --cwd $WT --head $fixed_head --model other-verify-model --verify " "$T/calls.log" \
   || fail "verify-only did not run the scoped verify at the slot head: $(cat "$T/calls.log")"
+grep -Fq -- "--since $OLD" "$T/calls.log" || fail "verify-only did not pass its --since: $(cat "$T/calls.log")"
 [ "$(grep -c '^review-pr|run ' "$T/calls.log")" = 1 ] || fail "verify-only started other than one verify"
 ! grep -q '^job|' "$T/calls.log" || fail "verify-only dispatched a fix job: $(cat "$T/calls.log")"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "verify-only added a round"

@@ -2,7 +2,7 @@
 # tkt-fix: one review-loop fix round; slot fix<max(round,fixslot)+1> keeps
 # rounds apart: tkt-job re-prints a terminal slot's digest.
 # A lane blocked before its PR resumes with tkt-job --resume <job.lane>; the resumed lane must finish its brief's push step (which opens the PR) before tkt-build --from gate. When no lane ran, use tkt-build --from lane.
-# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only) [--check] [--findings <file>]
+# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only [--since <sha>]) [--check] [--findings <file>]
 #   [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>]
 #   [--fix-model <id>] [--verify-model <id>] [--collect-verify <job id>] [--no-body]
 #   --prompt appends orchestrator context to a fresh fix job; --resume requires --prompt except for adoption below.
@@ -17,13 +17,13 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
+  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only [--since <sha>]) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
   echo "  --collect-fix <job id> recollects the stored job in the open fix slot and continues the normal round; it does not dispatch another job." >&2
   echo "  A BLOCKED passed-gate complete tree can be adopted after its hand commit is pushed; --verify --resume does not resume it." >&2
   echo "  An abnormal end (ASK, BLOCKED, ERROR, STALLED, CANCELLED) closes the slot without a round." >&2
   echo "  --resume continues an abnormal job except when adopting a BLOCKED complete tree." >&2
   echo "  --collect-verify <job id> recollects only the verify recorded for the latest tkt-fix round; it does not add a round." >&2
-  echo "  --verify-only [--verify-model <id>] starts the latest round's scoped verify when none was recorded; it does not add a round." >&2
+  echo "  --verify-only [--since <sha>] [--verify-model <id>] starts the latest round's scoped verify when none was recorded; it does not add a round." >&2
   echo "  --fix-model <id> overrides the stored model on --resume (same backend only; else start a fresh fix job); omit it to keep the stored model." >&2
   exit 2
 }
@@ -51,9 +51,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$verify_only" -eq 1 ]; then
-  # Only --verify-model and --check may accompany a verify-only recovery.
+  # Only --since, --verify-model and --check may accompany a verify-only recovery.
   [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ "$verify" -eq 0 ] && [ -z "$findings" ] \
-    && [ "${#ruling_requested[@]}" -eq 0 ] && [ -z "$since" ] \
+    && [ "${#ruling_requested[@]}" -eq 0 ] \
     && [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] || usage
   verify=1
 elif [ -n "$collect_verify_job" ]; then
@@ -1383,7 +1383,10 @@ run_scoped_verify() {
   if [ -s "$tmp/verify.err" ]; then cat "$tmp/verify.err" >&2; fi
   if [ "$vrc" -ne 0 ] && [ -z "$verify_job_id" ]; then
     t journal "tkt-fix verify not started round=$round slot=$slot head=$new_head rc=$vrc"
-    recovery_cmd="tkt-fix $(printf '%q' "$state") --verify-only [--verify-model <id>]"
+    recovery_cmd="tkt-fix $(printf '%q' "$state") --verify-only"
+    # With no reviewed key the recovery needs the same --since this run used.
+    [ -n "$reviewed" ] || recovery_cmd+=" --since $(printf '%q' "$verify_since")"
+    recovery_cmd+=" [--verify-model <id>]"
     emit "VERIFY-FAIL rc=$vrc" 1 "$(cat "$tmp/verify.out" "$tmp/verify.err")" \
       "review-pr started no verify job; fix the cause above, then run:" \
       "recovery: $recovery_cmd" ${notes[@]+"${notes[@]}"}
