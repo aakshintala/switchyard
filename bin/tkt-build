@@ -156,7 +156,7 @@ $step. tkt-state $state set head <new-head-sha>"
     step=$((step + 1))
   fi
   recover="$recover
-$step. tkt-plan $state verify"
+$step. tkt-plan $state set $plan, then tkt-plan $state verify when the ticket carries needs-plan"
   step=$((step + 1))
   recover="$recover
 $step. tkt-build $state --from $from
@@ -538,7 +538,7 @@ $(cat "$tmpd/merge-abort-err" 2>/dev/null || true)"
       fi
       journal_build "tkt-build stale recovery verify PLAN-OK"
     else
-      emit "STALE n=$n base=$base" 1 "$stat_out"
+      emit "STALE n=$n base=$base" 1 "$stat_out" "$(stale_recovery "$(git -C "$worktree" rev-parse origin/main 2>/dev/null || true)")"
     fi
   fi
 fi
