@@ -1528,13 +1528,6 @@ fix_handoff_instruction="$(printf '%s\n' \
   'Do not run `gh pr edit`.')"
 if [ "$recover_unpushed" -eq 1 ]; then
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK gate and push recovered commits for $slot" 0; fi
-  # Recovery replaces this run's dispatch, so a --resume on it never runs.
-  if [ -n "$resume" ]; then
-    rerun_mode="--verify"
-    [ -z "$since" ] || rerun_mode="$rerun_mode --since $(printf '%q' "$since")"
-    printf 'tkt-fix: warning: --resume %s was not run: this run pushes the unpushed commits of closed slot %s instead; to deliver it, rerun: tkt-fix %s %s --resume %s --prompt <file>\n' \
-      "$resume" "$slot" "$(printf '%q' "$state")" "$rerun_mode" "$(printf '%q' "$resume")" >&2
-  fi
   # Re-run the plan gate before publishing a commit left by a closed job.
   env_prefix=""
   if e="$(t get env 2>/dev/null)" && [ -n "$e" ]; then env_prefix="$e "; fi
@@ -1557,18 +1550,78 @@ if [ "$recover_unpushed" -eq 1 ]; then
     gerr="$(grep -i -m 5 -E 'error|panick' "$recovery_log" || true)"
     if [ -n "$gerr" ]; then gate_digest="$gate_digest"$'\n'"$gerr"; fi
     printf 'TKT tkt-gate FAIL rc=%s log=%s\n%s\n' "$gate_rc" "$recovery_log" "$gate_digest" >"$tmp/gate.out"
-    if [ "$grant_accepted" -eq 0 ]; then
-      round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+    if { [ "$grant_accepted" -eq 1 ] || [ -n "$resume" ]; } \
+      && [ -z "$collect_fix_job" ] && [ -z "$collect_verify_job" ] && [ "$verify_only" -eq 0 ]; then
+      # A failing recovery gate deadlocks the round: the unpushed head fails
+      # the same gate on every run, and no route reaches a job that could fix
+      # it. With a grant or --resume, dispatch a fix from the unpushed head
+      # carrying the gate-failure digest instead of stopping, and count the
+      # grant the way a normal fix dispatch does.
+      recover_slot="$knum"
+      close_slot "$knum"
+      recover_digest_file="$(mktemp "$run/$namebase$part_suffix-fix-round-$recover_slot-recovery-gate-XXXXXX")"
+      if ! {
+        printf '%s\n' "$gate_digest" && printf '\n' && cat "$findings"
+      } >"$recover_digest_file"; then
+        echo "tkt-fix: cannot write recovery gate findings: $recover_digest_file" >&2
+        exit 2
+      fi
+      if [ "$grant_accepted" -eq 1 ]; then
+        round="$grant_round"; round_granted=1; grant_dispatch=1
+      fi
+      if [ -z "$resume" ]; then
+        fixslot="$(t get fixslot 2>/dev/null || printf '0')"; case "$fixslot" in ''|*[!0-9]*) fixslot=0;; esac
+        if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
+        slot="fix$n"; knum="$n"
+        history_file="$(history_path "$knum")"
+        findings="$recover_digest_file"
+        record_round_start "$recover_new_head"
+        record_round_findings
+      else
+        if [ -n "$resume_owner" ]; then
+          slot="$resume_owner"; knum="${slot#fix}"
+          history_file="$(history_path "$knum")"
+        fi
+        recover_resume_prompt="$(mktemp "$tmp/recovery-resume-prompt-XXXXXX")"
+        if ! {
+          printf '## Recovery gate failure\n\nThe closed slot left an unpushed head that fails the plan gate. Fix the head below.\n\n' \
+            && cat "$recover_digest_file" \
+            && { [ ! -s "$prompt" ] || [ "$(tail -c 1 "$prompt" | wc -l)" -gt 0 ] || printf '\n'; } \
+            && cat "$prompt" || exit 1
+        } >"$recover_resume_prompt"; then
+          echo "tkt-fix: cannot build recovery resume prompt: $recover_resume_prompt" >&2
+          exit 2
+        fi
+        prompt="$recover_resume_prompt"
+      fi
+      echo "tkt-fix: recovery gate failed for closed slot fix$recover_slot; dispatching a fix from the unpushed head" >&2
+      recover_unpushed=0
+    else
+      printf '%s\n' "pass --ruling <comment id> or --resume <job> to dispatch a fix from the unpushed head" >>"$tmp/gate.out"
+      if [ "$grant_accepted" -eq 0 ]; then
+        round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+      fi
+      close_slot "$knum"
+      pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"
     fi
-    close_slot "$knum"
-    pass tkt-gate "$tmp/gate.out" 1 "$tmp/recovery-gate.err"
   fi
-  if ! push_out="$(git -C "$worktree" push origin "$branch" 2>&1)"; then emit "PUSH-FAIL" 1 "$push_out"; fi
-  tkt_claim_pushed_hunks "$issue" "$worktree" "$repo"
-  t set head "$recover_new_head"
-  t set fixopen 0
-  echo "tkt-fix: pushed unpushed fix job head $recover_old_head -> $recover_new_head" >&2
-else
+  if [ "$recover_unpushed" -eq 1 ]; then
+    # Recovery replaces this run's dispatch, so a --resume on a pushed
+    # recovery never runs.
+    if [ -n "$resume" ]; then
+      rerun_mode="--verify"
+      [ -z "$since" ] || rerun_mode="$rerun_mode --since $(printf '%q' "$since")"
+      printf 'tkt-fix: warning: --resume %s was not run: this run pushes the unpushed commits of closed slot %s instead; to deliver it, rerun: tkt-fix %s %s --resume %s --prompt <file>\n' \
+        "$resume" "$slot" "$(printf '%q' "$state")" "$rerun_mode" "$(printf '%q' "$resume")" >&2
+    fi
+    if ! push_out="$(git -C "$worktree" push origin "$branch" 2>&1)"; then emit "PUSH-FAIL" 1 "$push_out"; fi
+    tkt_claim_pushed_hunks "$issue" "$worktree" "$repo"
+    t set head "$recover_new_head"
+    t set fixopen 0
+    echo "tkt-fix: pushed unpushed fix job head $recover_old_head -> $recover_new_head" >&2
+  fi
+fi
+if [ "$recover_unpushed" -eq 0 ]; then
   dispatch_tmp_root="$run"
   if [ "$check_mode" -eq 1 ]; then dispatch_tmp_root="$tmp"; fi
   if [ -n "$collect_fix_job" ]; then

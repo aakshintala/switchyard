@@ -4253,6 +4253,106 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "recover-history-slot
 grep -q '^job|' "$T/calls.log" && fail "recover-history-slot dispatched another fix job"
 fi
 
+# A failing recovery gate with an accepted grant dispatches a fresh fix job
+# from the unpushed head, carrying the gate digest as its findings.
+if want recover-gate-fail-grant-dispatches; then
+setup_case recover-gate-fail-grant-dispatches
+set_closed_round 2
+fixture_commit fix.txt "round two fix" "fix: round two fix"
+A="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+write_job_record j2 "$OLD" "$A"
+record_test_round 2 "$A"
+cat >"$CDIR/plan.md" <<'EOF'
+# Plan
+
+## Files
+
+- `base.txt`
+- `fix.txt`
+
+## Gate
+
+`false`
+EOF
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+write_ruling_comment 953 'grants: round 3'
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 953 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = "1" ] || fail "recover-gate-fail-grant-dispatches exited $run_rc, want 1: $(head -n 1 <<<"$out")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FAIL rc=1' || fail "recover-gate-fail-grant-dispatches verdict missing: $(head -n 1 <<<"$out")"
+grep -q '^job|.*--slot fix4 ' "$T/calls.log" || fail "recover-gate-fail-grant-dispatches did not dispatch fix4: $(cat "$T/calls.log")"
+grep -Fq 'gatelog=' "$T/job-findings.md" || fail "recover-gate-fail-grant-dispatches findings lack the gate digest: $(cat "$T/job-findings.md")"
+grep -Fq 'P1 heading from review' "$T/job-findings.md" || fail "recover-gate-fail-grant-dispatches findings lost the round findings: $(cat "$T/job-findings.md")"
+grep -Fq 'recovery gate failed for closed slot fix2; dispatching a fix from the unpushed head' "$T/stderr" || fail "recover-gate-fail-grant-dispatches did not name its dispatch: $(cat "$T/stderr")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = "3" ] || fail "recover-gate-fail-grant-dispatches did not count round 3"
+[ "$(bash "$TKT_STATE" "$S" get grant.3)" = '953 https://github.com/switchyard/switchyard/issues/529#issuecomment-953' ] || fail "recover-gate-fail-grant-dispatches did not record grant.3"
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "recover-gate-fail-grant-dispatches did not store the fresh job in fix4"
+fi
+
+# A failing recovery gate with --resume resumes the closed slot's job with
+# the gate digest in its prompt instead of dropping the resume.
+if want recover-gate-fail-resume-dispatches; then
+setup_case recover-gate-fail-resume-dispatches
+set_closed_round 2
+fixture_commit fix.txt "round two fix" "fix: round two fix"
+A="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+write_job_record j2 "$OLD" "$A"
+record_test_round 2 "$A"
+cat >"$CDIR/plan.md" <<'EOF'
+# Plan
+
+## Files
+
+- `base.txt`
+- `fix.txt`
+
+## Gate
+
+`false`
+EOF
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+printf 'answer\n' >"$CDIR/prompt.md"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --resume j2 --prompt "$CDIR/prompt.md" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = "1" ] || fail "recover-gate-fail-resume-dispatches exited $run_rc, want 1: $(head -n 1 <<<"$out")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FAIL rc=1' || fail "recover-gate-fail-resume-dispatches verdict missing: $(head -n 1 <<<"$out")"
+grep -q '^job|.*--slot fix2.*--resume j2' "$T/calls.log" || fail "recover-gate-fail-resume-dispatches did not resume j2: $(cat "$T/calls.log")"
+grep -Fq 'Recovery gate failure' "$T/job-prompt.md" || fail "recover-gate-fail-resume-dispatches prompt lacks the recovery header: $(cat "$T/job-prompt.md")"
+grep -Fq 'gatelog=' "$T/job-prompt.md" || fail "recover-gate-fail-resume-dispatches prompt lacks the gate digest: $(cat "$T/job-prompt.md")"
+grep -q 'was not run' "$T/stderr" && fail "recover-gate-fail-resume-dispatches warned about a resume it ran: $(cat "$T/stderr")"
+fi
+
+# A failing recovery gate with neither a grant nor --resume refuses and names
+# the route to a fix dispatch from the unpushed head.
+if want recover-gate-fail-names-route; then
+setup_case recover-gate-fail-names-route
+set_closed_round 2
+fixture_commit fix.txt "round two fix" "fix: round two fix"
+A="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+write_job_record j2 "$OLD" "$A"
+record_test_round 2 "$A"
+cat >"$CDIR/plan.md" <<'EOF'
+# Plan
+
+## Files
+
+- `base.txt`
+- `fix.txt`
+
+## Gate
+
+`false`
+EOF
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = "1" ] || fail "recover-gate-fail-names-route exited $run_rc, want 1: $(head -n 1 <<<"$out")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FAIL rc=1' || fail "recover-gate-fail-names-route verdict missing: $(head -n 1 <<<"$out")"
+grep -Fq 'pass --ruling <comment id> or --resume <job> to dispatch a fix from the unpushed head' <<<"$out" || fail "recover-gate-fail-names-route did not name the fix route: $out"
+grep -q '^job|' "$T/calls.log" && fail "recover-gate-fail-names-route dispatched a fix job"
+[ "$(bash "$TKT_STATE" "$S" get round)" = "3" ] || fail "recover-gate-fail-names-route did not bump round"
+fi
+
 # A checks-only gate rc=2 after a pushed fix leaves the same slot at RECOVER.
 if want recover-checks-only-2; then
 setup_case recover-checks-only-2
