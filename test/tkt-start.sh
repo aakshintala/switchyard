@@ -14,6 +14,21 @@ mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/tktbin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/tktbin" FW_RUN="$T/fw-run"
 export PATH="$T/bin:$PATH"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t
+# The model-id check reads TKT_MODELS_FILE; the fixture is the real table
+# plus the fake ids the cases below store.
+jq '.models["sol"] = {"label": "Sol", "backend": "test"}
+  | .models["plan"] = {"label": "Plan", "backend": "test"}
+  | .models["luna"] = {"label": "Luna", "backend": "test"}
+  | .models["custom-planner"] = {"label": "Custom planner", "backend": "test"}
+  | .models["new-model"] = {"label": "New model", "backend": "test"}
+  | .models["new"] = {"label": "New", "backend": "test"}
+  | .models["old"] = {"label": "Old", "backend": "test"}
+  | .models["fixm"] = {"label": "Fixm", "backend": "test"}
+  | .models["review-model"] = {"label": "Review model", "backend": "test"}
+  | .models["X"] = {"label": "X", "backend": "test"}' \
+  "$SCRIPT_DIR/../delegate/config/models.json" >"$T/models.json" \
+  || fail "fixture models table build failed"
+export TKT_MODELS_FILE="$T/models.json"
 mkdir -p "$HOME/.agents/skills/planning/briefs"
 printf '# fixture preflight template\n' >"$HOME/.agents/skills/planning/briefs/preflight.md"
 TEMPLATE="$HOME/.agents/skills/planning/briefs/preflight.md"
@@ -1907,6 +1922,16 @@ git -C "$CLONE" rev-parse --verify -q refs/heads/tkt-start >/dev/null && fail "y
 ! grep -q '^plan-sweep|' "$T/calls.log" || fail "yard-refused: Files sweep ran"
 [ "$(grep -c 'issue view 42 --repo acme/widget --json labels' "$T/calls.log")" -eq 1 ] \
   || fail "yard-refused: labels were not read exactly once: $(cat "$T/calls.log")"
+fi
+# A --model id no row in the model table knows is refused before any state,
+# naming the nearest valid id when one differs only by a provider prefix.
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = model-unknown ]; then
+setup model-unknown ONE AGAINST
+run_start --model review=anthropic/claude-haiku-5-5
+[ "$RC" -eq 2 ] || fail "model-unknown: exit $RC, want 2"
+grep -Fq 'tkt-start: --model review=anthropic/claude-haiku-5-5: unknown model id; did you mean claude-haiku-5-5?' "$CDIR/stderr" \
+  || fail "model-unknown: stderr does not name the id and nearest: $(cat "$CDIR/stderr")"
+[ ! -e "$RUN/widget-42.state" ] || fail "model-unknown: state was written"
 fi
 
 echo "tkt-start: all cases passed"

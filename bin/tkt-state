@@ -29,6 +29,10 @@ env_words_lib="$(cd "$(dirname "$tkt_state_src")" && pwd)/lib/env-words.sh"
 if [ ! -r "$env_words_lib" ]; then echo "tkt-state: cannot read shared lib: $env_words_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$env_words_lib"
+model_known_lib="$(cd "$(dirname "$tkt_state_src")" && pwd)/lib/model-known.sh"
+if [ ! -r "$model_known_lib" ]; then echo "tkt-state: cannot read shared lib: $model_known_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$model_known_lib"
 
 locked=0
 tmpfile=""
@@ -128,6 +132,24 @@ check_env() {
     echo "tkt-state: invalid env word: $env_bad" >&2
     exit 2
   fi
+}
+
+# A model.<role> value must name a row in the model table; an empty value
+# clears the key and is allowed. Only set is checked: add appends raw lines
+# callers reconcile later. A refused write names the role, the bad id and
+# the nearest valid id when one differs only by a provider prefix.
+check_model() {
+  local model_role model_nearest model_msg model_rc
+  case "$1" in model.*) ;; *) return 0 ;; esac
+  [ -n "$2" ] || return 0
+  model_role="${1#model.}"
+  if model_nearest="$(tkt_model_known "$2")"; then return 0; fi
+  model_rc=$?
+  if [ "$model_rc" -eq 2 ]; then exit 2; fi
+  model_msg="tkt-state: --model $model_role=$2: unknown model id"
+  if [ -n "$model_nearest" ]; then model_msg="$model_msg; did you mean $model_nearest?"; fi
+  echo "$model_msg" >&2
+  exit 2
 }
 
 # Split a state line into prefix/rest at the first =; a line without = holds
@@ -334,6 +356,7 @@ case "$cmd" in
     reject_newline "$2"
     check_commit "$1" "$2"
     check_env "$1" "$2"
+    check_model "$1" "$2"
     take_lock
     old_head="<none>"
     if [ "$1" = "head" ]; then
