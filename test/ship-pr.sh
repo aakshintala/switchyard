@@ -1680,7 +1680,7 @@ expect_refused SHIP
 setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
 printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
 printf 'plan=%s\nround=0\nclosing=Resolves #4711\n' "$PLAN" >"$STATE"
-printf '%s\n' '[{"number":4711,"repository":{"nameWithOwner":"O/N"}}]' >"$ST/closing-issues-references"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
 ship --ticket-state "$STATE"; expect 0 "state Resolve in GitHub closure set proceeds"
 [ "$OUT" = "merged $MERGE_SHA" ] || fail "state Resolve in GitHub closure set merges: [$OUT]"
 grep -qF -- '--json number,title,commits,body,closingIssuesReferences' "$ST/gh.log" \
@@ -1691,23 +1691,30 @@ grep -qF -- '--json number,title,commits,body,closingIssuesReferences' "$ST/gh.l
 setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
 printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
 printf 'plan=%s\nround=0\nclosing=Refs #4711\n' "$PLAN" >"$STATE"
-printf '%s\n' '[{"number":4711,"repository":{"nameWithOwner":"O/N"}}]' >"$ST/closing-issues-references"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
 ship --allow-commit-closes --ticket-state "$STATE"; expect 5 "GitHub closure outside state intent refuses"
 expect_refused BODY
 [[ "$OUT" == *"GitHub would close issue #4711"* ]] || fail "closure refusal prints issue #4711: [$OUT]"
 no_merge "GitHub closure outside state intent"
 
+# Every Resolves issue in state counts, not only the last one.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #4711, #4712\n' "$PLAN" >"$STATE"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}},{"number":4712,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship --ticket-state "$STATE"; expect 0 "two state Resolves in GitHub closure set proceed"
+
 # A closure reference to another repository does not count against this PR.
 setup
 printf 'Issue #4711 is only mentioned as context.\n' >"$ST/body"
-printf '%s\n' '[{"number":4711,"repository":{"nameWithOwner":"other/repo"}}]' >"$ST/closing-issues-references"
+printf '%s\n' '[{"number":4711,"repository":{"name":"repo","owner":{"login":"other"}}}]' >"$ST/closing-issues-references"
 ship; expect 0 "cross-repo GitHub closure reference is ignored"
 [ "$OUT" = "merged $MERGE_SHA" ] || fail "cross-repo GitHub closure reference still merges: [$OUT]"
 
 # Without ticket state, a line-anchored Fixes line in the body is the intended set.
 setup
 printf 'fixes #4711\n' >"$ST/body"
-printf '%s\n' '[{"number":4711,"repository":{"nameWithOwner":"O/N"}}]' >"$ST/closing-issues-references"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
 ship; expect 0 "body Fixes in GitHub closure set proceeds without state"
 [ "$OUT" = "merged $MERGE_SHA" ] || fail "body Fixes in GitHub closure set merges: [$OUT]"
 

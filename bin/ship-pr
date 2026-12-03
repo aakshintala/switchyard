@@ -588,11 +588,12 @@ else
   closes_intended="$(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?(resolves|fixes|closes)[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$pr_body" \
     | grep -Eo '[0-9]+' || true)"
 fi
+closes_intended="$(printf '%s' "$closes_intended" | tr '\n' ' ')"
 github_closures="$(jq -cer --arg repo "$repo" '
   .closingIssuesReferences as $refs
   | if ($refs | type) != "array" then error("closingIssuesReferences is not an array")
-    elif any($refs[]; (type != "object") or ((.number | type) != "number") or ((.repository.nameWithOwner | type) != "string")) then error("invalid closing issue reference")
-    else [$refs[] | select((.repository.nameWithOwner | ascii_downcase) == ($repo | ascii_downcase)) | .number] | unique
+    elif any($refs[]; (type != "object") or ((.number | type) != "number") or ((.repository.name | type) != "string") or ((.repository.owner.login | type) != "string")) then error("invalid closing issue reference")
+    else [$refs[] | select(((.repository.owner.login + "/" + .repository.name) | ascii_downcase) == ($repo | ascii_downcase)) | .number] | unique
     end
 ' <<<"$closes_json")" || die 2 "cannot read PR $pr GitHub closure set"
 while IFS= read -r referenced_issue; do
