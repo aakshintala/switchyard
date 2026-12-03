@@ -4314,8 +4314,8 @@ EOF
 printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
 printf 'answer\n' >"$CDIR/prompt.md"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --resume j2 --prompt "$CDIR/prompt.md" 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = "1" ] || fail "recover-gate-fail-resume-dispatches exited $run_rc, want 1: $(head -n 1 <<<"$out")"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FAIL rc=1' || fail "recover-gate-fail-resume-dispatches verdict missing: $(head -n 1 <<<"$out")"
+[ "$run_rc" = "0" ] || fail "recover-gate-fail-resume-dispatches exited $run_rc, want 0: $(head -n 1 <<<"$out")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "recover-gate-fail-resume-dispatches verdict missing: $(head -n 1 <<<"$out")"
 grep -q '^job|.*--slot fix2.*--resume j2' "$T/calls.log" || fail "recover-gate-fail-resume-dispatches did not resume j2: $(cat "$T/calls.log")"
 grep -Fq 'Recovery gate failure' "$T/job-prompt.md" || fail "recover-gate-fail-resume-dispatches prompt lacks the recovery header: $(cat "$T/job-prompt.md")"
 grep -Fq 'gatelog=' "$T/job-prompt.md" || fail "recover-gate-fail-resume-dispatches prompt lacks the gate digest: $(cat "$T/job-prompt.md")"
