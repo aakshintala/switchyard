@@ -1649,6 +1649,8 @@ bash "$TKT_STATE" "$S" set plan_verdict_base "" || fail "clear plan verdict base
 run_build
 [ "$RC" -eq 1 ] || fail "missing verdict refusal exits 1"
 expect_verdict "TKT tkt-build VERDICT-REFUSED verdict=none log=*" "missing verdict refusal"
+grep -Fq "Repair command: tkt-plan $S set " <<<"$OUT" || fail "missing verdict refusal names the tkt-plan set repair: $OUT"
+grep -q -- '--no-verifier' <<<"$OUT" && fail "missing verdict repair never names --no-verifier"
 grep -q '^job|' "$T/calls.log" && fail "missing verdict refusal dispatches no tkt-job"
 setup_case verdict-no-verifier
 bash "$TKT_STATE" "$S" set plan_verdict "" || fail "clear no-verifier verdict"
