@@ -72,7 +72,7 @@
 #        Step 2 checks title and commit closure keywords against the state `closing`
 #        value; without ticket state, line-anchored Resolves/Fixes/Closes lines in
 #        the body define intended closures. GitHub's `closingIssuesReferences`
-#        must contain no other same-repo issue; PR body text supplies no other
+#        must contain no other issue, in any repo; PR body text supplies no other
 #        process or authorization. --allow-commit-closes only relaxes pr-closes
 #        commit matches; it does not bypass this closure-set check. A title match
 #        still exits 5; without the flag every stray title or commit match exits 5.
@@ -580,29 +580,34 @@ case "$rc" in
   *) die_after_ready 1 "pr-closes failed (exit $rc)" ;;
 esac
 
-closes_intended=""
+# Intended closures as lowercase owner/name#N; a bare #N names this repo.
+closes_ref='([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+'
 if [ -n "$ticket_state" ]; then
-  closes_intended="$(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?resolves[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$ticket_closing" \
-    | grep -Eo '[0-9]+' || true)"
+  closes_lines="$(grep -Eio "^[[:space:]]*([-*][[:space:]]*)?resolves[[:space:]]+$closes_ref([[:space:]]*,[[:space:]]*$closes_ref)*" <<<"$ticket_closing" || true)"
 else
-  closes_intended="$(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?(resolves|fixes|closes)[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$pr_body" \
-    | grep -Eo '[0-9]+' || true)"
+  closes_lines="$(grep -Eio "^[[:space:]]*([-*][[:space:]]*)?(resolves|fixes|closes)[[:space:]]+$closes_ref([[:space:]]*,[[:space:]]*$closes_ref)*" <<<"$pr_body" || true)"
 fi
-closes_intended="$(printf '%s' "$closes_intended" | tr '\n' ' ')"
-github_closures="$(jq -cer --arg repo "$repo" '
+closes_intended=" "
+while IFS= read -r intended_ref; do
+  [ -n "$intended_ref" ] || continue
+  case "$intended_ref" in "#"*) intended_ref="$repo$intended_ref" ;; esac
+  closes_intended="$closes_intended$(printf '%s' "$intended_ref" | tr '[:upper:]' '[:lower:]') "
+done < <(grep -Eo "$closes_ref" <<<"$closes_lines" || true)
+# Every reference counts, in any repo: GitHub closes cross-repo issues too.
+github_closures="$(jq -cer '
   .closingIssuesReferences as $refs
   | if ($refs | type) != "array" then error("closingIssuesReferences is not an array")
     elif any($refs[]; (type != "object") or ((.number | type) != "number") or ((.repository.name | type) != "string") or ((.repository.owner.login | type) != "string")) then error("invalid closing issue reference")
-    else [$refs[] | select(((.repository.owner.login + "/" + .repository.name) | ascii_downcase) == ($repo | ascii_downcase)) | .number] | unique
+    else [$refs[] | ((.repository.owner.login + "/" + .repository.name) | ascii_downcase) + "#" + (.number | tostring)] | unique
     end
 ' <<<"$closes_json")" || die 2 "cannot read PR $pr GitHub closure set"
 while IFS= read -r referenced_issue; do
   [ -n "$referenced_issue" ] || continue
-  case " $closes_intended " in
+  case "$closes_intended" in
     *" $referenced_issue "*) ;;
     *)
-      printf 'GitHub would close issue #%s\n' "$referenced_issue"
-      refuse BODY "GitHub would close issue #$referenced_issue, which this PR does not resolve; reword the PR title or body, or use Refs #$referenced_issue" ready-only
+      printf 'GitHub would close issue %s\n' "$referenced_issue"
+      refuse BODY "GitHub would close issue $referenced_issue, which this PR does not resolve; reword the PR title or body, or use Refs" ready-only
       ;;
   esac
 done < <(jq -r '.[]' <<<"$github_closures")

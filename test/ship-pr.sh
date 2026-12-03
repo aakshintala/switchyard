@@ -1694,7 +1694,7 @@ printf 'plan=%s\nround=0\nclosing=Refs #4711\n' "$PLAN" >"$STATE"
 printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
 ship --allow-commit-closes --ticket-state "$STATE"; expect 5 "GitHub closure outside state intent refuses"
 expect_refused BODY
-[[ "$OUT" == *"GitHub would close issue #4711"* ]] || fail "closure refusal prints issue #4711: [$OUT]"
+[[ "$OUT" == *"GitHub would close issue o/n#4711"* ]] || fail "closure refusal prints issue #4711: [$OUT]"
 no_merge "GitHub closure outside state intent"
 
 # Every Resolves issue in state counts, not only the last one.
@@ -1704,12 +1704,24 @@ printf 'plan=%s\nround=0\nclosing=Resolves #4711, #4712\n' "$PLAN" >"$STATE"
 printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}},{"number":4712,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
 ship --ticket-state "$STATE"; expect 0 "two state Resolves in GitHub closure set proceed"
 
-# A closure reference to another repository does not count against this PR.
+# GitHub closes cross-repo issues too: an unintended one refuses.
 setup
 printf 'Issue #4711 is only mentioned as context.\n' >"$ST/body"
 printf '%s\n' '[{"number":4711,"repository":{"name":"repo","owner":{"login":"other"}}}]' >"$ST/closing-issues-references"
-ship; expect 0 "cross-repo GitHub closure reference is ignored"
-[ "$OUT" = "merged $MERGE_SHA" ] || fail "cross-repo GitHub closure reference still merges: [$OUT]"
+ship; expect 5 "unintended cross-repo GitHub closure refuses"
+expect_refused BODY
+[[ "$OUT" == *"GitHub would close issue other/repo#4711"* ]] || fail "cross-repo refusal names other/repo#4711: [$OUT]"
+no_merge "unintended cross-repo GitHub closure"
+
+# A cross-repo issue the body resolves by full name proceeds; the same number here does not match it.
+setup
+printf 'Resolves other/repo#4711\n' >"$ST/body"
+printf '%s\n' '[{"number":4711,"repository":{"name":"repo","owner":{"login":"other"}}}]' >"$ST/closing-issues-references"
+ship; expect 0 "intended cross-repo GitHub closure proceeds"
+setup
+printf 'Resolves other/repo#4711\n' >"$ST/body"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship; expect 5 "a cross-repo Resolves does not cover this repo's issue"
 
 # Without ticket state, a line-anchored Fixes line in the body is the intended set.
 setup
