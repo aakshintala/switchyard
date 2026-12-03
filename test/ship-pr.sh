@@ -1546,6 +1546,27 @@ ship --ticket-state "$STATE"; nothing_ran "outside-plan path missing from state"
 expect_refused SHIP
 [[ "$ERR" == *'outside.txt'* ]] || fail "outside-plan refusal names outside.txt: [$ERR]"
 
+# A resolved issue carrying the yard label refuses before any merge, naming
+# the issue.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #97\n' "$PLAN" >"$STATE"
+printf '%s' '{"state":"OPEN","labels":[{"name":"yard"}],"body":"","createdAt":"2026-11-04T00:00:00Z","comments":[]}' >"$ST/ticket-97.json"
+: >"$ST/body"
+ship --ticket-state "$STATE"; nothing_ran "yard-labelled Resolves issue refuses"
+expect_refused YARD
+[[ "$ERR" == *'#97'* && "$ERR" == *'yard'* ]] || fail "yard refusal names #97 and yard: [$ERR]"
+grep -q -- '--json state,labels' "$ST/gh.log" || fail "yard check reads labels with state"
+
+# A resolved issue without the yard label still merges.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #97\n' "$PLAN" >"$STATE"
+printf '%s' '{"state":"OPEN","labels":[{"name":"docs"}],"body":"","createdAt":"2026-11-04T00:00:00Z","comments":[]}' >"$ST/ticket-97.json"
+: >"$ST/body"
+ship --ticket-state "$STATE"; expect 0 "unlabelled Resolves issue merges"
+[ "$OUT" = "merged $MERGE_SHA" ] || fail "unlabelled Resolves issue merges: [$OUT]"
+
 # ===== merge and cleanup
 setup; echo true >"$ST/draft"
 cd "$T" || fail "cd out"
