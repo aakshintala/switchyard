@@ -122,6 +122,10 @@ if [ ! -r "$model_family_lib" ]; then echo "tkt-start: cannot read shared lib: $
 models_file="$script_dir/../delegate/config/models.json"
 # shellcheck disable=SC1090
 . "$model_family_lib"
+model_known_lib="$script_dir/lib/model-known.sh"
+if [ ! -r "$model_known_lib" ]; then echo "tkt-start: cannot read shared lib: $model_known_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$model_known_lib"
 tkt_refuse_inside_delegate tkt-start
 pool_has_bare_model() {
   local model="$1" pool="$script_dir/lib/pool.md" line remaining before after
@@ -158,6 +162,12 @@ for m in ${models[@]+"${models[@]}"}; do
   model_id="${m#*=}"
   if { [[ "$model_id" == openai/* ]] || [[ "$model_id" == fiber/codex/* ]]; } && ! [[ "$model_id" =~ :[^/]+$ ]] && ! pool_has_bare_model "$model_id"; then
     echo "tkt-start: --model role '$model_role' requires an effort suffix (e.g. :medium)" >&2
+    exit 2
+  fi
+  if ! nearest_model="$(tkt_model_known "$model_id")"; then
+    known_msg="tkt-start: --model $model_role=$model_id: unknown model id"
+    if [ -n "$nearest_model" ]; then known_msg="$known_msg; did you mean $nearest_model?"; fi
+    echo "$known_msg" >&2
     exit 2
   fi
 done

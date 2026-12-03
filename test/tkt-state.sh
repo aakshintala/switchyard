@@ -683,5 +683,29 @@ cmp -s "$T/env-bad.expected" "$BAD_ES" || fail "rejected env writes leave the st
   bad="$(check_env_words '* A=1')" && fail "a bare glob word is refused"
   [ "$bad" = '*' ] || fail "a bare glob word is named as written, not expanded: $bad"
 ) || exit 1
+# set model.<role> refuses an id no row in the model table knows, naming the
+# nearest valid id when one differs only by a provider prefix. A refused
+# write leaves the state file unchanged.
+MSK="$T/model-known.state"
+bash "$TKT" "$MSK" set model.review claude-haiku-5-5 || fail "set of a known model id exits 0"
+bash "$TKT" "$MSK" set model.verify claude-sonnet-5-5:high || fail "set of a claude effort id exits 0"
+bash "$TKT" "$MSK" set model.lane fiber/codex/gpt-6-luna:xhigh || fail "set of a known fiber effort id exits 0"
+bash "$TKT" "$MSK" set model.review '' || fail "set of an empty model value clears the key"
+cp "$MSK" "$T/model-known.expected"
+bash "$TKT" "$MSK" set model.review anthropic/claude-haiku-5-5 2>"$T/err-model-known.txt" && fail "set model.review with anthropic/ prefix exits non-zero"
+[ "$?" = "2" ] || fail "set model.review with anthropic/ prefix exits 2"
+grep -Fxq 'tkt-state: model.review anthropic/claude-haiku-5-5: unknown model id; did you mean claude-haiku-5-5?' "$T/err-model-known.txt" \
+  || fail "refused anthropic/ id names the id and the nearest valid id"
+cmp -s "$T/model-known.expected" "$MSK" || fail "refused anthropic/ write leaves the state file unchanged"
+bash "$TKT" "$MSK" set model.review fiber/anthropic/claude-haiku-5-5 2>"$T/err-model-known-fiber.txt" && fail "set model.review with fiber/anthropic/ prefix exits non-zero"
+[ "$?" = "2" ] || fail "set model.review with fiber/anthropic/ prefix exits 2"
+grep -Fxq 'tkt-state: model.review fiber/anthropic/claude-haiku-5-5: unknown model id; did you mean claude-haiku-5-5?' "$T/err-model-known-fiber.txt" \
+  || fail "refused fiber/anthropic/ id names the nearest valid id"
+cmp -s "$T/model-known.expected" "$MSK" || fail "refused fiber/anthropic/ write leaves the state file unchanged"
+bash "$TKT" "$MSK" set model.lane nosuch/model 2>"$T/err-model-known-none.txt" && fail "set model.lane with an unknown id exits non-zero"
+[ "$?" = "2" ] || fail "set model.lane with an unknown id exits 2"
+grep -Fxq 'tkt-state: model.lane nosuch/model: unknown model id' "$T/err-model-known-none.txt" \
+  || fail "refused unknown id with no known stripped form names the id without a suggestion"
+cmp -s "$T/model-known.expected" "$MSK" || fail "refused unknown id leaves the state file unchanged"
 
 echo "tkt-state: all cases passed"

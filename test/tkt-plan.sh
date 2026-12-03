@@ -22,6 +22,13 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin"
 unset DELEGATE_JOBS_DIR
+# The model-id check reads TKT_MODELS_FILE; the fixture is the real table
+# plus the fake ids the cases below store.
+jq '.models["test-model"] = {"label": "Test model", "backend": "test"}
+  | .models["test-planner"] = {"label": "Test planner", "backend": "test"}' \
+  "$SCRIPT_DIR/../delegate/config/models.json" >"$T/models.json" \
+  || fail "fixture models table build failed"
+export TKT_MODELS_FILE="$T/models.json"
 
 # Files entries expose their read/write mark as a second parser field. A
 # missing marker is a write, and the default pathspec mode still includes all.
