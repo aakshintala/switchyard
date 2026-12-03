@@ -1840,7 +1840,10 @@ fi
 if [ "$recover_unpushed" -ne 1 ] && [ "$gate_retry_credited" -ne 1 ]; then
   credit_reason=""
   credit_job="$(t get "job.$slot" 2>/dev/null || true)"
-  if [ -z "$gate_cmd" ]; then
+  # A scoped Fix gate is not the plan Gate; tkt-ship ignores scoped credits, so say so plainly.
+  if [ "$fix_gate_rc" -eq 0 ]; then
+    printf 'tkt-fix: scoped Fix gate ran; no full-Gate credit (informational; CI and review gate the merge)\n' >&2
+  elif [ -z "$gate_cmd" ]; then
     credit_reason="expected gate command is empty"
   elif [ -z "$credit_job" ]; then
     credit_reason="job id is missing for slot $slot"
