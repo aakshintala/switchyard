@@ -210,7 +210,7 @@ run_drive
 [ "$RC" -eq 5 ] || fail "missing plan should report NEEDS-PLAN with reserved rc 5 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
 printf 'TKT tkt-drive NEEDS-PLAN\n' >"$CASE_DIR/expected.out"
 cmp -s "$CASE_DIR/expected.out" "$OUT" || fail "missing plan verdict mismatch: $(cat "$OUT")"
-printf 'NEEDS-PLAN is not a block: write the plan from the ticket; run the planner and one advisory Verifier round only when the ticket has the `needs-plan` label. Otherwise use `tkt-plan <state> set <plan> --no-verifier`; a diagnostic-first flake ticket writes its diagnosis as that plan. Then rerun tkt-drive.\n' >"$CASE_DIR/expected.err"
+printf 'NEEDS-PLAN is not a block: write the plan from the ticket; run the planner and one advisory Verifier round only when the ticket has the `needs-plan` label. Otherwise use `tkt-plan <state> set <plan>`; a diagnostic-first flake ticket writes its diagnosis as that plan. Then rerun tkt-drive.\n' >"$CASE_DIR/expected.err"
 cmp -s "$CASE_DIR/expected.err" "$ERR" || fail "missing plan next step mismatch: $(cat "$ERR")"
 grep -q ' tkt-drive NEEDS-PLAN trigger=state$' "${STATE%.state}.journal" || fail 'missing plan verdict was not journaled'
 assert_no_merge
