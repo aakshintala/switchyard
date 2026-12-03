@@ -1869,6 +1869,7 @@ run_start
 want "PREFLIGHT core=2" 1 label-read-fail
 grep -q '^tkt-job|.*--slot preflight ' "$T/calls.log" \
   || fail "label-read-fail: did not dispatch preflight"
+rm -f "$T/labels-read-fail"
 fi
 
 # --no-preflight is a no-op: needs-plan still runs preflight.
