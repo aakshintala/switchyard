@@ -144,7 +144,9 @@ ship_repair_hint() {
       if [ "$1" = pr ]; then
         local plan outcome repo branch lookup pr_json pr_count pr_number
         plan="$(tkt get plan 2>/dev/null || true)"
-        outcome="$(plan_outcome "$plan" 2>/dev/null || true)"
+        # A missing plan must not reach awk, which would then block reading stdin.
+        outcome=""
+        [ -z "$plan" ] || [ ! -f "$plan" ] || outcome="$(plan_outcome "$plan" 2>/dev/null </dev/null || true)"
         if [ "$outcome" = measurement ]; then
           repo="$(tkt get repo 2>/dev/null || true)"
           branch="$(tkt get branch 2>/dev/null || true)"
