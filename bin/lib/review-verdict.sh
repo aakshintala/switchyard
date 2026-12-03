@@ -18,9 +18,16 @@ review_comment_rows() {
 
 review_header_value() {
   local field="$1" header="$2"
+  # Review-mode headers carry the collect run id between the patch-id and
+  # the head (review-pr: patch-id <p>, run <r>, head <h>[, ...]); headers
+  # without one predate run ids and still parse. Verify-mode headers never
+  # carry a run id, so verify pooling reads exactly as before.
   case "$field" in
-    patch-id) printf '%s' "$header" | sed -n 's/^review-pr: patch-id \([^,]*\), head .*/\1/p' ;;
-    head) printf '%s' "$header" | sed -n 's/^review-pr: patch-id [^,]*, head \([0-9a-f]\{40\}\).*/\1/p' ;;
+    patch-id) printf '%s' "$header" | sed -n 's/^review-pr: patch-id \([^,]*\), .*/\1/p' ;;
+    head) printf '%s' "$header" | sed -n \
+      -e 's/^review-pr: patch-id [^,]*, run [^,]*, head \([0-9a-f]\{40\}\).*/\1/p' \
+      -e 's/^review-pr: patch-id [^,]*, head \([0-9a-f]\{40\}\).*/\1/p' ;;
+    run) printf '%s' "$header" | sed -n 's/^review-pr: patch-id [^,]*, run \([^,]*\), head .*/\1/p' ;;
     since) printf '%s' "$header" | sed -n 's/.*,[[:space:]]since[[:space:]]\([0-9a-f]\{40\}\)\(,.*\)\{0,1\}$/\1/p' ;;
     *) return 2 ;;
   esac
@@ -29,17 +36,34 @@ review_header_value() {
 # review_verdict REPO PR PATCH_ID: print the newest trusted review-pr verdict for
 # the patch-id. On FIX-INCOMPLETE, return readable P3 findings from that comment.
 review_verdict() {
-  local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64
+  local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64 latest_head latest_since latest_run
   local -a axis_list=()
   rows="$(review_comment_rows "$repo" "$pr")" || return 1
   tab="$(printf '\t')"
   last="$(printf '%s\n' "$rows" \
-    | { grep -E "^.*${tab}review-pr: patch-id ${reviewed_pid}, head [0-9a-f]{40}(,.*)?${tab}" || true; } \
+    | { grep -E "^.*${tab}review-pr: patch-id ${reviewed_pid}, (run [^,]*, )?head [0-9a-f]{40}(,.*)?${tab}" || true; } \
     | tail -n 1)"
   [ -n "$last" ] || { printf 'missing'; return 0; }
   IFS=$'\t' read -r created id header latest_body64 <<<"$last"
+  latest_head="$(review_header_value head "$header")"
+  latest_since="$(review_header_value since "$header")"
+  latest_run="$(review_header_value run "$header")"
   body64="$(printf '%s\n' "$rows" | while IFS="$tab" read -r row_created row_id row_header row_body64; do
-    if [ "$row_header" = "$header" ]; then printf '%s\n' "$row_body64"; fi
+    if [ -z "$latest_run" ]; then
+      # A header with no run id predates run ids: pool exactly as before,
+      # by the whole header line.
+      if [ "$row_header" = "$header" ]; then printf '%s\n' "$row_body64"; fi
+    else
+      # A later full run on the same head supersedes earlier ones: pool only
+      # the comments of the newest run. Split comments of one run share the
+      # same patch-id, run, head and since, so they still pool; a verify
+      # comment (which carries a since and no run) never joins a review run.
+      [ "$(review_header_value patch-id "$row_header")" = "$reviewed_pid" ] || continue
+      [ "$(review_header_value head "$row_header")" = "$latest_head" ] || continue
+      [ "$(review_header_value since "$row_header")" = "$latest_since" ] || continue
+      [ "$(review_header_value run "$row_header")" = "$latest_run" ] || continue
+      printf '%s\n' "$row_body64"
+    fi
   done)"
   parsed="$(jq -nr --arg body64 "$body64" '
     ($body64 | split("\n") | map(@base64d) | join("\n") | split("\n")) as $lines |
