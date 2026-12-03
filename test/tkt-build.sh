@@ -1064,6 +1064,9 @@ bash "$TKT_STATE" "$S" set plan_verdict_base "$(cat "$CDIR/main0")" || fail "sta
 run_build
 [ "$RC" -eq 1 ] || fail "stale exits 1 (rc=$RC)"
 expect_verdict "TKT tkt-build STALE n=1 base=* log=*" "stale"
+grep -F -q "1. git -C " <<<"$OUT" || fail "stale: lane-phase STALE prints the merge recovery: $OUT"
+grep -F -q "tkt-build $S --from lane" <<<"$OUT" || fail "stale: lane-phase recovery reruns from lane: $OUT"
+grep -F -q "verify when the ticket carries needs-plan" <<<"$OUT" || fail "stale: recovery names tkt-plan set then verify: $OUT"
 grep -q "src/a.txt" <<<"$OUT" || fail "stale: the digest names the changed file"
 grep -q "^run|" "$T/calls.log" && fail "stale: the lane never dispatches"
 
@@ -1979,7 +1982,7 @@ grep -q 'tkt-build stale recovery merge-abort' "$CDIR/tkt.journal" || fail "gate
 [ -z "$(git -C "$WT" status --porcelain)" ] || fail "gate-conflict: abort leaves a clean worktree"
 [ ! -e "$WT/.git/MERGE_HEAD" ] || fail "gate-conflict: merge state is cleared"
 grep -F -q "3. set the Base: line in $CDIR/plan.md to Base: $(git -C "$WT" rev-parse origin/main)" <<<"$OUT" || fail "gate-conflict: step 3 names the plan Base edit with the new sha: $OUT"
-grep -F -q "4. tkt-plan $S verify" <<<"$OUT" || fail "gate-conflict: step 4 re-verifies the plan: $OUT"
+grep -F -q "4. tkt-plan $S set " <<<"$OUT" || fail "gate-conflict: step 4 re-verifies the plan: $OUT"
 grep -F -q "5. tkt-build $S --from gate" <<<"$OUT" || fail "gate-conflict: step 5 reruns the build: $OUT"
 grep -F -q "tkt-state $S set head" <<<"$OUT" && fail "gate-conflict: no stored head, so no head step: $OUT"
 grep -q "^gate|" "$T/calls.log" && fail "gate-conflict: the gate never runs"
@@ -2058,7 +2061,7 @@ grep -F -q "1. git -C $WT merge origin/main" <<<"$OUT" || fail "gate-conflict-re
 grep -F -q "2. git -C $WT push origin tkt-528" <<<"$OUT" || fail "gate-conflict-recover: step 2 pushes the merged branch plainly: $OUT"
 grep -F -q "3. set the Base: line in $CDIR/plan.md to Base: " <<<"$OUT" || fail "gate-conflict-recover: step 3 names the plan Base edit: $OUT"
 grep -F -q "4. tkt-state $S set head <new-head-sha>" <<<"$OUT" || fail "gate-conflict-recover: step 4 refreshes the stored head: $OUT"
-grep -F -q "5. tkt-plan $S verify" <<<"$OUT" || fail "gate-conflict-recover: step 5 re-verifies the plan: $OUT"
+grep -F -q "5. tkt-plan $S set " <<<"$OUT" || fail "gate-conflict-recover: step 5 re-verifies the plan: $OUT"
 grep -F -q "then finish the merge with git -C $WT commit before step 2" <<<"$OUT" || fail "gate-conflict-recover: the commit step targets the worktree: $OUT"
 grep -F -q "6. tkt-build $S --from gate" <<<"$OUT" || fail "gate-conflict-recover: step 6 reruns the build: $OUT"
 git -C "$WT" merge origin/main >/dev/null 2>&1 || true
