@@ -371,6 +371,20 @@ grep -Eq '^(1|1\.0)$' "$T/sleeps" || fail "jitter never reaches 1.0"
 # a directory path is not a file on main, so it reports new.
 out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" $CLAIM sub 2>/dev/null)" || fail "dir claim exits 0"
 [ "$out" = "$(printf 'GRANT sub new\nfile-claim: 1 granted, 0 refused')" ] || fail "dir reports new: $out"
+# The slash form is a tree on main too (git cat-file -t says tree), so also new.
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" $CLAIM sub/ 2>/dev/null)" || fail "dir/ claim exits 0"
+[ "$out" = "$(printf 'GRANT sub/ new\nfile-claim: 1 granted, 0 refused')" ] || fail "dir/ reports new: $out"
+
+# --- a suffix that is not one START-END range is part of the path ------------
+# a.txt:12-8-10 has two hyphens, so it is not a range of a.txt: it neither
+# overlaps another lane's a.txt:1-20 nor counts as a.txt existing on main.
+R="$(fresh)"
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4300 --paths --worktree t:4300 --repo test/repo a.txt:1-20 2>"$T/e-range-holder")" \
+  || fail "range holder claim exits 0: $(cat "$T/e-range-holder")"
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4301 --paths --worktree t:4301 --repo test/repo a.txt:12-8-10 a.txt:12-8 a.txt:8-12 2>"$T/e-range-parse")" \
+  || fail "range parse claim exits 0: $(cat "$T/e-range-parse")"
+[ "$out" = "$(printf 'GRANT a.txt:12-8-10 new\nGRANT a.txt:12-8 new\nOVERLAP a.txt:8-12 lane:fiber-4300\nGRANT a.txt:8-12 exists\nfile-claim: 3 granted, 0 refused')" ] \
+  || fail "only a START-END suffix with START <= END is a range: $out"
 
 # --- PR overlap is advisory, including draft PRs -----------------------------
 R="$(fresh)"
