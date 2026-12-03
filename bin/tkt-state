@@ -139,14 +139,11 @@ check_env() {
 # callers reconcile later. A refused write names the role, the bad id and
 # the nearest valid id when one differs only by a provider prefix.
 check_model() {
-  local model_role model_nearest model_msg model_rc
+  local model_nearest model_msg
   case "$1" in model.*) ;; *) return 0 ;; esac
   [ -n "$2" ] || return 0
-  model_role="${1#model.}"
   if model_nearest="$(tkt_model_known "$2")"; then return 0; fi
-  model_rc=$?
-  if [ "$model_rc" -eq 2 ]; then exit 2; fi
-  model_msg="tkt-state: --model $model_role=$2: unknown model id"
+  model_msg="tkt-state: $1 $2: unknown model id"
   if [ -n "$model_nearest" ]; then model_msg="$model_msg; did you mean $model_nearest?"; fi
   echo "$model_msg" >&2
   exit 2

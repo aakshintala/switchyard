@@ -165,8 +165,6 @@ for m in ${models[@]+"${models[@]}"}; do
     exit 2
   fi
   if ! nearest_model="$(tkt_model_known "$model_id")"; then
-    known_rc=$?
-    if [ "$known_rc" -eq 2 ]; then exit 2; fi
     known_msg="tkt-start: --model $model_role=$model_id: unknown model id"
     if [ -n "$nearest_model" ]; then known_msg="$known_msg; did you mean $nearest_model?"; fi
     echo "$known_msg" >&2
