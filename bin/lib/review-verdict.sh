@@ -37,8 +37,8 @@ review_header_value() {
 # the patch-id. On FIX-INCOMPLETE, return readable P3 findings from that comment.
 review_verdict() {
   local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64 latest_head latest_since latest_run
-  local row_run run_axes carries_standards carries_spec run_index run_position i latest_standards_run latest_spec_run latest_standards_position latest_spec_position
-  local -a axis_list=() run_ids=() run_standards_position=() run_specs_position=()
+  local row_run run_axes carries_standards carries_spec run_index run_position i latest_standards_run latest_spec_run latest_standards_position latest_spec_position standards_body64 spec_body64 parse_body64 parse_axis parsed_verdicts parsed_axes axis_entry parse_index
+  local -a axis_list=() run_ids=() run_standards_position=() run_specs_position=() parse_body_list=() parse_axis_list=() parsed_verdict_list=()
   rows="$(review_comment_rows "$repo" "$pr")" || return 1
   tab="$(printf '\t')"
   last="$(printf '%s\n' "$rows" \
@@ -104,21 +104,41 @@ review_verdict() {
       fi
     done
 
-    # Pool each selected run once, including all of its split comments. An
-    # overbuild-only newest run cannot hide the latest standards or spec run.
-    body64="$(printf '%s\n' "$rows" | while IFS="$tab" read -r row_created row_id row_header row_body64; do
+    # Pool each selected run separately by gating axis, including all of its
+    # split comments. A run selected for both axes is parsed once per axis so
+    # an older run's verdict for the other axis cannot leak through.
+    standards_body64=""
+    spec_body64=""
+    while IFS="$tab" read -r row_created row_id row_header row_body64; do
       [ "$(review_header_value patch-id "$row_header")" = "$reviewed_pid" ] || continue
       [ "$(review_header_value head "$row_header")" = "$latest_head" ] || continue
       [ "$(review_header_value since "$row_header")" = "$latest_since" ] || continue
       row_run="$(review_header_value run "$row_header")"
       [ -n "$row_run" ] || continue
-      if { [ -n "$latest_standards_run" ] && [ "$row_run" = "$latest_standards_run" ]; } \
-        || { [ -n "$latest_spec_run" ] && [ "$row_run" = "$latest_spec_run" ]; }; then
-        printf '%s\n' "$row_body64"
+      if [ -n "$latest_standards_run" ] && [ "$row_run" = "$latest_standards_run" ]; then
+        standards_body64="${standards_body64}${standards_body64:+$'\n'}$row_body64"
       fi
-    done)"
+      if [ -n "$latest_spec_run" ] && [ "$row_run" = "$latest_spec_run" ]; then
+        spec_body64="${spec_body64}${spec_body64:+$'\n'}$row_body64"
+      fi
+    done <<<"$rows"
   fi
-  parsed="$(jq -nr --arg body64 "$body64" '
+  if [ -n "$latest_run" ]; then
+    for axis in standards spec; do
+      if [ "$axis" = standards ]; then parse_body64="$standards_body64"; else parse_body64="$spec_body64"; fi
+      [ -n "$parse_body64" ] || continue
+      parse_body_list+=("$parse_body64")
+      parse_axis_list+=("$axis")
+    done
+  else
+    parse_body_list+=("$body64")
+    parse_axis_list+=("")
+  fi
+  verdicts=""
+  axes=""
+  for ((parse_index = 0; parse_index < ${#parse_body_list[@]}; parse_index++)); do
+    body64="${parse_body_list[$parse_index]}"
+    parsed="$(jq -nr --arg body64 "$body64" '
     ($body64 | split("\n") | map(@base64d) | join("\n") | split("\n")) as $lines |
     ($lines[1:] | reduce .[] as $raw (
       {section:"", axes:[], verdicts:[]};
@@ -145,7 +165,23 @@ review_verdict() {
       ($parsed.axes | unique | if length == 0 then "-" else join(",") end)
     ] | @tsv
   ')" || return 1
-  IFS=$'\t' read -r verdicts axes <<<"$parsed"
+    IFS=$'\t' read -r parsed_verdicts parsed_axes <<<"$parsed"
+    parse_axis="${parse_axis_list[$parse_index]}"
+    if [ -z "$parse_axis" ]; then
+      verdicts="$parsed_verdicts"
+      axes="$parsed_axes"
+      continue
+    fi
+    IFS=',' read -r -a parsed_verdict_list <<<"$parsed_verdicts"
+    for axis_entry in "${parsed_verdict_list[@]}"; do
+      case "$axis_entry" in
+        "$parse_axis":*|INVALID) verdicts="${verdicts}${verdicts:+,}$axis_entry" ;;
+      esac
+    done
+    case ",$parsed_axes," in *",$parse_axis,"*) axes="${axes}${axes:+,}$parse_axis" ;; esac
+  done
+  [ -n "$verdicts" ] || verdicts="-"
+  [ -n "$axes" ] || axes="-"
   case ",$verdicts," in *,INVALID,*) printf 'invalid'; return 0 ;; esac
   if [[ ",$verdicts," == *,verify:FIX-OK,* ]]; then
     # A verify may repeat its FIX-OK line; any other entry beside it is invalid.

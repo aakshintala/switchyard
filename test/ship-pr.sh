@@ -915,6 +915,24 @@ jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
 ]' >"$ST/review-comments"
 assert_review_verdict approved "later spec-only run supersedes spec CHANGES"
 
+# Case (h): a later spec run supersedes the spec verdict in an earlier full run.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:301,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE\n\n## spec (test)\n\nVERDICT spec: CHANGES")},
+  {created_at:"2026-11-04T11:00:00Z",id:302,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "later spec run supersedes spec verdict from an earlier full run"
+
+# Case (i): a later spec run CHANGES supersedes spec APPROVE in an earlier full run.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:311,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:312,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: CHANGES")}
+]' >"$ST/review-comments"
+assert_review_verdict changes "later spec run supersedes spec verdict from an earlier full run"
+
 # ===== the last review-pr verdict for --reviewed must approve before merge
 setup
 REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
