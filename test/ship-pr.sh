@@ -409,6 +409,10 @@ gh() {
   case "$sub" in
     view)
       [ ! -e "$ST/view-fail" ] || exit 1
+      case "$*" in
+        *closingIssuesReferences*)
+          [ ! -e "$ST/closing-issues-fail" ] || { echo "gh: cannot read closing issue references" >&2; exit 1; };;
+      esac
       case " $* " in *" --json body "*) [ ! -e "$ST/body-fail" ] || exit 1;; esac
       case " $* " in *" --json labels "*) [ ! -e "$ST/pr-labels-fail" ] || exit 1;; esac
       if h="$(git --git-dir="$ORIGIN" rev-parse refs/heads/feature 2>/dev/null)"; then
@@ -424,9 +428,10 @@ gh() {
       [ ! -e "$ST/in-progress-stays-open" ] || state=OPEN
       json="$(jq -nc --arg h "$h" --arg s "$state" --arg d "$(rd draft false)" --arg ms "$(rd merge-state CLEAN)" --arg mg "$(rd mergeable MERGEABLE)" --arg b "$(rd body 'Resolves #97')" --arg ca "$(rd pr-created 2026-11-04T00:00:00Z)" \
         --argjson bn "$([ -e "$ST/body-null" ] && echo true || echo false)" --argjson c "$(rd commits '[]')" --arg m "$MERGE_SHA" \
-        --argjson l "$(rd pr-labels '[]')" \
+        --argjson l "$(rd pr-labels '[]')" --argjson cr "$(rd closing-issues-references '[]')" \
         '{state:$s, headRefName:"feature", baseRefName:"main", headRefOid:$h, isDraft:($d=="true"), mergeStateStatus:$ms, mergeable:$mg,
-          title:"t", body:(if $bn then null else $b end), createdAt:$ca, commits:$c, labels:$l, mergeCommit:(if $s=="MERGED" then {oid:$m} else null end)}')"
+          title:"t", body:(if $bn then null else $b end), createdAt:$ca, commits:$c, labels:$l,
+          closingIssuesReferences:$cr, mergeCommit:(if $s=="MERGED" then {oid:$m} else null end)}')"
       jq=""
       while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && jq="$2"; shift; done
       if [ -n "$jq" ]; then jq -r "$jq" <<<"$json"; else echo "$json"; fi;;
@@ -1670,6 +1675,66 @@ printf '## Outside-plan files\n- outside.txt — generated output\n' >"$ST/body"
 ship --ticket-state "$STATE"; nothing_ran "outside-plan path missing from state"
 expect_refused SHIP
 [[ "$ERR" == *'outside.txt'* ]] || fail "outside-plan refusal names outside.txt: [$ERR]"
+
+# The GitHub closure set may include a legitimate ticket-state Resolve.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #4711\n' "$PLAN" >"$STATE"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship --ticket-state "$STATE"; expect 0 "state Resolve in GitHub closure set proceeds"
+[ "$OUT" = "merged $MERGE_SHA" ] || fail "state Resolve in GitHub closure set merges: [$OUT]"
+grep -qF -- '--json number,title,commits,body,closingIssuesReferences' "$ST/gh.log" \
+  || fail "closure set comes from the existing PR metadata read: [$(cat "$ST/gh.log")]"
+
+# Refs in state are not closing intent, even when GitHub links the issue as a
+# closing reference. --allow-commit-closes must not bypass this safety check.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Refs #4711\n' "$PLAN" >"$STATE"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship --allow-commit-closes --ticket-state "$STATE"; expect 5 "GitHub closure outside state intent refuses"
+expect_refused BODY
+[[ "$OUT" == *"GitHub would close issue o/n#4711"* ]] || fail "closure refusal prints issue #4711: [$OUT]"
+no_merge "GitHub closure outside state intent"
+
+# Every Resolves issue in state counts, not only the last one.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #4711, #4712\n' "$PLAN" >"$STATE"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}},{"number":4712,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship --ticket-state "$STATE"; expect 0 "two state Resolves in GitHub closure set proceed"
+
+# GitHub closes cross-repo issues too: an unintended one refuses.
+setup
+printf 'Issue #4711 is only mentioned as context.\n' >"$ST/body"
+printf '%s\n' '[{"number":4711,"repository":{"name":"repo","owner":{"login":"other"}}}]' >"$ST/closing-issues-references"
+ship; expect 5 "unintended cross-repo GitHub closure refuses"
+expect_refused BODY
+[[ "$OUT" == *"GitHub would close issue other/repo#4711"* ]] || fail "cross-repo refusal names other/repo#4711: [$OUT]"
+no_merge "unintended cross-repo GitHub closure"
+
+# A cross-repo issue the body resolves by full name proceeds; the same number here does not match it.
+setup
+printf 'Resolves other/repo#4711\n' >"$ST/body"
+printf '%s\n' '[{"number":4711,"repository":{"name":"repo","owner":{"login":"other"}}}]' >"$ST/closing-issues-references"
+ship; expect 0 "intended cross-repo GitHub closure proceeds"
+setup
+printf 'Resolves other/repo#4711\n' >"$ST/body"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship; expect 5 "a cross-repo Resolves does not cover this repo's issue"
+
+# Without ticket state, a line-anchored Fixes line in the body is the intended set.
+setup
+printf 'fixes #4711\n' >"$ST/body"
+printf '%s\n' '[{"number":4711,"repository":{"name":"N","owner":{"login":"O"}}}]' >"$ST/closing-issues-references"
+ship; expect 0 "body Fixes in GitHub closure set proceeds without state"
+[ "$OUT" = "merged $MERGE_SHA" ] || fail "body Fixes in GitHub closure set merges: [$OUT]"
+
+# The merge tail must fail closed if GitHub's closure set cannot be read.
+setup; touch "$ST/closing-issues-fail"; ship; expect 2 "unreadable GitHub closure set"
+[[ "$ERR" == *"cannot read PR 7 closure metadata"* ]] \
+  || fail "unreadable closure set names failed metadata read: [$ERR]"
+untouched "unreadable GitHub closure set"; no_merge "unreadable GitHub closure set"
 
 # A resolved issue carrying the yard label refuses before any merge, naming
 # the issue.
