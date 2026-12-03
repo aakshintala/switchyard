@@ -570,8 +570,8 @@ case "$rc" in
 esac
 
 # The yard trial owns issues carrying the yard label: refuse a PR whose
-# resolved issue carries it, before any merge. Labels ride the same issue
-# read as state, so this adds no extra gh call per issue.
+# resolved issue carries it, before any merge. One issue read per resolved
+# issue; a failed read refuses rather than merging past the fence.
 if [ -n "$ticket_closing" ]; then
   yard_seen=""
   while IFS= read -r yard_issue; do
