@@ -1437,6 +1437,10 @@ gout="$(DELEGATE_JOB_ID=stub-1 bash "$1" 2>&1)"; grc=$?
 [ "$grc" -eq 0 ] || fail "a passing gate script exits 0"
 grep -q "GATE PASS" <<<"$gout" || fail "a passing gate script prints GATE PASS"
 
+grep -Fq "tkt-stray-run.sh" "$1" || fail "a plan gate absorbs stray run files"
+plan_journal_cmd="$(grep 'tkt-job gate slot=lane job=stub-1 ' "$CDIR/tkt.journal" | sed -E 's/.*cmd64=([^ ]+).*/\1/' | base64 -D)"
+[ "$plan_journal_cmd" = true ] || fail "--gate-from-plan journals the bare plan Gate, not the stray-run step: $plan_journal_cmd"
+
 # --- a bad state env word refuses before any gate script or job ---
 setup_case env-bad-word
 reset_stub
@@ -1450,9 +1454,6 @@ run_job --slot lane --template "$T/tmpl-basic.md" --gate-from-plan
 expect_verdict "TKT tkt-job PRECONDITION env=9LIVES=2" "bad env word"
 [ -z "$(find "$CDIR/run" -name '*-gate-*.sh' 2>/dev/null)" ] || fail "bad env word writes no gate script"
 ! grep -q . "$T/stub.log" || fail "bad env word starts no job"
-grep -Fq "tkt-stray-run.sh" "$1" || fail "a plan gate absorbs stray run files"
-plan_journal_cmd="$(grep 'tkt-job gate slot=lane job=stub-1 ' "$CDIR/tkt.journal" | sed -E 's/.*cmd64=([^ ]+).*/\1/' | base64 -D)"
-[ "$plan_journal_cmd" = true ] || fail "--gate-from-plan journals the bare plan Gate, not the stray-run step: $plan_journal_cmd"
 
 # A bare workflow gate maps to the local subset, while the NOTICE stays on stderr.
 setup_case gate-script-mapped

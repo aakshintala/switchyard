@@ -77,26 +77,9 @@ elif [ "$takeover_gate_given" -eq 1 ]; then
   echo "tkt-start: --gate CMD requires --takeover PR-OR-BRANCH" >&2
   exit 2
 fi
-env_words_src="$0"
-case "$env_words_src" in */*) ;; *) env_words_src="$(command -v "$env_words_src")" ;; esac
-while [ -L "$env_words_src" ]; do
-  env_words_dir="$(cd "$(dirname "$env_words_src")" && pwd)"
-  env_words_link="$(readlink "$env_words_src")"
-  case "$env_words_link" in /*) env_words_src="$env_words_link" ;; *) env_words_src="$env_words_dir/$env_words_link" ;; esac
-done
-env_words_lib="$(cd "$(dirname "$env_words_src")" && pwd)/lib/env-words.sh"
-if [ ! -r "$env_words_lib" ]; then echo "tkt-start: cannot read shared lib: $env_words_lib" >&2; exit 2; fi
-# shellcheck disable=SC1090
-. "$env_words_lib"
 if [[ $env =~ (^|[[:space:]])([^[:space:]=]+)=([[:space:]]|$) ]]; then
   echo "tkt-start: --env sets ${BASH_REMATCH[2]} to an empty value; drop it or give it a value" >&2
   exit 2
-fi
-if [ -n "$env" ]; then
-  if ! bad_env_word="$(check_env_words "$env")"; then
-    echo "tkt-start: --env word is not NAME=VALUE in printable ASCII: $bad_env_word" >&2
-    exit 2
-  fi
 fi
 case "$issue" in *[!0-9]*) echo "tkt-start: --issue needs a number: $issue" >&2; exit 2 ;; esac
 if [ "$part_given" -eq 1 ]; then
@@ -121,6 +104,16 @@ while [ -L "$script_path" ]; do
   case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+env_words_lib="$script_dir/lib/env-words.sh"
+if [ ! -r "$env_words_lib" ]; then echo "tkt-start: cannot read shared lib: $env_words_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$env_words_lib"
+if [ -n "$env" ]; then
+  if ! bad_env_word="$(check_env_words "$env")"; then
+    echo "tkt-start: --env word is not NAME=VALUE in printable ASCII: $bad_env_word" >&2
+    exit 2
+  fi
+fi
 . "$script_dir/lib/plan-gate-args.sh"
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
