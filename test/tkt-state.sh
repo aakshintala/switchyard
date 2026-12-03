@@ -707,5 +707,15 @@ bash "$TKT" "$MSK" set model.lane nosuch/model 2>"$T/err-model-known-none.txt" &
 grep -Fxq 'tkt-state: model.lane nosuch/model: unknown model id' "$T/err-model-known-none.txt" \
   || fail "refused unknown id with no known stripped form names the id without a suggestion"
 cmp -s "$T/model-known.expected" "$MSK" || fail "refused unknown id leaves the state file unchanged"
+bash "$TKT" "$MSK" set model.lane openai/gpt-6-luna:high 2>"$T/err-model-known-effort.txt" && fail "set model.lane with an unknown effort exits non-zero"
+[ "$?" = "2" ] || fail "set model.lane with an unknown effort exits 2"
+grep -Fxq 'tkt-state: model.lane openai/gpt-6-luna:high: unknown model id; did you mean openai/gpt-6-luna:medium or openai/gpt-6-luna:xhigh?' "$T/err-model-known-effort.txt" \
+  || fail "refused unknown effort names the valid efforts for the base"
+cmp -s "$T/model-known.expected" "$MSK" || fail "refused unknown effort leaves the state file unchanged"
+bash "$TKT" "$MSK" set model.lane fiber/openai/gpt-6-luna:high 2>"$T/err-model-known-effort-fiber.txt" && fail "set model.lane with a prefixed unknown effort exits non-zero"
+[ "$?" = "2" ] || fail "set model.lane with a prefixed unknown effort exits 2"
+grep -Fxq 'tkt-state: model.lane fiber/openai/gpt-6-luna:high: unknown model id; did you mean openai/gpt-6-luna:medium or openai/gpt-6-luna:xhigh?' "$T/err-model-known-effort-fiber.txt" \
+  || fail "refused prefixed unknown effort names the valid efforts for the stripped base"
+cmp -s "$T/model-known.expected" "$MSK" || fail "refused prefixed unknown effort leaves the state file unchanged"
 
 echo "tkt-state: all cases passed"
