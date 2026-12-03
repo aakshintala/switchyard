@@ -202,18 +202,18 @@ run_post 507 "$T/ruling-d2.md" --repo aakshintala/switchyard --run "$RUN"
 [ "$(cat "$T/stdout.txt")" = "RULING id=RULING-507-2 url=${URL%-999}-1000 copy=$RUN/switchyard-507-ruling-2.md" ] || fail "second ruling gets id 2 and k=2 (got: $(cat "$T/stdout.txt"))"
 with_archive RULING-507-2 "$T/ruling-d2.md" 1000 | cmp -s - "$RUN/switchyard-507-ruling-2.md" || fail "second copy holds its own bytes and comment trailer"
 
-# --- case: k follows the largest existing k, ignoring decoys
+# --- case: an existing copy under the final n is never overwritten
 stage
-RUN="$T/run-k"; mkdir -p "$RUN"
-printf 'x' >"$RUN/switchyard-508-ruling-1.md"
-printf 'x' >"$RUN/switchyard-508-ruling-3.md"
-printf 'x' >"$RUN/switchyard-509-ruling-9.md"
-printf 'x' >"$RUN/switchyard-508-ruling-x.md"
-printf 'new\n' >"$T/ruling-k.md"
-run_post 508 "$T/ruling-k.md" --repo aakshintala/switchyard --run "$RUN"
-[ "$rc" = "0" ] || fail "gap ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
-[ -f "$RUN/switchyard-508-ruling-4.md" ] || fail "k is one more than the largest existing k"
-with_archive RULING-508-1 "$T/ruling-k.md" 999 | cmp -s - "$RUN/switchyard-508-ruling-4.md" || fail "gap copy holds identical bytes and comment trailer"
+RUN="$T/run-taken"; mkdir -p "$RUN"
+printf 'old bytes\n' >"$RUN/switchyard-521-ruling-1.md"
+printf 'new\n' >"$T/ruling-taken.md"
+run_post 521 "$T/ruling-taken.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "taken name exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-521-1 url=$URL copy=$RUN/switchyard-521-ruling-1-999.md" ] \
+  || fail "taken name gains the comment id (got: $(cat "$T/stdout.txt"))"
+[ "$(cat "$RUN/switchyard-521-ruling-1.md")" = "old bytes" ] || fail "the existing copy is left alone"
+with_archive RULING-521-1 "$T/ruling-taken.md" 999 | cmp -s - "$RUN/switchyard-521-ruling-1-999.md" \
+  || fail "taken copy holds the id line, file and comment trailer"
 
 # --- case: file and run paths with spaces
 stage
@@ -284,6 +284,19 @@ comments() {
         created_at: "2026-11-29T12:00:00Z"}]' >"$1"
 }
 
+# --- case: the copy is named for the final n, not a per-run counter
+stage
+RUN="$T/run-n3"; mkdir -p "$RUN"
+printf 'ruling\n' >"$T/ruling-n3.md"
+printf '%s\n' '100 RULING-520-1 first' '101 RULING-520-2 second' | comments "$T/comments.json"
+run_post 520 "$T/ruling-n3.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "third ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-520-3 url=$URL copy=$RUN/switchyard-520-ruling-3.md" ] \
+  || fail "third ruling is copied under its number (got: $(cat "$T/stdout.txt"))"
+with_archive RULING-520-3 "$T/ruling-n3.md" 999 | cmp -s - "$RUN/switchyard-520-ruling-3.md" \
+  || fail "third copy holds the id line, file and comment trailer"
+[ ! -e "$RUN/switchyard-520-ruling-1.md" ] || fail "no per-run counter copy is written"
+
 # --- case: allocation reads every comment before posting
 stage
 RUN="$T/run-alloc"; mkdir -p "$RUN"
@@ -335,11 +348,11 @@ grep -Fq "gh api -X PATCH repos/example/switchyard/issues/comments/999 " "$T/gh.
   || fail "collision edits our comment"
 with_id RULING-504-3 "$T/ruling-clash.md" | cmp -s - "$T/patched.md" \
   || fail "collision edits the body to RULING-504-3 (got: $(cat "$T/patched.md"))"
-[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-3 url=$URL copy=$RUN/switchyard-504-ruling-1.md" ] \
+[ "$(cat "$T/stdout.txt")" = "RULING id=RULING-504-3 url=$URL copy=$RUN/switchyard-504-ruling-3.md" ] \
   || fail "collision prints the final id (got: $(cat "$T/stdout.txt"))"
-with_archive RULING-504-3 "$T/ruling-clash.md" 999 | cmp -s - "$RUN/switchyard-504-ruling-1.md" \
+with_archive RULING-504-3 "$T/ruling-clash.md" 999 | cmp -s - "$RUN/switchyard-504-ruling-3.md" \
   || fail "collision copy holds the final id and comment trailer"
-[ "$(cat "$T/inbox-body.txt")" = "ruling RULING-504-3 for #504 posted: $URL; copy: $RUN/switchyard-504-ruling-1.md" ] \
+[ "$(cat "$T/inbox-body.txt")" = "ruling RULING-504-3 for #504 posted: $URL; copy: $RUN/switchyard-504-ruling-3.md" ] \
   || fail "collision inbox names the final id (got: $(cat "$T/inbox-body.txt"))"
 
 # --- case: a higher-id comment with the same number does not move ours

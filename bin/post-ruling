@@ -22,9 +22,10 @@
 #        the RULING line with the id now on the comment, skips the label
 #        and the inbox and exits 1 saying the number was not confirmed.
 #        4. Copy the id line, a blank line and <file> (unredacted) to
-#        <run>/<name>-<issue>-ruling-<k>.md, where <name> is the NAME part
-#        of R and k is one more than the largest existing k for that name
-#        and issue in <run>, starting at 1. Add a final `comment: <id>`
+#        <run>/<name>-<issue>-ruling-<n>.md, where <name> is the NAME part
+#        of R and n is the final RULING number. When that name is taken,
+#        append the comment id, else the first free -<j> counter, so an
+#        existing copy is never overwritten. Add a final `comment: <id>`
 #        trailer so tkt-verify can authenticate the archived comment even
 #        when the posted body differs because redact-paths changed it.
 #        5. With --remove-label, gh issue edit <issue> --remove-label <l>.
@@ -198,20 +199,19 @@ while [ -z "$unconfirmed" ]; do
 done
 id="RULING-$issue-$n"
 
-# Step 4: copy the file under a fresh k, one more than the largest
-# existing k for this repo name and issue. Non-numeric suffixes and other
-# issues' copies never move k.
-k=1
-for f in "$run/$name-$issue-ruling-"*.md; do
-  [ -e "$f" ] || continue
-  base="${f##*/}"
-  m="${base##*-ruling-}"
-  m="${m%.md}"
-  case "$m" in ''|*[!0-9]*) continue ;; esac
-  m="$((10#$m))"
-  [ "$m" -lt "$k" ] || k=$((m + 1))
-done
-dest="$run/$name-$issue-ruling-$k.md"
+# Step 4: copy the file under the final RULING number n. A taken name
+# never overwrites: it gains the comment id, else the first free -<j>.
+dest="$run/$name-$issue-ruling-$n.md"
+if [ -e "$dest" ]; then
+  if [[ "$cid" =~ ^[0-9]+$ ]]; then
+    dest="$run/$name-$issue-ruling-$n-$cid.md"
+  fi
+  if [ -e "$dest" ]; then
+    j=1
+    while [ -e "$run/$name-$issue-ruling-$n-$j.md" ]; do j=$((j + 1)); done
+    dest="$run/$name-$issue-ruling-$n-$j.md"
+  fi
+fi
 {
   printf '%s\n\n' "$id"
   cat -- "$file"
