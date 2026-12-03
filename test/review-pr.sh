@@ -864,15 +864,17 @@ write_record standards DONE "VERDICT standards: APPROVE
 P1 .review-context/pr-body.md:1 — body text must change
 P2 PR-body:2 — another body-only finding
 P0 PR-body:3 — critical-looking generated text
+P2 PR #7 body (no file:line) — names a test that does not exist
+P3 PR body: — wording
 STATUS: DONE" 0
 start_review 7 --repo O/N --cwd "$T/clone" --axes standards --model M \
   >/dev/null 2>&1 || fail "body-only finding start exits 0"
 out="$(bash "$REVIEW" collect job-standards --findings-out "$T/body-findings.md" 2>"$T/stderr.txt")" \
   || fail "body-only finding collect exits 0: $(cat "$T/stderr.txt")"
-grep -Fxq 'dropped-body-findings=3' <<<"$out" || fail "collect journals the three dropped body findings: $out"
+grep -Fxq 'dropped-body-findings=5' <<<"$out" || fail "collect journals the five dropped body findings: $out"
 ! grep -q '^P[0-3] ' <<<"$out" || fail "collect prints no body-only finding rows: $out"
 grep -Fxq 'no open findings' "$T/body-findings.md" || fail "findings output contains no body-only findings"
-grep -Fq 'dropped-body-findings=3' "$T/state/comment.md" || fail "posted review journal records dropped body finding count"
+grep -Fq 'dropped-body-findings=5' "$T/state/comment.md" || fail "posted review journal records dropped body finding count"
 ! grep -q '^P[0-3] .*PR-body\|^P[0-3] .*\.review-context/pr-body\.md' "$T/state/comment.md" \
   || fail "posted review omits body-only finding rows"
 
