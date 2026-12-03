@@ -429,7 +429,6 @@ case "$cmd" in
     check_key "$1"
     reject_newline "$2"
     check_commit "$1" "$2"
-    check_env "$1" "$2"
     take_lock
     stage "$state"
     printf '%s=%s\n' "$1" "$2" >>"$tmpfile"

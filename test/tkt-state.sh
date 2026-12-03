@@ -651,12 +651,12 @@ record_round_grant 717 'https://example.invalid/ruling' 3 grant_state_call || fa
 grep -q 'ruling https://example.invalid/ruling grants round 3' "${GRANT_STATE%.state}.journal" \
   || fail "round grant is recorded in the journal"
 
-# set and add refuse an env value with a bad word, naming it; other keys are
-# unaffected and a good value passes on both write paths.
+# set refuses an env value with a bad word, naming it; other keys are
+# unaffected and a good value passes. add is not checked: tkt-job refuses a
+# bad word when it builds the gate.
 ES="$T/env.state"
 bash "$TKT" "$ES" set env 'A=1 B_2=x' || fail "set of a valid env exits 0"
 [ "$(bash "$TKT" "$ES" get env)" = 'A=1 B_2=x' ] || fail "get returns the valid env"
-bash "$TKT" "$ES" add env 'C=3' || fail "add of a valid env word exits 0"
 bash "$TKT" "$ES" set env '' || fail "set of an empty env exits 0"
 bash "$TKT" "$ES" set note 'NEX汲TEST=2' || fail "a non-env key keeps a value that is a bad env word"
 BAD_ES="$T/env-bad.state"
@@ -666,9 +666,6 @@ for bad in 'NEX汲TEST=2' 'NOEQUALS' '9LIVES=3'; do
   bash "$TKT" "$BAD_ES" set env "GOOD=1 $bad" 2>"$T/err-env-set.txt" && fail "set env with [$bad] exits non-zero"
   [ "$?" = "2" ] || fail "set env with [$bad] exits 2"
   grep -Fq "$bad" "$T/err-env-set.txt" || fail "set env with [$bad] names the word"
-  bash "$TKT" "$BAD_ES" add env "$bad" 2>"$T/err-env-add.txt" && fail "add env with [$bad] exits non-zero"
-  [ "$?" = "2" ] || fail "add env with [$bad] exits 2"
-  grep -Fq "$bad" "$T/err-env-add.txt" || fail "add env with [$bad] names the word"
 done
 cmp -s "$T/env-bad.expected" "$BAD_ES" || fail "rejected env writes leave the state file unchanged"
 [ ! -e "${BAD_ES%.state}.journal" ] || fail "rejected env writes leave the journal untouched"
