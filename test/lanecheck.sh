@@ -1697,7 +1697,7 @@ r=$(newrun 23); lane "$r" 4303 fiber-4303-old deadold1 5H; lane "$r" 4303 fiber-
 printf '{"ok":true,"sessions":[{"id":"livelane1","status":"running","activeTurnId":"t1","turnCount":3}]}' > "$T/dsess"
 : > "$T/pending"; : > "$T/asking"; : > "$T/prs"
 out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
-if printf '%s' "$out" | grep -q '^SUPERSEDED 4303 muse fiber-4303-old id=deadold1' \
+if printf '%s' "$out" | grep -q '^SUPERSEDED 4303 fiber-4303-old id=deadold1' \
    && printf '%s' "$out" | grep -q '^LIVE 4303' \
    && ! printf '%s' "$out" | grep -q '^MISSING 4303' \
    && printf '%s' "$out" | grep -q '0 missing'; then
@@ -1712,7 +1712,7 @@ r=$(newrun 24); lane "$r" 4304 fiber-4304-zzz deadold2 5H; lane "$r" 4304 fiber-
 printf '{"ok":true,"sessions":[{"id":"livelane2","status":"running","activeTurnId":"t1","turnCount":3}]}' > "$T/dsess"
 : > "$T/pending"; : > "$T/asking"; : > "$T/prs"
 out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
-if printf '%s' "$out" | grep -q '^SUPERSEDED 4304 muse fiber-4304-zzz id=deadold2' \
+if printf '%s' "$out" | grep -q '^SUPERSEDED 4304 fiber-4304-zzz id=deadold2' \
    && printf '%s' "$out" | grep -q '^LIVE 4304' \
    && ! printf '%s' "$out" | grep -q '^MISSING 4304' \
    && printf '%s' "$out" | grep -q '0 missing'; then

@@ -2806,7 +2806,7 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
 for n, host, sess, jid, ts, started in unlisted:
     live_started = live_roster_starts.get(n)
     if started is not None and live_started is not None and live_started > started:
-        print(f"SUPERSEDED {n} {host} {sess} id={jid}")
+        print(f"SUPERSEDED {n} {sess} id={jid}")
     else:
         missing += 1
         print(f"MISSING {n} {host} {sess} id={jid} launched {ts} — relaunch or park with a reason")
