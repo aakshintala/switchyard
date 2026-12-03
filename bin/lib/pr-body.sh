@@ -6,7 +6,9 @@
 # A missing or empty body file means there is no body change to publish.
 tkt_is_pr_body_finding() {
   case "$1" in
+    # Reviewers also write `P2 PR #5403 body (no file:line) ...` and `P2 PR body ...`.
     P[0-3]\ .review-context/pr-body.md:*|P[0-3]\ PR-body:*) return 0 ;;
+    P[0-3]\ PR\ body[\ :]*|P[0-3]\ PR\ \#[0-9]*\ body[\ :]*) return 0 ;;
     *) return 1 ;;
   esac
 }
