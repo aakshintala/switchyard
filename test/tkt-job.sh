@@ -135,6 +135,22 @@ esac
 EOF
 chmod +x "$T/bin/delegate"
 
+# Stub gh for the yard-off marker read (tkt-job's only gh call): absent answers
+# 404 (on); $T/yard-off-marker holds off (200) or unreadable (500). Setup cases reset it.
+mkdir -p "$T/ghbin"
+cat >"$T/ghbin/gh" <<EOF
+#!/usr/bin/env bash
+printf 'gh|%s\n' "\$*" >>"$T/gh.log"
+case "\${1:-} \${2:-}" in "api repos/"*"/labels/yard-off") ;; *) echo "stub gh: unexpected call: \$*" >&2; exit 2 ;; esac
+case "\$(cat "$T/yard-off-marker" 2>/dev/null || echo on)" in
+  off) printf '{"name":"yard-off"}\n'; exit 0 ;;
+  unreadable) echo "gh: API error (HTTP 500)" >&2; exit 1 ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$T/ghbin/gh"
+export PATH="$T/ghbin:$PATH"
+
 # Fresh git worktree with one commit; prints its HEAD.
 fresh_tree() {
   mkdir -p "$1"
@@ -147,6 +163,7 @@ fresh_tree() {
 # Sets CDIR, WT, H, S.
 setup_case() {
   unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
+  rm -f "$T/yard-off-marker" "$T/gh.log"
   CDIR="$T/cases/$1"
   mkdir -p "$CDIR/run"
   rm -rf "$T/inbox" && mkdir -p "$T/inbox"
@@ -2116,5 +2133,46 @@ run_job --slot preflight --template "$T/tmpl-basic.md" --model fiber/codex/gpt-6
 [ "$RC" -eq 0 ] || fail "preflight luna :medium dispatches (rc=$RC): $(cat "$CDIR/stderr.txt")"
 grep -q '^run|' "$T/stub.log" || fail "preflight luna :medium dispatches through delegate"
 grep -Fq 'model=fiber/codex/gpt-6-luna:medium' "$T/stub.log" || fail "preflight luna :medium keeps its model"
+
+# --- the yard-off marker refuses fresh dispatch before any delegate run -------
+setup_case yard-off-dispatch
+reset_stub
+printf 'off\n' >"$T/yard-off-marker"
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+[ "$RC" -eq 2 ] || fail "yard-off dispatch exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard-off repo=switchyard" ] || fail "yard-off dispatch verdict: $(first_line)"
+! grep -q '^run|' "$T/stub.log" || fail "yard-off dispatch starts no delegate job"
+! grep -q 'tkt-job dispatch' "$CDIR/tkt.journal" 2>/dev/null || fail "yard-off dispatch journals no dispatch"
+[ "$(grep -c '^gh|api repos/switchyard/labels/yard-off$' "$T/gh.log")" -eq 1 ] || fail "yard-off dispatch reads the marker once: $(cat "$T/gh.log" 2>/dev/null)"
+
+# --- the yard-off marker refuses resume before any delegate resume -----------
+setup_case yard-off-resume
+reset_stub
+printf 'off\n' >"$T/yard-off-marker"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 2 ] || fail "yard-off resume exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard-off repo=switchyard" ] || fail "yard-off resume verdict: $(first_line)"
+! grep -q '^resume|' "$T/stub.log" || fail "yard-off resume starts no delegate resume"
+[ -z "$(bash "$TKT_STATE" "$S" get job.lane 2>/dev/null)" ] || fail "yard-off resume stores no job id"
+
+# --- an unreadable marker refuses fresh dispatch the same way ----------------
+setup_case yard-off-unreadable
+reset_stub
+printf 'unreadable\n' >"$T/yard-off-marker"
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+[ "$RC" -eq 2 ] || fail "yard-off unreadable exits 2 (rc=$RC)"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard-off-unreadable repo=switchyard" ] || fail "yard-off unreadable verdict: $(first_line)"
+grep -Fq 'gh: API error (HTTP 500)' "$CDIR/stderr.txt" || fail "yard-off unreadable names the gh error: $(cat "$CDIR/stderr.txt")"
+! grep -q '^run|' "$T/stub.log" || fail "yard-off unreadable starts no delegate job"
+
+# --- a repo without the marker (HTTP 404, on) dispatches as before -----------
+# Every dispatch case above also runs on this default; this one pins it.
+setup_case yard-off-on
+reset_stub
+make_record stub-1 DONE none 0 1 0
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+[ "$RC" -eq 0 ] || fail "yard-off on dispatches (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -q '^run|' "$T/stub.log" || fail "yard-off on dispatches through delegate"
+[ "$(grep -c '^gh|api repos/switchyard/labels/yard-off$' "$T/gh.log")" -eq 1 ] || fail "yard-off on reads the marker once"
 
 echo "tkt-job: all cases passed"

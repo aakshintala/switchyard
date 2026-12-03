@@ -77,7 +77,7 @@ SERIAL_BEFORE_PARALLEL=(
   "$D"/bin-modes.sh "$D"/ctx-hook.sh "$D"/gh-label-guard.sh "$D"/lane-allow.sh "$D"/kill-guard.sh "$D"/merge-audit.sh
   "$D"/no-home-paths.sh "$D"/canary-daily.sh "$D"/model-catalog-diff.sh "$D"/model-deprecations.sh
   "$D"/bash5-runner.sh "$D"/quota.sh "$D"/lane-model.sh "$D"/brief-lint.sh "$D"/flake-loop.sh
-  "$D"/file-claim-scale.sh
+  "$D"/file-claim-scale.sh "$D"/yard-off.sh
 )
 PARALLEL_SUITES=(
   "$D"/ship-pr.sh "$D"/tkt-build.sh "$D"/tkt-start.sh "$D"/tkt-plan.sh

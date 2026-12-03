@@ -169,6 +169,8 @@ current_pr_head() {
 }
 printf 'gh|%s\n' "\$*" >>"$T/calls.log"
 case " \$* " in
+  *" api repos/"*"/labels/yard-off "*)
+    echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *" pr view "*)
     if [ -f "$T/noview" ]; then exit 1; fi
     # Real gh cannot view an empty pr number: fail like it does, so a

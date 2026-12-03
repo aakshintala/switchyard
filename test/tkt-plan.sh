@@ -228,6 +228,7 @@ set -uo pipefail
 printf 'gh|%s\n' "\$*" >>"$T/gh.log"
 if [ "\${1:-}" = api ]; then
   case "\${2:-}" in
+   repos/*/labels/yard-off) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
    *) echo "gh stub: unexpected API endpoint \${2:-}" >&2; exit 2 ;;
   esac
 fi

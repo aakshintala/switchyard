@@ -122,6 +122,7 @@ print(json.dumps({"data": {"repository": result}}))' "$query" "${GH_TICKET_STATE
         [ -f "$T/blobs/$path" ] || { echo "missing blob: $path" >&2; exit 1; }
         cat "$T/blobs/$path"
         ;;
+      repos/*/labels/yard-off) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
       *) echo "stub gh: unexpected: $*" >&2; exit 99;;
     esac
     ;;
