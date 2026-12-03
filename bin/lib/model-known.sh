@@ -24,9 +24,11 @@ fi
 # id is itself a row, or when the id without the suffix is a claude-backend
 # row (delegate accepts claude-sonnet-5-5:high that way). Otherwise print the
 # nearest valid id reached by stripping leading `/`-separated segments one at
-# a time (print nothing when no stripped form is known) and return 1. An
-# unreadable table prints a diagnostic and returns 2, never accepting. The
-# allowed pool and rulings are not consulted here.
+# a time; when no stripped form is known, print the sorted `<base>:*` rows
+# for the first candidate (the id itself, then each stripped form) of the
+# form `<base>:<suffix>`, joined with ` or ` (print nothing when none is
+# found) and return 1. An unreadable table prints a diagnostic and returns
+# 2, never accepting. The allowed pool and rulings are not consulted here.
 tkt_model_known() {
   local raw_id="$1" id table suffix base backend rest nearest=""
   table="${TKT_MODELS_FILE:-$model_known_default}"
@@ -62,6 +64,24 @@ tkt_model_known() {
   done
   if [ -n "$nearest" ]; then
     printf '%s\n' "$nearest"
+    return 1
   fi
+  rest="$id"
+  while :; do
+    case "$rest" in
+      *:*)
+        base="${rest%:*}"
+        nearest="$(jq -r --arg base "$base" '.models | keys[] | select(startswith($base + ":"))' "$table" 2>/dev/null | sort | awk '{printf "%s%s", (NR>1 ? " or " : ""), $0} END {if (NR) printf "\n"}')"
+        if [ -n "$nearest" ]; then
+          printf '%s\n' "$nearest"
+          return 1
+        fi
+        ;;
+    esac
+    case "$rest" in
+      */*) rest="${rest#*/}" ;;
+      *) break ;;
+    esac
+  done
   return 1
 }
