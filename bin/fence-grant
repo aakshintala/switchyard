@@ -497,7 +497,7 @@ fi
 ticket="${1:-}"
 case "$ticket" in ''|*[!0-9]*) _usage; exit 2;; esac
 shift
-paths=""; ranges=""; readpaths=""; newpaths=""; expects=""; ignore=""; ignoreticket=""; sweptto=""; removes=""; docheadings=""; preplan=""; repo="aakshintala/fiber"; part=1; dry=0; grant_host=""
+paths=""; ranges=""; readpaths=""; newpaths=""; expects=""; ignore=""; ignoreticket=""; sweptto=""; removes=""; docheadings=""; preplan=""; repo="${FW_REPO:-aakshintala/fiber}"; part=1; dry=0; grant_host=""
 empty=0
 while [ $# -gt 0 ]; do
   case "$1" in

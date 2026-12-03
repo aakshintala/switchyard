@@ -678,7 +678,7 @@ PY
       && _prs=$(cat "$FW_LANECHECK_OPEN_PRS_FILE" 2>/dev/null); then
       _prs_ok=1
     fi
-  elif _prs=$(gh pr list --repo aakshintala/fiber --state open --limit 200 --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"' 2>/dev/null); then
+  elif _prs=$(gh pr list --repo "${FW_REPO:-aakshintala/fiber}" --state open --limit 200 --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"' 2>/dev/null); then
     _prs_ok=1
   fi
   # #1986 uses the same ticket-state lookup for the merged and open-PR guards.
@@ -734,10 +734,10 @@ else:
     case "$n" in *:*) sn=${n#*:} ;; esac
     state_branch=$(state_value_for_ticket "$tn" branch)
     state_pr=$(state_value_for_ticket "$tn" pr)
-    # The open list is fiber's: a pr= from another repo's lane names a
+    # The open list is fetched from FW_REPO: a pr= from another repo's lane names a
     # different PR, and a false refusal trains FW_DONE_FORCE (#1986).
     case "$(state_value_for_ticket "$tn" repo)" in
-      "" | aakshintala/fiber) ;;
+      "" | "${FW_REPO:-aakshintala/fiber}") ;;
       *) state_pr="" ;;
     esac
     newest=$(awk -F'\t' -v t="$tn" -v s="$sn" '$2==t && (s=="" || $4==s){print $1}' "$roster" 2>/dev/null | sort | tail -1)
@@ -1263,7 +1263,7 @@ for p in glob.glob('/srv/lanes/tmp/delegate-jobs/*.json'):
 # failed". Without it an empty list reads as every waited-on PR having closed,
 # which turns a network blip into a WAKE for every waiting lane -- the one
 # direction that costs a wasted wake and a confused lane.
-if gh pr list --repo aakshintala/fiber --state open --limit 200 \
+if gh pr list --repo "${FW_REPO:-aakshintala/fiber}" --state open --limit 200 \
      --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"' \
      >"$tmp/openprs.txt" 2>/dev/null; then
   : >"$tmp/openprs.ok"
