@@ -201,6 +201,13 @@ gh() {
     jq=""
     while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && jq="$2"; shift; done
     case "$path" in
+      repos/*/labels/yard-off)
+        # The yard-off marker: absent answers 404 (on); $ST/yard-off holds off (200) or unreadable (500).
+        case "$(rd yard-off on)" in
+          off) json='{"name":"yard-off"}';;
+          unreadable) echo "gh: API error (HTTP 500)" >&2; exit 1;;
+          *) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
+        esac;;
       */rules/branches/main)
         [ ! -e "$ST/api-fail" ] || { echo "gh: forbidden (HTTP 403)" >&2; exit 1; }
         json="$(rd rules '[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"ci"}]}}]')";;
@@ -1608,6 +1615,28 @@ printf '%s' '{"state":"OPEN","labels":[{"name":"docs"}],"body":"","createdAt":"2
 ship --ticket-state "$STATE"; expect 0 "unlabelled Resolves issue merges"
 [ "$OUT" = "merged $MERGE_SHA" ] || fail "unlabelled Resolves issue merges: [$OUT]"
 
+# A repo carrying the yard-off label refuses before any merge, with no PR
+# mutation, CI wait or worktree removal, whatever the PR resolves.
+setup; printf 'off\n' >"$ST/yard-off"; : >"$ST/body"
+ship; nothing_ran "yard-off repo refuses"
+expect_refused YARD-OFF
+[[ "$ERR" == *'O/N carries the yard-off label'* ]] || fail "yard-off refusal names the repo: [$ERR]"
+grep -q '^gh api repos/O/N/labels/yard-off' "$ST/gh.log" || fail "yard-off marker is read once per run"
+
+# An unreadable marker refuses before any merge (exit 2, not a refusal family).
+setup; printf 'unreadable\n' >"$ST/yard-off"; : >"$ST/body"
+ship; [ "$CODE" = 2 ] || fail "unreadable yard-off marker exits 2: $CODE [$ERR]"
+[[ "$ERR" == *'cannot read the yard-off marker for O/N'* ]] || fail "unreadable marker names the repo: [$ERR]"
+untouched "unreadable yard-off marker"; no_merge "unreadable yard-off marker"
+! grep -q 'check-runs' "$ST/gh.log" || fail "unreadable yard-off marker: no CI call"
+[ -d "$WT" ] || fail "unreadable yard-off marker: worktree kept"
+
+# No marker (HTTP 404) means the repo is on: the same PR merges.
+setup; : >"$ST/body"
+ship; expect 0 "yard-off repo on merges"
+[ "$OUT" = "merged $MERGE_SHA" ] || fail "yard-off repo on merges: [$OUT]"
+grep -q '^gh api repos/O/N/labels/yard-off' "$ST/gh.log" || fail "yard-off on case reads the marker"
+
 # ===== merge and cleanup
 setup; echo true >"$ST/draft"
 cd "$T" || fail "cd out"
@@ -2032,7 +2061,7 @@ setup; echo true >"$ST/draft"; repo_labels "$MUTANTS_LABEL"
 ship --no-mutants-label 'mutants not run for a docs-only change'; expect 0 "no-mutants-label passes"
 [ "$OUT" = "merged $MERGE_SHA" ] || fail "skipped check merged line: [$OUT]"
 grep -q 'mutants not run for a docs-only change' <<<"$ERR" || fail "skip reason printed: [$ERR]"
-! grep -q 'label' "$ST/gh.log" || fail "skipped check: no label read"
+! grep -v 'labels/yard-off' "$ST/gh.log" | grep -q 'label' || fail "skipped check: no label read except the yard-off marker"
 
 # an unreadable label list fails before any push
 setup; echo true >"$ST/draft"; repo_labels "$MUTANTS_LABEL"; touch "$ST/label-list-fail"

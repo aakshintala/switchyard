@@ -114,6 +114,10 @@ fi
 job_walk_lib="$script_dir/lib/job-walk.sh"
 if [ ! -r "$job_walk_lib" ]; then echo "tkt-job: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
 . "$job_walk_lib"
+yard_off_lib="$script_dir/lib/yard-off.sh"
+if [ ! -r "$yard_off_lib" ]; then echo "tkt-job: cannot read shared lib: $yard_off_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$yard_off_lib"
 job_slot_lib="$script_dir/lib/job-slot.sh"
 if [ ! -r "$job_slot_lib" ]; then echo "tkt-job: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
 . "$job_slot_lib"
@@ -244,6 +248,15 @@ rmdir "$lockdir"
 
 tkt require repo issue run worktree
 repo="$(tkt get repo)"
+# The yard-off marker closes the repo to the old tools: refuse before any delegate run or resume.
+if ! yard_off="$(yard_off_state "$repo")"; then
+  printf 'TKT tkt-job REFUSED reason=yard-off-unreadable repo=%s\n' "$repo"
+  exit 2
+fi
+if [ "$yard_off" = off ]; then
+  printf 'TKT tkt-job REFUSED reason=yard-off repo=%s\n' "$repo"
+  exit 2
+fi
 issue="$(tkt get issue)"
 set_namebase "$repo" "$issue"
 run="$(tkt get run)"

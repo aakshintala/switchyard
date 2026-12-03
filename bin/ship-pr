@@ -373,6 +373,8 @@ done
 here="$(cd "$(dirname "$script_path")" && pwd)"
 . "$here/lib/verify-section.sh"
 . "$here/lib/review-verdict.sh"
+# shellcheck disable=SC1091
+. "$here/lib/yard-off.sh"
 ticket_state_get() { bash "$here/tkt-state" "$ticket_state" get "$1" 2>/dev/null; }
 ticket_state_list() { bash "$here/tkt-state" "$ticket_state" list "$1" 2>/dev/null; }
 ticket_round=0 ticket_closing="" ticket_plan=""
@@ -586,6 +588,12 @@ if [ -n "$ticket_closing" ]; then
     refuse YARD "PR resolves issue #$yard_issue labelled yard; the yard trial owns it"
   done < <(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?resolves[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$ticket_closing" \
     | grep -Eo '[0-9]+' || true)
+fi
+
+# The yard-off marker closes the whole repo to the old tools: refuse before any merge, whatever the PR resolves.
+yard_off="$(yard_off_state "$repo")" || die 2 "cannot read the yard-off marker for $repo"
+if [ "$yard_off" = off ]; then
+  refuse YARD-OFF "$repo carries the yard-off label; yard owns its tickets"
 fi
 
 # Posts the unverified-fixes comment (step 5). Nothing is pushed if it fails.

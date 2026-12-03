@@ -117,6 +117,10 @@ fi
 . "$script_dir/lib/plan-gate-args.sh"
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
+yard_off_lib="$script_dir/lib/yard-off.sh"
+if [ ! -r "$yard_off_lib" ]; then echo "tkt-start: cannot read shared lib: $yard_off_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$yard_off_lib"
 model_family_lib="$script_dir/lib/model-family.sh"
 if [ ! -r "$model_family_lib" ]; then echo "tkt-start: cannot read shared lib: $model_family_lib" >&2; exit 2; fi
 models_file="$script_dir/../delegate/config/models.json"
@@ -304,6 +308,13 @@ deny() { printf '%s\n' "$3" >&2; emit "$1" "$2" "$3"; }
 if printf '%s' "${issue_labels:-}" | jq -e 'type == "object" and (.labels | type == "array") and all(.labels[]; type == "object" and (.name | type == "string"))' >/dev/null 2>&1 \
   && [ "$(jq -r 'any(.labels[]; .name == "yard")' <<<"$issue_labels")" = true ]; then
   deny "REFUSED reason=yard issue=$issue" 2 "tkt-start: issue #$issue carries the yard label; the yard trial owns it"
+fi
+# The yard-off marker closes the whole repo to the old tools: refuse before any lock, state or worktree.
+if ! yard_off="$(yard_off_state "$repo" 2>&1)"; then
+  deny "REFUSED reason=yard-off-unreadable repo=$repo" 2 "tkt-start: cannot read the yard-off marker for $repo: $yard_off"
+fi
+if [ "$yard_off" = off ]; then
+  deny "REFUSED reason=yard-off repo=$repo" 2 "tkt-start: $repo carries the yard-off label; yard owns its tickets"
 fi
 # Refuse other live states for this ticket unless the caller explicitly starts
 # a concurrent split. Split runs still validate any state in their own run.

@@ -36,6 +36,15 @@ cat >"$T/bin/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh|%s\n' "\$*" >>"$T/calls.log"
 case " \$* " in
+  *" api repos/"*"/labels/yard-off "*)
+    # The yard-off marker: 404 (on) unless a case writes $T/yard-off-marker: off answers 200, anything else a 500.
+    if [ -f "$T/yard-off-marker" ]; then
+      case "\$(cat "$T/yard-off-marker")" in
+        off) printf '{"name":"yard-off"}\n'; exit 0 ;;
+        *) echo "gh: API error (HTTP 500)" >&2; exit 1 ;;
+      esac
+    fi
+    echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *" api --paginate "*)
     if [ -f "$T/api-fail" ]; then echo "gh: api files boom" >&2; exit 5; fi
     if [ -f "$T/api-files" ]; then cat "$T/api-files"; exit 0; fi
@@ -203,7 +212,7 @@ build_case_template "$TEMPLATES/TWO" yes
 # setup NAME ONE|TWO AGAINST|FILING|SKIP: copy a private seed, origin and
 # clone from the matching common fixture. Sets CDIR CLONE WT RUN FILING.
 setup() {
-  : >"$T/calls.log"; : >"$T/job-results.log"; rm -f "$T/job-dispatch.count" "$T/job-resume.count" "$T/jobresumeout" "$T/job-resume-fail" "$T/job-resume-ask" "$T/gh-fail" "$T/prlist-fail" "$T/prstate-fail" "$T/prhead-fail" "$T/api-fail" "$T/api-files" "$T/sweep-fail" "$T/sweep-fail1" "$T/sweep-mixed" "$T/sweep-pure" "$T/job-fail" "$T/job-concerns" "$T/job-noise" "$T/job-blocked" "$T/issue-fail"
+  : >"$T/calls.log"; : >"$T/job-results.log"; rm -f "$T/job-dispatch.count" "$T/job-resume.count" "$T/jobresumeout" "$T/job-resume-fail" "$T/job-resume-ask" "$T/gh-fail" "$T/prlist-fail" "$T/prstate-fail" "$T/prhead-fail" "$T/api-fail" "$T/api-files" "$T/sweep-fail" "$T/sweep-fail1" "$T/sweep-mixed" "$T/sweep-pure" "$T/job-fail" "$T/job-concerns" "$T/job-noise" "$T/job-blocked" "$T/issue-fail" "$T/yard-off-marker"
   printf 'null\n' >"$T/edited"; : >"$T/prhead"; : >"$T/prstate"; printf '[]\n' >"$T/prlist"
   printf '%s\n' '{"state":"OPEN","comments":[]}' >"$T/issue"
   printf '%s\n' '{"labels":[{"name":"needs-plan"}]}' >"$T/issue-labels"
@@ -1922,6 +1931,47 @@ git -C "$CLONE" rev-parse --verify -q refs/heads/tkt-start >/dev/null && fail "y
 ! grep -q '^plan-sweep|' "$T/calls.log" || fail "yard-refused: Files sweep ran"
 [ "$(grep -c 'issue view 42 --repo acme/widget --json labels' "$T/calls.log")" -eq 1 ] \
   || fail "yard-refused: labels were not read exactly once: $(cat "$T/calls.log")"
+fi
+# The yard-off marker refuses before any state file, worktree, branch or claim.
+# Default stub answers 404 (on); the explicit on case below pins the proceed path.
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = yard-off-refused ]; then
+setup yard-off-refused ONE AGAINST
+printf 'off\n' >"$T/yard-off-marker"
+: >"$T/calls.log"
+run_start
+want "REFUSED reason=yard-off repo=acme/widget" 2 yard-off-refused
+case "$OUT" in *'carries the yard-off label; yard owns its tickets'*) ;; *) fail "yard-off-refused: output misses the yard-off line: $OUT" ;; esac
+[ ! -f "$RUN/widget-42.state" ] || fail "yard-off-refused: state file was created"
+[ ! -e "$WT" ] || fail "yard-off-refused: worktree was created"
+git -C "$CLONE" rev-parse --verify -q refs/heads/tkt-start >/dev/null && fail "yard-off-refused: branch was created"
+! grep -q '^file-claim|' "$T/calls.log" || fail "yard-off-refused: file claim ran"
+! grep -q '^tkt-job|' "$T/calls.log" || fail "yard-off-refused: preflight was dispatched"
+! grep -q '^plan-sweep|' "$T/calls.log" || fail "yard-off-refused: Files sweep ran"
+[ "$(grep -c 'api repos/acme/widget/labels/yard-off' "$T/calls.log")" -eq 1 ] \
+  || fail "yard-off-refused: marker was not read exactly once: $(cat "$T/calls.log")"
+fi
+# A repo whose marker is unreadable (HTTP 500) refuses the same way, before any state.
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = yard-off-unreadable ]; then
+setup yard-off-unreadable ONE AGAINST
+printf 'unreadable\n' >"$T/yard-off-marker"
+: >"$T/calls.log"
+run_start
+want "REFUSED reason=yard-off-unreadable repo=acme/widget" 2 yard-off-unreadable
+case "$OUT" in *'cannot read the yard-off marker for acme/widget: gh: API error (HTTP 500)'*) ;; *) fail "yard-off-unreadable: output misses the read error: $OUT" ;; esac
+[ ! -f "$RUN/widget-42.state" ] || fail "yard-off-unreadable: state file was created"
+[ ! -e "$WT" ] || fail "yard-off-unreadable: worktree was created"
+git -C "$CLONE" rev-parse --verify -q refs/heads/tkt-start >/dev/null && fail "yard-off-unreadable: branch was created"
+! grep -q '^file-claim|' "$T/calls.log" || fail "yard-off-unreadable: file claim ran"
+! grep -q '^tkt-job|' "$T/calls.log" || fail "yard-off-unreadable: preflight was dispatched"
+fi
+# The yard-off marker absent (HTTP 404) proceeds: the repo is on, so tkt-start creates state.
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = yard-off-on ]; then
+setup yard-off-on ONE AGAINST
+rm -f "$T/yard-off-marker"
+run_start --no-preflight
+want "SKIPPED filing=" 0 yard-off-on
+expect_state yard-off-on
+grep -q 'api repos/acme/widget/labels/yard-off' "$T/calls.log" || fail "yard-off-on: marker was not read"
 fi
 # A --model id no row in the model table knows is refused before any state,
 # naming the nearest valid id when one differs only by a provider prefix.
