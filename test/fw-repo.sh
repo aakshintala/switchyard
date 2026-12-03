@@ -4,6 +4,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 bin=$root/bin
+# lanecheck chooses BSD or GNU date flags from uname; keep that test platform-native.
+native_uname=$(uname -s)
 T=$(mktemp -d "${TMPDIR:-/tmp}/fw-repo.XXXXXX")
 trap 'rm -rf "${T:?}"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -28,7 +30,7 @@ esac
 GH
 cat >"$T/stub/uname" <<'UNAME'
 #!/bin/sh
-printf 'Darwin\n'
+printf '%s\n' "${FW_TEST_UNAME:-Darwin}"
 UNAME
 cat >"$T/stub/fence-grant" <<'FG'
 #!/usr/bin/env bash
@@ -121,7 +123,7 @@ printf '81 unrelated-branch\n' >"$T/openprs"
 : >"$GH_ARGS_LOG"
 set +e
 HOME="$T/home" FW_RUN="$T/lane-run" FW_REPO=scratch/repo FW_DONE_MIN=0 \
-  FW_SKIP_SAMPLER_CHECK=1 FW_LOCAL_BOX=0 BOX_SSH="$T/stub/ssh" \
+  FW_TEST_UNAME="$native_uname" FW_SKIP_SAMPLER_CHECK=1 FW_LOCAL_BOX=0 BOX_SSH="$T/stub/ssh" \
   FW_DELEGATE="$T/stub/delegate" FW_FILE_CLAIM="$T/stub/file-claim" \
   FW_INBOX_WATCHERS="$T/stub/inbox-watchers" FW_BOXSTALE="$T/stub/boxstale" \
   DELEGATE_JOBS_DIR="$T/jobs" GH_PR_FIXTURE="$T/openprs" \
@@ -140,7 +142,7 @@ grep -F '<--repo> <scratch/repo>' "$GH_ARGS_LOG" >/dev/null \
 : >"$T/lane-run/roster-done"
 : >"$GH_ARGS_LOG"
 HOME="$T/home" FW_RUN="$T/lane-run" FW_REPO=scratch/repo \
-  FW_SKIP_SAMPLER_CHECK=1 FW_LOCAL_BOX=0 BOX_SSH="$T/stub/ssh" \
+  FW_TEST_UNAME="$native_uname" FW_SKIP_SAMPLER_CHECK=1 FW_LOCAL_BOX=0 BOX_SSH="$T/stub/ssh" \
   FW_DELEGATE="$T/stub/delegate" FW_FILE_CLAIM="$T/stub/file-claim" \
   FW_INBOX_WATCHERS="$T/stub/inbox-watchers" FW_BOXSTALE="$T/stub/boxstale" \
   DELEGATE_JOBS_DIR="$T/jobs" \
@@ -151,8 +153,9 @@ HOME="$T/home" FW_RUN="$T/lane-run" FW_REPO=scratch/repo \
   || fail 'lanecheck probes do not mention the default repository when FW_REPO is set'
 
 # Create the checkout that the default path names. Compare both templates to
-# origin/main's generator and templates, using its old absolute-path FW_REPO
-# contract to point at the same checkout.
+# origin/main's generator and templates when Git metadata is available. The
+# Linux gate also runs an exported source tree without .git; in that case, use
+# checksums pinned from those origin/main-generated fixture briefs below.
 git -c init.defaultBranch=main init -q "$T/home/work/fiber"
 git -C "$T/home/work/fiber" config user.name 'Switchyard test'
 git -C "$T/home/work/fiber" config user.email 'test@example.invalid'
@@ -160,8 +163,12 @@ printf 'checkout fixture\n' >"$T/home/work/fiber/README.md"
 git -C "$T/home/work/fiber" add README.md
 git -C "$T/home/work/fiber" commit -qm fixture
 git -C "$T/home/work/fiber" update-ref refs/remotes/origin/main HEAD
-mkdir -p "$T/origin"
-git -C "$root" archive origin/main bin | tar -x -C "$T/origin"
+has_origin_main=0
+if git -C "$root" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+  mkdir -p "$T/origin"
+  git -C "$root" archive origin/main bin | tar -x -C "$T/origin"
+  has_origin_main=1
+fi
 printf 'FW_REPO substitution regression.\n' >"$T/notes.md"
 
 build_current_brief() {
@@ -179,15 +186,28 @@ build_current_brief() {
 }
 build_origin_brief() {
   local pi=$1
-  rm -rf "$T/run"
-  mkdir -p "$T/run"
-  HOME="$T/home" FW_RUN="$T/run" FW_REPO="$T/home/work/fiber" \
-    FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" TPL_DIR="$T/origin/bin" \
-    POOL_FILE="$T/origin/bin/lib/pool.md" TKT=1 PI="$pi" SKIP_PATHS=1 \
-    CLOSING='Part of #2313' bash "$T/origin/bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" \
-    >/dev/null
-  cmp -s "$T/default-current-$pi.md" "$T/run/fiber-2313-orchestrator-brief.md" \
-    || fail "default brief (PI=$pi) differs from origin/main's generator and templates"
+  if [ "$has_origin_main" = 1 ]; then
+    rm -rf "$T/run"
+    mkdir -p "$T/run"
+    HOME="$T/home" FW_RUN="$T/run" FW_REPO="$T/home/work/fiber" \
+      FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" TPL_DIR="$T/origin/bin" \
+      POOL_FILE="$T/origin/bin/lib/pool.md" TKT=1 PI="$pi" SKIP_PATHS=1 \
+      CLOSING='Part of #2313' bash "$T/origin/bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" \
+      >/dev/null
+    cmp -s "$T/default-current-$pi.md" "$T/run/fiber-2313-orchestrator-brief.md" \
+      || fail "default brief (PI=$pi) differs from origin/main's generator and templates"
+  else
+    # cksum and byte length of the normalized brief generated from origin/main
+    # at a1084bc313dc23fd098f00e53c3222220aa76238 with this fixed fixture.
+    local expected actual
+    case "$pi" in
+      0) expected='3628286569 33071' ;;
+      1) expected='1717696324 31307' ;;
+    esac
+    actual=$(sed "s|$T|@TEMP@|g" "$T/default-current-$pi.md" | cksum | awk '{print $1, $2}')
+    [ "$actual" = "$expected" ] \
+      || fail "default brief (PI=$pi) differs from the origin/main fixture checksum (got $actual)"
+  fi
 }
 build_current_brief 0
 build_origin_brief 0
