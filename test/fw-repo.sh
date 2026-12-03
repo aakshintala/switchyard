@@ -152,10 +152,10 @@ HOME="$T/home" FW_RUN="$T/lane-run" FW_REPO=scratch/repo \
 ! grep -F 'aakshintala/fiber' "$GH_ARGS_LOG" "$T/lanecheck-done.out" "$T/lanecheck.out" >/dev/null \
   || fail 'lanecheck probes do not mention the default repository when FW_REPO is set'
 
-# Create the checkout that the default path names. Compare both templates to
-# origin/main's generator and templates when Git metadata is available. The
-# Linux gate also runs an exported source tree without .git; in that case, use
-# checksums pinned from those origin/main-generated fixture briefs below.
+# Create the checkout that the default path names. The default brief must fill
+# both placeholders with today's values and match a brief built with those
+# values set explicitly. Not compared with origin/main: that would fail every
+# later PR that edits a template.
 git -c init.defaultBranch=main init -q "$T/home/work/fiber"
 git -C "$T/home/work/fiber" config user.name 'Switchyard test'
 git -C "$T/home/work/fiber" config user.email 'test@example.invalid'
@@ -163,12 +163,6 @@ printf 'checkout fixture\n' >"$T/home/work/fiber/README.md"
 git -C "$T/home/work/fiber" add README.md
 git -C "$T/home/work/fiber" commit -qm fixture
 git -C "$T/home/work/fiber" update-ref refs/remotes/origin/main HEAD
-has_origin_main=0
-if git -C "$root" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
-  mkdir -p "$T/origin"
-  git -C "$root" archive origin/main bin | tar -x -C "$T/origin"
-  has_origin_main=1
-fi
 printf 'FW_REPO substitution regression.\n' >"$T/notes.md"
 
 build_current_brief() {
@@ -184,35 +178,28 @@ build_current_brief() {
   )
   cp "$T/run/fiber-2313-orchestrator-brief.md" "$T/default-current-$pi.md"
 }
-build_origin_brief() {
+check_default_brief() {
   local pi=$1
-  if [ "$has_origin_main" = 1 ]; then
-    rm -rf "$T/run"
-    mkdir -p "$T/run"
-    HOME="$T/home" FW_RUN="$T/run" FW_REPO="$T/home/work/fiber" \
-      FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" TPL_DIR="$T/origin/bin" \
-      POOL_FILE="$T/origin/bin/lib/pool.md" TKT=1 PI="$pi" SKIP_PATHS=1 \
-      CLOSING='Part of #2313' bash "$T/origin/bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" \
-      >/dev/null
-    cmp -s "$T/default-current-$pi.md" "$T/run/fiber-2313-orchestrator-brief.md" \
-      || fail "default brief (PI=$pi) differs from origin/main's generator and templates"
-  else
-    # cksum and byte length of the normalized brief generated from origin/main
-    # at a1084bc313dc23fd098f00e53c3222220aa76238 with this fixed fixture.
-    local expected actual
-    case "$pi" in
-      0) expected='3628286569 33071' ;;
-      1) expected='1717696324 31307' ;;
-    esac
-    actual=$(sed "s|$T|@TEMP@|g" "$T/default-current-$pi.md" | cksum | awk '{print $1, $2}')
-    [ "$actual" = "$expected" ] \
-      || fail "default brief (PI=$pi) differs from the origin/main fixture checksum (got $actual)"
-  fi
+  local f="$T/default-current-$pi.md"
+  ! grep -E '__(REPO|CHECKOUT)__' "$f" >/dev/null \
+    || fail "default brief (PI=$pi) leaves a placeholder unfilled"
+  grep -F -- '-R aakshintala/fiber' "$f" >/dev/null \
+    || fail "default brief (PI=$pi) names aakshintala/fiber"
+  grep -F '~/work/fiber' "$f" >/dev/null \
+    || fail "default brief (PI=$pi) names the ~/work/fiber checkout"
+  rm -rf "$T/run"
+  mkdir -p "$T/run"
+  HOME="$T/home" FW_RUN="$T/run" FW_REPO=aakshintala/fiber FW_CHECKOUT='~/work/fiber' \
+    FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" TPL_DIR="$bin" POOL_FILE="$bin/lib/pool.md" \
+    TKT=1 PI="$pi" SKIP_PATHS=1 CLOSING='Part of #2313' \
+    bash "$bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" >/dev/null 2>&1 || true
+  [ -s "$T/run/fiber-2313-orchestrator-brief.md" ] && cmp -s "$f" "$T/run/fiber-2313-orchestrator-brief.md" \
+    || fail "default brief (PI=$pi) differs from one built with the default values set"
 }
 build_current_brief 0
-build_origin_brief 0
+check_default_brief 0
 build_current_brief 1
-build_origin_brief 1
+check_default_brief 1
 
 # The two settings stay independent: a custom repo fills repo placeholders,
 # while an explicit checkout path fills checkout placeholders.
