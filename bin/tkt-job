@@ -191,6 +191,27 @@ $(printf '%s\n' "$@")"
   exit "$ec"
 }
 
+# Build jobs on gpt-6-luna need :xhigh; a lower effort ends the long build
+# turn early. A bare id or any non-xhigh effort refuses before dispatch.
+# Only build-phase slots are checked; a resume without --model keeps its
+# stored model and is not checked.
+check_build_model_floor() {
+  [ "$phase" = build ] || return 0
+  local id="$1" base="${1##*/}" effort needs
+  case "$base" in
+    gpt-6-luna|gpt-6-luna:*) ;;
+    *) return 0 ;;
+  esac
+  case "$base" in
+    *:*) effort="${base#*:}" ;;
+    *) effort="" ;;
+  esac
+  [ "$effort" = xhigh ] && return 0
+  needs="${id%%:*}:xhigh"
+  printf 'TKT tkt-job PRECONDITION model=%s build needs %s\n' "$id" "$needs"
+  exit 2
+}
+
 validate_gate_journal_command() {
   case "$inner_gate_cmd" in
     *$'\n'*)
@@ -595,7 +616,10 @@ if [ -n "$resume" ]; then
   if [ -n "$gate" ]; then gate_args=(--gate "$gate"); fi
   # No --model keeps the stored model; delegate itself refuses a backend switch.
   model_args=()
-  if [ -n "$model" ]; then model_args=(--model "$model"); fi
+  if [ -n "$model" ]; then
+    check_build_model_floor "$model"
+    model_args=(--model "$model")
+  fi
   model_ruling="$(tkt get "ruling.$slot" 2>/dev/null || true)"
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
@@ -634,6 +658,7 @@ else
       exit 2
     fi
   fi
+  check_build_model_floor "$model"
   # The tool-idle window bounds one silent tool call and the job-end gate, on every model: a full
   # gate on a loaded box can run past 30 min, so every job gets 2 h. For muse it is also the
   # whole-run wall cap. --idle-ms (30 min, or TKT_IDLE_MS) bounds a silent model stream between

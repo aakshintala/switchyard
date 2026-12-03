@@ -28,7 +28,7 @@ Flywheel confirms the model pool for each rung from `delegate models` and `~/.ag
 
 A provider's headroom is its remaining quota on its tightest window (session, weekly or monthly): the lowest percent on its line from `~/.agents/bin/quota`. Map providers by backend or prefix: the `cursor` backend, `opencode-go/*` (including `fiber/opencode-go/muse-spark-1.3-contributor`), `claude-*`, and `openai/*`.
 
-Mechanical jobs (rebase conflicts and compile fixes, formatting and lint fixes, mutant-killing tests, renames, moves, repeated edits) take the cheapest `standard` model; when it fails, the next cheapest. A Claude model that reviews, verifies or diagnoses runs at `:medium`, and `:high` only after it fails twice on one finding. A diagnosis reports the cause and its evidence, and leaves the fix to a lane.
+Mechanical jobs (rebase conflicts and compile fixes, formatting and lint fixes, mutant-killing tests, renames, moves, repeated edits) take the cheapest `standard` model; when it fails, the next cheapest. A build or fix job on gpt-6-luna runs at `:xhigh`: at `:medium` it ends long build turns early (of the last 34 `openai/gpt-6-luna:medium` pi jobs on the box, 3 were DONE and 22 BLOCKED or NEEDS_CONTEXT, flywheel 2026-12-03), and tkt-job refuses it. There is no `:high` row. A Claude model that reviews, verifies or diagnoses runs at `:medium`, and `:high` only after it fails twice on one finding. A diagnosis reports the cause and its evidence, and leaves the fix to a lane.
 
 Escalation: when a model fails, go up one rung. When a `frontier` model fails, stop and send the finding to flywheel. Never escalate to a model with no rung.
 
