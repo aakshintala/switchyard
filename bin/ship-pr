@@ -569,6 +569,25 @@ case "$rc" in
   *) die_after_ready 1 "pr-closes failed (exit $rc)" ;;
 esac
 
+# The yard trial owns issues carrying the yard label: refuse a PR whose
+# resolved issue carries it, before any merge. Labels ride the same issue
+# read as state, so this adds no extra gh call per issue.
+if [ -n "$ticket_closing" ]; then
+  yard_seen=""
+  while IFS= read -r yard_issue; do
+    [ -n "$yard_issue" ] || continue
+    case " $yard_seen " in *" $yard_issue "*) continue ;; esac
+    yard_seen="$yard_seen $yard_issue"
+    yard_json="$(gh issue view "$yard_issue" --repo "$repo" --json state,labels \
+      --jq '{state: .state, yard: any((.labels // [])[]; .name == "yard")}' 2>/dev/null)" \
+      || die 2 "cannot read issue #$yard_issue labels in $repo"
+    [ "$(jq -r '.yard' <<<"$yard_json")" = true ] \
+      || continue
+    refuse YARD "PR resolves issue #$yard_issue labelled yard; the yard trial owns it"
+  done < <(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?resolves[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$ticket_closing" \
+    | grep -Eo '[0-9]+' || true)
+fi
+
 # Posts the unverified-fixes comment (step 5). Nothing is pushed if it fails.
 post_unverified() {
   local pin="$1" short stat body redacted_body rc=0 f

@@ -1881,4 +1881,23 @@ grep -q '^tkt-job|.*--slot preflight ' "$T/calls.log" \
   || fail "needs-plan-no-preflight: did not dispatch preflight"
 fi
 
+# An issue carrying the yard label is refused before any state file,
+# worktree, branch or file claim, reusing the labels read.
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = yard-refused ]; then
+setup yard-refused ONE AGAINST
+set_issue_labels '{"labels":[{"name":"yard"}]}'
+: >"$T/calls.log"
+run_start
+want "REFUSED reason=yard issue=42" 2 yard-refused
+case "$OUT" in *'the yard trial owns it'*) ;; *) fail "yard-refused: output misses the yard-trial line: $OUT" ;; esac
+[ ! -f "$RUN/widget-42.state" ] || fail "yard-refused: state file was created"
+[ ! -e "$WT" ] || fail "yard-refused: worktree was created"
+git -C "$CLONE" rev-parse --verify -q refs/heads/tkt-start >/dev/null && fail "yard-refused: branch was created"
+! grep -q '^file-claim|' "$T/calls.log" || fail "yard-refused: file claim ran"
+! grep -q '^tkt-job|' "$T/calls.log" || fail "yard-refused: preflight was dispatched"
+! grep -q '^plan-sweep|' "$T/calls.log" || fail "yard-refused: Files sweep ran"
+[ "$(grep -c 'issue view 42 --repo acme/widget --json labels' "$T/calls.log")" -eq 1 ] \
+  || fail "yard-refused: labels were not read exactly once: $(cat "$T/calls.log")"
+fi
+
 echo "tkt-start: all cases passed"

@@ -279,6 +279,12 @@ if [ ! -e "$worktree" ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
   fail_step repo 128 "run from inside $repo's checkout"
 fi
 deny() { printf '%s\n' "$3" >&2; emit "$1" "$2" "$3"; }
+# The yard trial owns issues carrying the yard label: refuse before any lock,
+# state file, worktree, branch or file claim, reusing the labels read above.
+if printf '%s' "${issue_labels:-}" | jq -e 'type == "object" and (.labels | type == "array") and all(.labels[]; type == "object" and (.name | type == "string"))' >/dev/null 2>&1 \
+  && [ "$(jq -r 'any(.labels[]; .name == "yard")' <<<"$issue_labels")" = true ]; then
+  deny "REFUSED reason=yard issue=$issue" 2 "tkt-start: issue #$issue carries the yard label; the yard trial owns it"
+fi
 # Refuse other live states for this ticket unless the caller explicitly starts
 # a concurrent split. Split runs still validate any state in their own run.
 physical_run="$(cd "$run" && pwd -P)"
