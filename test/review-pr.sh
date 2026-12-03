@@ -565,6 +565,8 @@ collect: review-pr collect job-standards job-spec job-overbuild" ] || fail "star
 [ ! -e "$T/state/watch.txt" ] || fail "start does not wait"
 [ "$(cat "$T/state/caller-standards")" = "review-pr" ] || fail "review-pr labels its jobs without an inherited caller"
 [ "$(cat "$T/state/caller-cwd-standards")" = "$T/clone" ] || fail "review-pr passes its --cwd as the caller cwd"
+run_id_expected="$(basename "$(sed -n 's/^run_dir=//p' "$TMPDIR/review-pr/job-standards")")"
+[ -n "$run_id_expected" ] || fail "start run has a run dir"
 out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>"$T/stderr.txt")" || fail "collect exits 0"
 [ "$(printf '%s' "$out" | head -1)" = "patch-id $EXPECTED_PID" ] || fail "collect patch-id line"
 grep -q "^VERDICT standards: APPROVE$" <<<"$out" || fail "collect carries the standards VERDICT"
@@ -577,7 +579,7 @@ grep -q UNFINISHED <<<"$out" && fail "collect has no UNFINISHED"
 leftovers="$(printf '%s' "$out" | grep -vE '^(patch-id |dropped-body-findings=|VERDICT|P[123] |FIX-OK|FIX-INCOMPLETE|CI |UNFINISHED |BAD-VERDICT )' || true)"
 [ -z "$leftovers" ] || fail "collect stdout shapes only: [$leftovers]"
 [ "$(cat "$T/state/comment-pr.txt")" = "7" ] || fail "comment posted to PR 7"
-[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_PID, head $FAKE_SHA" ] || fail "comment first line"
+[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_PID, run $run_id_expected, head $FAKE_SHA" ] || fail "comment first line carries the collect run id"
 grep -q '^## standards (record-model-standards, model-ruling https://github.com/o/r/issues/1#issuecomment-2)$' "$T/state/comment.md" || fail "comment header uses model from job record"
 grep -q '^## spec (M, model-ruling https://github.com/o/r/issues/1#issuecomment-2)$' "$T/state/comment.md" || fail "comment spec heading"
 grep -q '^## overbuild (M2, model-ruling https://github.com/o/r/issues/1#issuecomment-2)$' "$T/state/comment.md" || fail "comment overbuild heading"
@@ -727,7 +729,7 @@ grep -Fq 'Host: ~/project/file and <lane worktree>/src/file' "$T/state/comment.m
   || fail "posted review body redacts both host path kinds"
 ! grep -Fq "/$mac_top/" "$T/state/comment.md" || fail "posted review body has no home prefix"
 ! grep -Fq '/srv/lanes' "$T/state/comment.md" || fail "posted review body has no lane prefix"
-grep -Fq "review-pr: patch-id $EXPECTED_PID, head $FAKE_SHA" "$T/state/comment.md" \
+grep -Eq "review-pr: patch-id $EXPECTED_PID, run [^,]+, head $FAKE_SHA" "$T/state/comment.md" \
   || fail "path redaction preserves the review patch marker"
 
 # --- case: an off-pool role is refused before any job or worktree starts
@@ -2147,7 +2149,7 @@ wt="$(sed -n 's/^worktree=//p' "$TMPDIR/review-pr/job-standards")"
 [ "$(sed -n 's/^sha=//p' "$TMPDIR/review-pr/job-standards")" = "$NEW_SHA" ] || fail "--head state sha"
 [ "$(sed -n 's/^patch_id=//p' "$TMPDIR/review-pr/job-standards")" = "$EXPECTED_NEW_PID" ] || fail "--head state patch_id"
 bash "$REVIEW" collect job-standards job-spec job-overbuild >/dev/null 2>&1 || fail "--head collect exits 0"
-[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_NEW_PID, head $NEW_SHA" ] || fail "--head comment first line"
+head -1 "$T/state/comment.md" | grep -Eq "^review-pr: patch-id $EXPECTED_NEW_PID, run [^,]+, head $NEW_SHA$" || fail "--head comment first line"
 
 # --- case: --head the API never reaches: exit 1, nothing created or posted
 reset_state
@@ -3456,6 +3458,14 @@ err="$(start_review 7 --repo O/N --cwd "$T/clone" --model M --overbuild-model M2
 [ "$st" -eq 2 ] || fail "different patch and head refuses with exit 2 (got $st)"
 [ ! -e "$T/state/runs.txt" ] || fail "different patch and head launches no job"
 
+# --- case g2: a run-bearing prior comment still guards the re-review refusal
+reset_with_approvals
+plant_comment "2026-10-09T10:00:00Z" 101 "review-pr: patch-id $OTHER_PID, run review-pr.run.g2, head $OTHER_HEAD"
+err="$(start_review 7 --repo O/N --cwd "$T/clone" --model M --overbuild-model M2 2>&1 >/dev/null)"; st=$?
+[ "$st" -eq 2 ] || fail "run-bearing prior comment refuses with exit 2 (got $st)"
+grep -Fq -- "$OTHER_HEAD" <<<"$err" || fail "run-bearing refusal names the reviewed head"
+[ ! -e "$T/state/runs.txt" ] || fail "run-bearing prior comment launches no job"
+
 # --- case h: newest comment wins regardless of listing order
 reset_with_approvals
 plant_comment "2026-10-09T10:00:00Z" 101 "review-pr: patch-id $EXPECTED_PID, head $FAKE_SHA"
@@ -3519,19 +3529,19 @@ start_review 7 --repo O/N --cwd "$T/clone" --model M --overbuild-model M2 \
 grep -Fq "review-pr: full re-review: re-plan after round 2" "$T/stderr-full.txt" || fail "full-rereview prints the reason"
 grep -Fxq "full_rereview=re-plan after round 2" "$TMPDIR/review-pr/job-standards" || fail "full-rereview lands in the state file"
 bash "$REVIEW" collect job-standards job-spec job-overbuild >/dev/null 2>&1 || fail "full-rereview collects"
-[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_PID, head $FAKE_SHA, full-rereview: re-plan after round 2" ] || fail "full-rereview lands in the posted header"
+head -1 "$T/state/comment.md" | grep -Eq "^review-pr: patch-id $EXPECTED_PID, run [^,]+, head $FAKE_SHA, full-rereview: re-plan after round 2$" || fail "full-rereview lands in the posted header"
 reset_with_approvals
 plant_comment "2026-10-09T10:00:00Z" 101 "review-pr: patch-id $OTHER_PID, head $OTHER_HEAD"
 touch "$T/state/fail-comments"
 start_review 7 --repo O/N --cwd "$T/clone" --model M --overbuild-model M2 \
   --full-rereview "re-plan after round 2" >/dev/null 2>&1 || fail "full-rereview skips the fetch when the API is down"
 bash "$REVIEW" collect job-standards job-spec job-overbuild >/dev/null 2>&1 || fail "full-rereview with a failed fetch collects"
-[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_PID, head $FAKE_SHA, full-rereview: re-plan after round 2" ] || fail "failed-fetch override header carries the reason"
+head -1 "$T/state/comment.md" | grep -Eq "^review-pr: patch-id $EXPECTED_PID, run [^,]+, head $FAKE_SHA, full-rereview: re-plan after round 2$" || fail "failed-fetch override header carries the reason"
 reset_with_approvals
 start_review 7 --repo O/N --cwd "$T/clone" --model M --overbuild-model M2 \
   --full-rereview "re-plan after round 2" >/dev/null 2>&1 || fail "full-rereview without a prior comment starts"
 bash "$REVIEW" collect job-standards job-spec job-overbuild >/dev/null 2>&1 || fail "full-rereview without prior collects"
-[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_PID, head $FAKE_SHA, full-rereview: re-plan after round 2" ] || fail "no-prior override header carries the reason"
+head -1 "$T/state/comment.md" | grep -Eq "^review-pr: patch-id $EXPECTED_PID, run [^,]+, head $FAKE_SHA, full-rereview: re-plan after round 2$" || fail "no-prior override header carries the reason"
 
 # --- case m: blank, whitespace-only and multi-line reasons are usage errors
 reset_state

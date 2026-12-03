@@ -284,10 +284,10 @@ last_review_header() {
   rows="$(review_comment_rows "$repo" "$pr")" || api_rc=$?
   if [ "$api_rc" -ne 0 ]; then return 1; fi
   [ -n "$rows" ] || return 0
-  last="$(printf '%s\n' "$rows" | cut -f3 | { grep -E '^review-pr: patch-id ([0-9a-f]+|none), head [0-9a-f]{40}(,.*)?$' || true; } | tail -n 1)"
+  last="$(printf '%s\n' "$rows" | cut -f3 | { grep -E '^review-pr: patch-id ([0-9a-f]+|none), (run [^,]*, )?head [0-9a-f]{40}(,.*)?$' || true; } | tail -n 1)"
   [ -n "$last" ] || return 0
-  pid="$(printf '%s' "$last" | sed -n 's/^review-pr: patch-id \([^,]*\), head .*/\1/p')"
-  headv="$(printf '%s' "$last" | sed -n 's/^review-pr: patch-id [^,]*, head \([0-9a-f]\{40\}\).*/\1/p')"
+  pid="$(review_header_value patch-id "$last")"
+  headv="$(review_header_value head "$last")"
   [ -n "$pid" ] && [ -n "$headv" ] || return 0
   printf '%s %s' "$headv" "$pid"
 }
@@ -318,7 +318,7 @@ verify_posted_rounds() {
   done <<<"$rows"
   for i in ${!comment_rows[@]}; do
     IFS=$'\t' read -r created id header body64 <<<"${comment_rows[$i]}"
-    comment_head="$(printf '%s' "$header" | sed -n 's/^review-pr: patch-id [^,]*, head \([0-9a-f]\{40\}\).*/\1/p')"
+    comment_head="$(review_header_value head "$header")"
     if [ "$comment_head" = "$since" ]; then since_index="$i"; fi
   done
   if [ "$since_index" -lt 0 ]; then
@@ -331,7 +331,7 @@ verify_posted_rounds() {
     i=$((since_index + 1))
     while [ "$i" -lt "${#comment_rows[@]}" ]; do
       IFS=$'\t' read -r created id header body64 <<<"${comment_rows[$i]}"
-      comment_head="$(printf '%s' "$header" | sed -n 's/^review-pr: patch-id [^,]*, head \([0-9a-f]\{40\}\).*/\1/p')"
+      comment_head="$(review_header_value head "$header")"
       body="$(printf '%s' "$body64" | jq -Rr '@base64d')"
       if [ -n "$comment_head" ] && verify_comment_has_fix_ok "$body"; then
         if [[ "$header" != *", since "* ]]; then
@@ -1647,6 +1647,14 @@ cmd_collect() {
       group_dropped_body_findings=$((group_dropped_body_findings + dropped_count))
     done
     {
+      # The run id is the collect run's directory basename: one start owns
+      # one run dir, so every comment one full run posts shares it, while a
+      # later full run on the same head gets a fresh one. review_verdict
+      # pools only the newest run's comments, so a re-review supersedes the
+      # earlier run instead of pooling with it. Verify headers carry no run
+      # id, so scoped-verify pooling reads exactly as before.
+      group_run_id="${group_dirs[$gi]##*/}"
+      if [ -z "$group_run_id" ]; then group_run_id="state-${group_state_ids[$gi]%% *}"; fi
       if [ -n "$group_since" ]; then
         if [ -n "$group_full_rereview" ]; then
           printf 'review-pr: patch-id %s, head %s, since %s, full-rereview: %s\n' \
@@ -1655,10 +1663,10 @@ cmd_collect() {
           printf 'review-pr: patch-id %s, head %s, since %s\n' "${group_patch_id:-none}" "${group_sha:-unknown}" "$group_since"
         fi
       elif [ -n "$group_full_rereview" ]; then
-        printf 'review-pr: patch-id %s, head %s, full-rereview: %s\n' \
-          "${group_patch_id:-none}" "${group_sha:-unknown}" "$group_full_rereview"
+        printf 'review-pr: patch-id %s, run %s, head %s, full-rereview: %s\n' \
+          "${group_patch_id:-none}" "$group_run_id" "${group_sha:-unknown}" "$group_full_rereview"
       else
-        printf 'review-pr: patch-id %s, head %s\n' "${group_patch_id:-none}" "${group_sha:-unknown}"
+        printf 'review-pr: patch-id %s, run %s, head %s\n' "${group_patch_id:-none}" "$group_run_id" "${group_sha:-unknown}"
       fi
       printf 'dropped-body-findings=%s\n\n' "$group_dropped_body_findings"
       for jid in ${group_state_ids[$gi]}; do

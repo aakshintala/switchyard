@@ -835,6 +835,47 @@ jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" --arg old_head "0000000000000
 ]' >"$ST/review-comments"
 assert_review_verdict approved "older-head CHANGES does not join newest-head approvals"
 
+# Case (d2267a): two full runs on one head: CHANGES then APPROVE reads APPROVE.
+# The second run supersedes the first; their verdicts never pool.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:231,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.a1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T10:30:00Z",id:232,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.a1, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: CHANGES\n\nP1 ticket missing from the review input")},
+  {created_at:"2026-11-04T11:00:00Z",id:233,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.b2, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:30:00Z",id:234,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.b2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "a later full run APPROVE supersedes an earlier CHANGES on the same head"
+
+# Case (d2267b): two full runs on one head: APPROVE then CHANGES reads CHANGES.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:241,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.c3, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T10:30:00Z",id:242,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.c3, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:243,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.d4, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: CHANGES\n\nP1 regression in the diff")},
+  {created_at:"2026-11-04T11:30:00Z",id:244,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.d4, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict changes "a later full run CHANGES supersedes an earlier APPROVE on the same head"
+
+# Case (d2267c): one run split across two comments still pools into one verdict.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:251,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.e5, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:252,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.e5, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "split comments of one run pool"
+
+# Case (d2267d): old header-only comments with no run id read as before.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:261,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:262,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "header-only comments without a run id still pool"
+
 # ===== the last review-pr verdict for --reviewed must approve before merge
 setup
 REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
