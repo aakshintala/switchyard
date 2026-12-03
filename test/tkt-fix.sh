@@ -2057,6 +2057,10 @@ JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" expect_verify_only_refused verify-only
 printf '{"status":"RUNNING","supervisorPid":999999999}\n' >"$TMPDIR/delegate-jobs/dead-verify-job.json"
 bash "$TKT_STATE" "$S" set fix_round.1.verify_job dead-verify-job >/dev/null
 expect_verify_only_refused verify-only-dead-running-job 'fix slot fix1 is still open'
+# review-pr state without a delegate record cannot be collected either.
+printf 'role=verify\n' >"$TMPDIR/review-pr/stale-state-verify-job"
+bash "$TKT_STATE" "$S" set fix_round.1.verify_job stale-state-verify-job >/dev/null
+JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" expect_verify_only_refused verify-only-stale-review-state 'fix slot fix1 is still open'
 bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
 
 # With no reviewed key, --verify-only needs --since for the verify's scope.
@@ -2092,9 +2096,9 @@ grep -Fq 'tkt-fix verify-only replaces verify job error-verify-job round=1 statu
   || fail "verify-only did not journal the replaced job: $(cat "${S%.state}.journal")"
 
 # Once the round records a collectable verify job, --verify-only refuses and
-# names --collect-verify: verify-job-1 has review-pr state.
-[ -f "$TMPDIR/review-pr/verify-job-1" ] || fail "verify-only: verify-job-1 has no review-pr state"
-expect_verify_only_refused verify-only-recorded 'round 1 already has verify job verify-job-1'
+# names --collect-verify: verify-job-1 has a DONE delegate record.
+printf '{"status":"DONE"}\n' >"$TMPDIR/delegate-jobs/verify-job-1.json"
+expect_verify_only_refused verify-only-recorded 'round 1 already has verify job verify-job-1 (status DONE)'
 grep -Fq "collect it with: tkt-fix $S --collect-verify verify-job-1" <<<"$vo_out" \
   || fail "recorded-job refusal omits the --collect-verify route: $vo_out"
 # A delegate record that is DONE still holds a verdict, so it refuses and

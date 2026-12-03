@@ -678,8 +678,8 @@ verify_only_precheck() {
   # A recorded job refuses only while it can still give a verdict: its delegate
   # record is DONE or DONE_WITH_CONCERNS, or RUNNING under a live supervisor.
   # A job with no record, or one that ended without a verdict (ERROR, STALLED,
-  # CANCELLED, BLOCKED, NEEDS_CONTEXT), is replaced by the new verify. A job
-  # with no record but a review-pr state, or an unknown status, still refuses.
+  # CANCELLED, BLOCKED, NEEDS_CONTEXT), is replaced by the new verify, even
+  # when review-pr state remains for it. An unknown status still refuses.
   recorded_st=""
   if [ -n "$recorded_job" ]; then
     recorded_live=1
@@ -695,7 +695,9 @@ verify_only_precheck() {
               *) kill -0 "$recorded_pid" 2>/dev/null || recorded_live=0 ;;
             esac ;;
         esac
-      elif [ ! -f "${TMPDIR:-/tmp}/review-pr/$recorded_job" ]; then
+      else
+        # review-pr collects through the delegate record, so without one
+        # neither --collect-verify nor review-pr can give a verdict.
         recorded_live=0
       fi ;;
     esac
