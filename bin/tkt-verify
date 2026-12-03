@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tkt-verify: review an already-pushed head without starting a fix job.
-# Usage: tkt-verify <state> --findings <file> [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>
+# Usage: tkt-verify <state> --findings <file> [--since <sha>] [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>
 # A ruling can close a recorded verify head without another review when it closes every open P1/P2.
 # The head comes from the newest tkt-verify or tkt-fix round record; the rows come from state findings,
 # the verify output. verify.findings remains the input for --reverify.
@@ -10,16 +10,17 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-verify <state> --findings <file> [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>" >&2
+  echo "usage: tkt-verify <state> --findings <file> [--since <sha>] [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>" >&2
   exit 2
 }
 
 [ $# -ge 2 ] || usage
 state="$1"; shift
-findings=""; verifymodel=""; reverify=0; ruling_requested=()
+findings=""; verifymodel=""; reverify=0; since=""; ruling_requested=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; shift 2 ;;
+    --since) [ $# -ge 2 ] && [ -n "$2" ] || usage; since="$2"; shift 2 ;;
     --verify-model) [ $# -ge 2 ] && [ -n "$2" ] || usage; verifymodel="$2"; shift 2 ;;
     --ruling) [ $# -ge 2 ] && [ -n "$2" ] || usage; ruling_requested+=("$2"); shift 2 ;;
     --reverify) [ "$reverify" -eq 0 ] || usage; reverify=1; shift ;;
@@ -27,7 +28,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$reverify" -eq 1 ]; then
-  [ -z "$findings" ] && [ -n "$verifymodel" ] && [ "${#ruling_requested[@]}" -eq 0 ] || usage
+  [ -z "$findings" ] && [ -z "$since" ] && [ -n "$verifymodel" ] && [ "${#ruling_requested[@]}" -eq 0 ] || usage
 else
   [ -n "$findings" ] || usage
 fi
@@ -101,9 +102,9 @@ require_state_file tkt-verify "$state"
 take_state_lock tkt-verify "$lockdir"
 rmdir "$lockdir"
 
-t require repo pr branch worktree run reviewed
+t require repo pr branch worktree run
 repo="$(t get repo)"; pr="$(t get pr)"; branch="$(t get branch)"
-worktree="$(t get worktree)"; run="$(t get run)"; reviewed="$(t get reviewed)"
+worktree="$(t get worktree)"; run="$(t get run)"; reviewed="$(t get reviewed 2>/dev/null || true)"
 if [ -z "$verifymodel" ]; then
   if tkt_get_model emit model.verify t get model.verify; then verifymodel="$MODEL_VALUE"; else
     echo 'tkt-verify: missing key: model.verify (no --verify-model and no state model.verify)' >&2
@@ -121,6 +122,31 @@ if family_detail="$(model_family_conflict_with_any model.verify "$verifymodel" $
   emit "PRECONDITION model-family=$family_name" 2 "$family_detail"
 fi
 verify_since="$reviewed"
+if [ -n "$since" ]; then
+  since_full="$(git -C "$worktree" rev-parse --verify "${since}^{commit}" 2>/dev/null)" || {
+    echo "tkt-verify: --since does not resolve to a commit in worktree: $since" >&2
+    exit 2
+  }
+  if [ -n "$reviewed" ]; then
+    reviewed_commit="$(git -C "$worktree" rev-parse --verify "${reviewed}^{commit}" 2>/dev/null || true)"
+    [ -n "$reviewed_commit" ] || reviewed_commit="$reviewed"
+    if [ "$reviewed_commit" != "$since_full" ]; then
+      echo "tkt-verify: --since $since_full conflicts with reviewed $reviewed_commit" >&2
+      exit 2
+    fi
+  fi
+  verify_since="$since_full"
+fi
+if [ -z "$verify_since" ]; then
+  verify_since="$(grep -E '^fix_round\.[0-9]+\.since=' "$state" 2>/dev/null | sort -t. -k2 -n | tail -n 1 | sed 's/^[^=]*=//' || true)"
+fi
+if [ -z "$verify_since" ]; then
+  verify_since="$(t get verify.since 2>/dev/null || true)"
+fi
+if [ -z "$verify_since" ]; then
+  echo "tkt-verify: no reviewed key and no recorded since; pass --since <sha of the head the reviews covered>" >&2
+  exit 2
+fi
 recorded_head="$(t get verify.head 2>/dev/null || true)"
 last_recorded_verify_head="$(recorded_verify_head "$state")"
 recorded_verify_findings="$(t get verify.findings 2>/dev/null || true)"
@@ -684,10 +710,10 @@ adopt_posted_fix_ok() {
   refuse_adoption "since-base gap: no FIX-OK comment at header head $head with since provenance, so no trusted FIX-OK chain reaches it" "$refusal_head"
 }
 
-# Record the reviewed..HEAD range before review-pr so a later tkt-fix --verify
+# Record the verify-since..HEAD range before review-pr so a later tkt-fix --verify
 # can account for the commits using its standard fix-round coverage rules.
 if [ "$reverify" -eq 0 ]; then
-  t set "$slot_start_key" "$reviewed"
+  t set "$slot_start_key" "$verify_since"
   t set "$slot_head_key" "$head"
   t set "$slot_findings_key" "$findings"
   t set fixslot "$knum"

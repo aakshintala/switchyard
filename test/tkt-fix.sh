@@ -2095,12 +2095,14 @@ grep -Fq -- "--since $OLD" "$T/calls.log" || fail "verify-only did not pass its 
 grep -Fq 'tkt-fix verify-only replaces verify job error-verify-job round=1 status=ERROR' "${S%.state}.journal" \
   || fail "verify-only did not journal the replaced job: $(cat "${S%.state}.journal")"
 
-# Once the round records a collectable verify job, --verify-only refuses and
-# names --collect-verify: verify-job-1 has a DONE delegate record.
+# The recovery above already collected the round's verify job, so --verify-only
+# names the recorded verdict instead of routing to --collect-verify again.
 printf '{"status":"DONE"}\n' >"$TMPDIR/delegate-jobs/verify-job-1.json"
-expect_verify_only_refused verify-only-recorded 'round 1 already has verify job verify-job-1 (status DONE)'
-grep -Fq "collect it with: tkt-fix $S --collect-verify verify-job-1" <<<"$vo_out" \
-  || fail "recorded-job refusal omits the --collect-verify route: $vo_out"
+expect_verify_only_refused verify-only-recorded 'round 1 verify job verify-job-1 was already collected'
+grep -Fq "recorded verdict" <<<"$vo_out" \
+  || fail "collected-job refusal omits the recorded verdict: $vo_out"
+! grep -Fq -- '--collect-verify' <<<"$vo_out" \
+  || fail "collected-job refusal still routes to --collect-verify: $vo_out"
 # A delegate record that is DONE still holds a verdict, so it refuses and
 # names --collect-verify; so does one RUNNING under a live supervisor.
 printf '{"status":"DONE"}\n' >"$TMPDIR/delegate-jobs/record-only-verify-job.json"
@@ -2130,6 +2132,67 @@ run_rc=0; out="$(bash "$TKT" "$S" --collect-verify "$verify_job" 2>"$T/stderr")"
 [ "$run_rc" = 0 ] || fail "round-findings collect-verify exited $run_rc: $out $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$verify_head" || fail "round-findings collect-verify applies FIX-OK: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "round-findings collect-verify does not add to round"
+fi
+
+# A --verify-only after its round's verify was already collected names the
+# recorded verdict instead of routing to --collect-verify again (#2264).
+if want verify-only-already-collected; then
+setup_case verify-only-already-collected
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "already-collected seed verify exited $?: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "already-collected seed verify is not FIX-OK: $out"
+collected_job="$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job)"
+[ -n "$collected_job" ] || fail "seed verify did not record fix_round.1.verify_job"
+mkdir -p "$TMPDIR/delegate-jobs"
+printf '{"status":"DONE"}\n' >"$TMPDIR/delegate-jobs/$collected_job.json"
+cp "$S" "$CDIR/before.state"
+: >"$T/calls.log"
+run_rc=0; vo_out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "already-collected verify-only exited $run_rc, want 2: $vo_out $(cat "$T/stderr")"
+head -n 1 <<<"$vo_out" | grep -q 'TKT tkt-fix PRECONDITION reason=verify-only' || fail "already-collected verdict: $vo_out"
+grep -Fq "was already collected" <<<"$vo_out" || fail "already-collected refusal omits the collected route: $vo_out"
+grep -Fq "recorded verdict" <<<"$vo_out" || fail "already-collected refusal omits the recorded verdict: $vo_out"
+! grep -Fq -- '--collect-verify' <<<"$vo_out" || fail "already-collected refusal still routes to --collect-verify: $vo_out"
+cmp -s "$CDIR/before.state" "$S" || fail "already-collected verify-only changed state"
+! grep -Eq '^(review-pr|job)\|' "$T/calls.log" || fail "already-collected verify-only started a job: $(cat "$T/calls.log")"
+fi
+
+# A --collect-verify with no reviewed key reads the since its round's verify
+# used; with neither a recorded since nor --since it refuses instead of
+# misreporting SINCE-NOT-ANCESTOR (#2264).
+if want collect-verify-recorded-since; then
+setup_case collect-verify-recorded-since
+bash "$TKT_STATE" "$S" set round 1 >/dev/null
+grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+[ -z "$(bash "$TKT_STATE" "$S" get reviewed 2>/dev/null || true)" ] || fail "recorded-since: could not drop reviewed"
+printf 'bad' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "recorded-since bad verify exited $run_rc, want VERIFY-FAIL: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "recorded-since bad verify consumed exactly round 2"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.2.since)" = "$OLD" ] || fail "verify did not record fix_round.2.since"
+verify_job="$(bash "$TKT_STATE" "$S" get fix_round.2.verify_job)"
+verify_head="$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)"
+printf 'ok' >"$T/collectmode"
+run_rc=0; out="$(bash "$TKT" "$S" --collect-verify "$verify_job" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "recorded-since collect-verify exited $run_rc: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$verify_head" || fail "recorded-since collect-verify applies FIX-OK: $out"
+
+setup_case collect-verify-no-recorded-since
+bash "$TKT_STATE" "$S" set round 1 >/dev/null
+grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+printf 'bad' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "no-recorded-since bad verify exited $run_rc, want VERIFY-FAIL: $out"
+verify_job="$(bash "$TKT_STATE" "$S" get fix_round.2.verify_job)"
+grep -v '^fix_round.2.since=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.2.since 2>/dev/null || true)" ] || fail "no-recorded-since: could not drop fix_round.2.since"
+run_rc=0; out="$(bash "$TKT" "$S" --collect-verify "$verify_job" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "no-recorded-since collect-verify exited $run_rc, want refusal: $out"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix VERIFY-FAIL reason=collect-verify' || fail "no-recorded-since refusal uses VERIFY-FAIL: $out"
+grep -Fq 'no reviewed key and no recorded since; pass --since' <<<"$out" || fail "no-recorded-since refusal omits the --since route: $out"
+! grep -Fq 'SINCE-NOT-ANCESTOR' <<<"$out" || fail "no-recorded-since refusal misreports rewritten history: $out"
+run_rc=0; out="$(bash "$TKT" "$S" --collect-verify "$verify_job" --since "$OLD" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "explicit --since collect-verify exited $run_rc: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "explicit --since collect-verify applies FIX-OK: $out"
 fi
 
 if [ -z "${CASE:-}" ] || [ "$CASE" = model-family-dispatch ]; then
@@ -2183,7 +2246,7 @@ if [ -z "${CASE:-}" ] || [ "$CASE" = model-fiber-verify ]; then
     || fail "model-fiber-verify passed the invalid fiber/ Claude prefix: $(cat "$T/calls.log")"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok

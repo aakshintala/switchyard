@@ -861,6 +861,41 @@ assert_first_verdict SINCE-NOT-ANCESTOR 'SINCE-NOT-ANCESTOR'
 assert_no_review SINCE-NOT-ANCESTOR
 assert_no_slot SINCE-NOT-ANCESTOR
 
+# With no reviewed key, tkt-verify reads the since its fix round recorded;
+# with neither a recorded since nor --since it names --since (#2264).
+setup_case no-reviewed-recorded-since
+grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+set_state round 1
+set_state fixslot 1
+set_state fix_round.1.start "$OLD"
+set_state fix_round.1.head "$HEAD"
+set_state fix_round.1.findings "$F"
+set_state fix_round.1.since "$OLD"
+write_ruling_comment 940 'refutes: P1 src/main.sh:1'
+run_verify_ruling 940
+[ "$RC" = 0 ] || fail "recorded-since verify exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-OK 'recorded-since'
+grep -Fq -- "--since $OLD" "$T/calls.log" || fail "recorded-since verify did not pass the recorded since: $(cat "$T/calls.log")"
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "recorded-since verify did not set reviewed"
+
+setup_case no-reviewed-no-since
+grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+set_state round 1
+set_state fixslot 1
+set_state fix_round.1.start "$OLD"
+set_state fix_round.1.head "$HEAD"
+set_state fix_round.1.findings "$F"
+write_ruling_comment 941 'refutes: P1 src/main.sh:1'
+run_verify_ruling 941
+[ "$RC" = 2 ] || fail "no-recorded-since verify exited $RC, want refusal: $OUT $(cat "$T/stderr")"
+grep -Fq 'no reviewed key and no recorded since; pass --since' "$T/stderr" || fail "no-recorded-since refusal omits the --since route: $(cat "$T/stderr")"
+assert_no_review 'no-recorded-since'
+run_rc=0
+OUT="$(bash "$TKT" "$S" --findings "$F" --since "$OLD" --ruling 941 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "explicit --since verify exited $run_rc, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-OK 'explicit --since'
+grep -Fq -- "--since $OLD" "$T/calls.log" || fail "explicit --since verify did not pass --since: $(cat "$T/calls.log")"
+
 setup_case round-limit
 set_state round 2
 run_verify

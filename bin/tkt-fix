@@ -2,7 +2,7 @@
 # tkt-fix: one review-loop fix round; slot fix<max(round,fixslot)+1> keeps
 # rounds apart: tkt-job re-prints a terminal slot's digest.
 # A lane blocked before its PR resumes with tkt-job --resume <job.lane>; the resumed lane must finish its brief's push step (which opens the PR) before tkt-build --from gate. When no lane ran, use tkt-build --from lane.
-# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only [--since <sha>]) [--check] [--findings <file>]
+# Usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | [--since <sha>] --collect-verify <job id> | --verify-only [--since <sha>]) [--check] [--findings <file>]
 #   [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>]
 #   [--fix-model <id>] [--verify-model <id>] [--collect-verify <job id>] [--no-body]
 #   --prompt appends orchestrator context to a fresh fix job; --resume requires --prompt except for adoption below.
@@ -17,12 +17,12 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | --collect-verify <job id> | --verify-only [--since <sha>]) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
+  echo "usage: tkt-fix <state> (--verify [--since <sha>] [--collect-fix <job id>] | [--since <sha>] --collect-verify <job id> | --verify-only [--since <sha>]) [--check] [--findings <file>] [--ruling <comment id>]... [--prompt <file>] [--resume <job id> --prompt <file>] [--fix-model <id>] [--verify-model <id>] [--no-body]" >&2
   echo "  --collect-fix <job id> recollects the stored job in the open fix slot and continues the normal round; it does not dispatch another job." >&2
   echo "  A BLOCKED passed-gate complete tree can be adopted after its hand commit is pushed; --verify --resume does not resume it." >&2
   echo "  An abnormal end (ASK, BLOCKED, ERROR, STALLED, CANCELLED) closes the slot without a round." >&2
   echo "  --resume continues an abnormal job except when adopting a BLOCKED complete tree." >&2
-  echo "  --collect-verify <job id> recollects only the verify recorded for the latest tkt-fix round; it does not add a round." >&2
+  echo "  --collect-verify <job id> [--since <sha>] recollects only the verify recorded for the latest tkt-fix round; it does not add a round." >&2
   echo "  --verify-only [--since <sha>] [--verify-model <id>] starts the latest round's scoped verify when none was recorded; it does not add a round." >&2
   echo "  --fix-model <id> overrides the stored model on --resume (same backend only; else start a fresh fix job); omit it to keep the stored model." >&2
   exit 2
@@ -58,7 +58,7 @@ if [ "$verify_only" -eq 1 ]; then
   verify=1
 elif [ -n "$collect_verify_job" ]; then
   [ -z "$collect_fix_job" ] && [ "$verify" -eq 0 ] && [ -z "$findings" ] \
-    && [ "${#ruling_requested[@]}" -eq 0 ] && [ -z "$since" ] \
+    && [ "${#ruling_requested[@]}" -eq 0 ] \
     && [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] \
     && [ -z "$verifymodel" ] || usage
 elif [ -n "$collect_fix_job" ]; then
@@ -673,6 +673,7 @@ verify_only_refuse() {
 # before it started one). Sets verify_only_slot and verify_only_head.
 verify_only_precheck() {
   local recorded_job recorded_rec recorded_st recorded_pid recorded_live recorded_head recorded_slot slot_number slot_head openk
+  local verify_only_journal collected_verdict
   [ "$round" -ge 1 ] || verify_only_refuse "no completed tkt-fix round to verify"
   recorded_job="$(t get "fix_round.$round.verify_job" 2>/dev/null || true)"
   # A recorded job refuses only while it can still give a verdict: its delegate
@@ -701,9 +702,29 @@ verify_only_precheck() {
         recorded_live=0
       fi ;;
     esac
-    [ "$recorded_live" -eq 0 ] || verify_only_refuse \
-      "round $round already has verify job $recorded_job${recorded_st:+ (status $recorded_st)}" \
-      "collect it with: tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$recorded_job")"
+    [ "$recorded_live" -eq 0 ] || {
+      # A job the journal already shows as collected names its recorded
+      # verdict instead of routing to --collect-verify again.
+      verify_only_journal="${state%.state}.journal"
+      collected_verdict=""
+      if [ -f "$verify_only_journal" ]; then
+        collected_verdict="$(awk -v round="$round" -v job="job=$recorded_job" '
+          $2 == "tkt-fix" && $3 == "verify" && index($0, "round=" round) > 0 && index($0, job) > 0 { seen = 1; next }
+          seen && $2 == "tkt-fix" && ($3 == "FIX-OK" || $3 == "FIX-INCOMPLETE") {
+            verdict = $3; for (i = 4; i <= NF; i++) verdict = verdict " " $i; last = verdict
+          }
+          END { if (last != "") print last }
+        ' "$verify_only_journal" 2>/dev/null || true)"
+      fi
+      if [ -n "$collected_verdict" ]; then
+        verify_only_refuse \
+          "round $round verify job $recorded_job was already collected: $collected_verdict" \
+          "recorded verdict: $collected_verdict"
+      fi
+      verify_only_refuse \
+        "round $round already has verify job $recorded_job${recorded_st:+ (status $recorded_st)}" \
+        "collect it with: tkt-fix $(printf '%q' "$state") --collect-verify $(printf '%q' "$recorded_job")"
+    }
   fi
   openk="$(t get fixopen 2>/dev/null || printf '0')"; case "$openk" in ''|*[!0-9]*) openk=0;; esac
   [ "$openk" -eq 0 ] || verify_only_refuse "fix slot fix$openk is still open; collect it with: tkt-fix $(printf '%q' "$state") --verify --collect-fix <job id>"
@@ -1341,6 +1362,12 @@ if [ -n "$collect_verify_job" ]; then
   verify_head="$(t get "fix_round.$round.verify_head")"
   new_head="$verify_head"
   verify_job_id="$collect_verify_job"
+  if [ -z "$verify_since" ]; then
+    verify_since="$(t get "fix_round.$round.since" 2>/dev/null || true)"
+  fi
+  if [ -z "$verify_since" ]; then
+    collect_verify_refuse "no reviewed key and no recorded since; pass --since <sha of the head the reviews covered>"
+  fi
   verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record verify findings history" 0; fi
   write_findings_history prepare "" "$tmp/verify-rounds"
@@ -1395,6 +1422,7 @@ run_scoped_verify() {
   fi
   t set "fix_round.$round.verify_head" "$new_head"
   t set "fix_round.$round.verify_slot" "$slot"
+  t set "fix_round.$round.since" "$verify_since"
   t journal "tkt-fix verify round=$round slot=$slot head=$new_head${verify_job_id:+ job=$verify_job_id}"
   if [ -n "$verify_job_id" ]; then t set "fix_round.$round.verify_job" "$verify_job_id"; fi
   if [ "$vrc" -ne 0 ]; then
