@@ -2077,4 +2077,44 @@ if grep -Fq 'tkt-job: warning: EXTRA contains plan Gate command:' "$CDIR/stderr.
   fail "EXTRA without the plan Gate command does not warn"
 fi
 
+# --- build slots refuse gpt-6-luna below :xhigh before any dispatch ---
+setup_case lane-luna-medium-refused
+reset_stub
+cp "$S" "$CDIR/before.state"
+run_job --slot lane --template "$T/tmpl-basic.md" --model fiber/codex/gpt-6-luna:medium
+[ "$RC" -eq 2 ] || fail "lane luna :medium exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job PRECONDITION model=fiber/codex/gpt-6-luna:medium build needs fiber/codex/gpt-6-luna:xhigh" "lane luna :medium"
+! grep -q . "$T/stub.log" || fail "lane luna :medium starts no job"
+cmp -s "$S" "$CDIR/before.state" || fail "lane luna :medium does not change state"
+
+# --- fix slots refuse a bare gpt-6-luna id the same way ---
+setup_case fix-luna-bare-refused
+reset_stub
+cp "$S" "$CDIR/before.state"
+export TKT_FIX_DISPATCH=1
+run_job --slot fix1 --template "$T/tmpl-basic.md" --model openai/gpt-6-luna
+unset TKT_FIX_DISPATCH
+[ "$RC" -eq 2 ] || fail "fix1 bare luna exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job PRECONDITION model=openai/gpt-6-luna build needs openai/gpt-6-luna:xhigh" "fix1 bare luna"
+! grep -q . "$T/stub.log" || fail "fix1 bare luna starts no job"
+cmp -s "$S" "$CDIR/before.state" || fail "fix1 bare luna does not change state"
+
+# --- build slots dispatch gpt-6-luna at :xhigh ---
+setup_case lane-luna-xhigh
+reset_stub
+make_record stub-1 DONE none 0 1 0
+run_job --slot lane --template "$T/tmpl-basic.md" --model fiber/codex/gpt-6-luna:xhigh
+[ "$RC" -eq 0 ] || fail "lane luna :xhigh dispatches (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -q '^run|' "$T/stub.log" || fail "lane luna :xhigh dispatches through delegate"
+grep -Fq 'model=fiber/codex/gpt-6-luna:xhigh' "$T/stub.log" || fail "lane luna :xhigh keeps its model"
+
+# --- non-build slots keep :medium on gpt-6-luna ---
+setup_case preflight-luna-medium
+reset_stub
+make_record stub-1 DONE none 0 1 0
+run_job --slot preflight --template "$T/tmpl-basic.md" --model fiber/codex/gpt-6-luna:medium
+[ "$RC" -eq 0 ] || fail "preflight luna :medium dispatches (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -q '^run|' "$T/stub.log" || fail "preflight luna :medium dispatches through delegate"
+grep -Fq 'model=fiber/codex/gpt-6-luna:medium' "$T/stub.log" || fail "preflight luna :medium keeps its model"
+
 echo "tkt-job: all cases passed"
