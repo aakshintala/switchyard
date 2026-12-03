@@ -117,6 +117,10 @@ if [ ! -r "$job_walk_lib" ]; then echo "tkt-job: cannot read shared lib: $job_wa
 job_slot_lib="$script_dir/lib/job-slot.sh"
 if [ ! -r "$job_slot_lib" ]; then echo "tkt-job: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
 . "$job_slot_lib"
+env_words_lib="$script_dir/lib/env-words.sh"
+if [ ! -r "$env_words_lib" ]; then echo "tkt-job: cannot read shared lib: $env_words_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$env_words_lib"
 namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then
   echo "tkt-job: cannot read shared lib: $namebase_lib" >&2
@@ -296,7 +300,12 @@ build_gate_from_plan() {
   # judged by its exit code, never the log line (see bin/lib/gate-script.sh).
   env_prefix=""
   if e="$(tkt get env 2>/dev/null)" && [ -n "$e" ]; then
-    env_prefix="$e "
+    if bad_env_word="$(check_env_words "$e")"; then
+      env_prefix="$e "
+    else
+      printf 'TKT tkt-job PRECONDITION env=%s\n' "$bad_env_word"
+      exit 2
+    fi
   fi
   # One unique stem per call: two lanes of a ticket never share a script or log.
   stem="$(mktemp "$run/$namebase-$slot-gate-XXXXXX")"

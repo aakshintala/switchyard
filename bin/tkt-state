@@ -18,6 +18,18 @@
 # a newline, a commit SHA that is not 40 hex characters, or a held lock.
 set -euo pipefail
 
+tkt_state_src="${BASH_SOURCE[0]:-$0}"
+case "$tkt_state_src" in */*) ;; *) tkt_state_src="$(command -v "$tkt_state_src")" ;; esac
+while [ -L "$tkt_state_src" ]; do
+  tkt_state_dir="$(cd "$(dirname "$tkt_state_src")" && pwd)"
+  tkt_state_link="$(readlink "$tkt_state_src")"
+  case "$tkt_state_link" in /*) tkt_state_src="$tkt_state_link" ;; *) tkt_state_src="$tkt_state_dir/$tkt_state_link" ;; esac
+done
+env_words_lib="$(cd "$(dirname "$tkt_state_src")" && pwd)/lib/env-words.sh"
+if [ ! -r "$env_words_lib" ]; then echo "tkt-state: cannot read shared lib: $env_words_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$env_words_lib"
+
 locked=0
 tmpfile=""
 keptfile=""
@@ -104,6 +116,18 @@ check_commit() {
     echo "tkt-state: invalid $1: expected 40 hex characters" >&2
     exit 2
   done
+}
+
+# An env value is a whitespace-separated list of NAME=VALUE words; every
+# word needs a valid shell name and printable ASCII bytes only. check_env
+# refuses a bad env write naming the first bad word; other keys are unaffected.
+check_env() {
+  [ "$1" = env ] || return 0
+  env_bad=""
+  if ! env_bad="$(check_env_words "$2")"; then
+    echo "tkt-state: invalid env word: $env_bad" >&2
+    exit 2
+  fi
 }
 
 # Split a state line into prefix/rest at the first =; a line without = holds
@@ -309,6 +333,7 @@ case "$cmd" in
     check_key "$1"
     reject_newline "$2"
     check_commit "$1" "$2"
+    check_env "$1" "$2"
     take_lock
     old_head="<none>"
     if [ "$1" = "head" ]; then
@@ -404,6 +429,7 @@ case "$cmd" in
     check_key "$1"
     reject_newline "$2"
     check_commit "$1" "$2"
+    check_env "$1" "$2"
     take_lock
     stage "$state"
     printf '%s=%s\n' "$1" "$2" >>"$tmpfile"

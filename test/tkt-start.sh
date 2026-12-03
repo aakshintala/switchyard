@@ -1496,6 +1496,14 @@ run_start --env 'CARGO_BUILD_JOBS=3 NEXTEST_TEST_THREADS=2 CARGO_INCREMENTAL=0'
 want "CURRENT " 0 envset
 grep -qF -- 'env=CARGO_BUILD_JOBS=3 NEXTEST_TEST_THREADS=2 CARGO_INCREMENTAL=0' "$RUN/widget-42.state" || fail "envset: state misses the non-empty env prefix"
 
+# --env refuses a word that is not NAME=VALUE in printable ASCII before
+# writing state, while the empty-value refusal above still fires first.
+setup envword ONE AGAINST
+run_start --env 'CARGO_BUILD_JOBS=3 9LIVES=2'
+[ "$RC" -eq 2 ] || fail "envword: exit $RC, want 2"
+grep -qF -- 'tkt-start: --env word is not NAME=VALUE in printable ASCII: 9LIVES=2' "$CDIR/stderr" || fail "envword: stderr misses the bad word"
+[ ! -e "$RUN/widget-42.state" ] || fail "envword: state was written"
+
 # Same-family scoped reviewers are rejected before tkt-start writes state.
 setup model-family-guard ONE AGAINST
 reload --model; remove_model_role lane
