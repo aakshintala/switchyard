@@ -157,7 +157,10 @@ review_verdict() {
       elif ($line | test("^VERDICT spec: CHANGES\\.?$")) then .verdicts += ["spec:CHANGES"]
       elif .section == "verify" and ($line | test("^(VERDICT:\\s*)?FIX-OK([.:;,]($|\\s)|$|\\s)")) then .verdicts += ["verify:FIX-OK"]
       elif .section == "verify" and ($line | test("^(VERDICT:\\s*)?FIX-INCOMPLETE([.:;,]($|\\s)|$|\\s)")) then .verdicts += ["verify:FIX-INCOMPLETE"]
-      elif ($line | test("^(VERDICT|FIX-)")) and .section != "overbuild" then .verdicts += ["INVALID"]
+      elif ($line | test("^(VERDICT|FIX-)")) and .section != "overbuild" then
+        # Tag a malformed line with its axis so a later run for that axis supersedes it.
+        .verdicts += ["INVALID" + ((($line | capture("^VERDICT (?<a>standards|spec):")?) | ":" + .a)
+          // (if .section == "standards" or .section == "spec" then ":" + .section else "" end))]
       else . end
     )) as $parsed |
     [
@@ -175,14 +178,14 @@ review_verdict() {
     IFS=',' read -r -a parsed_verdict_list <<<"$parsed_verdicts"
     for axis_entry in "${parsed_verdict_list[@]}"; do
       case "$axis_entry" in
-        "$parse_axis":*|INVALID) verdicts="${verdicts}${verdicts:+,}$axis_entry" ;;
+        "$parse_axis":*|INVALID|INVALID:"$parse_axis") verdicts="${verdicts}${verdicts:+,}$axis_entry" ;;
       esac
     done
     case ",$parsed_axes," in *",$parse_axis,"*) axes="${axes}${axes:+,}$parse_axis" ;; esac
   done
   [ -n "$verdicts" ] || verdicts="-"
   [ -n "$axes" ] || axes="-"
-  case ",$verdicts," in *,INVALID,*) printf 'invalid'; return 0 ;; esac
+  case ",$verdicts," in *,INVALID,*|*,INVALID:*) printf 'invalid'; return 0 ;; esac
   if [[ ",$verdicts," == *,verify:FIX-OK,* ]]; then
     # A verify may repeat its FIX-OK line; any other entry beside it is invalid.
     local rest="${verdicts},"

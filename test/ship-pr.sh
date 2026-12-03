@@ -933,6 +933,33 @@ jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
 ]' >"$ST/review-comments"
 assert_review_verdict changes "later spec run supersedes spec verdict from an earlier full run"
 
+# Case (j): a later spec run supersedes a malformed spec line in an earlier full run.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:321,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE\n\n## spec (test)\n\nVERDICT spec: MAYBE")},
+  {created_at:"2026-11-04T11:00:00Z",id:322,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "later spec run supersedes a malformed spec line"
+
+# Case (k): a later standards run supersedes a malformed standards line; the spec pool skips it.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:331,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: MAYBE\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:332,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "later standards run supersedes a malformed standards line"
+
+# Case (l): a malformed line in the newest run for its axis still refuses.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:341,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:342,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: MAYBE")}
+]' >"$ST/review-comments"
+assert_review_verdict invalid "malformed line in the newest spec run refuses"
+
 # ===== the last review-pr verdict for --reviewed must approve before merge
 setup
 REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
