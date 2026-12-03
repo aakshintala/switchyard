@@ -673,4 +673,18 @@ done
 cmp -s "$T/env-bad.expected" "$BAD_ES" || fail "rejected env writes leave the state file unchanged"
 [ ! -e "${BAD_ES%.state}.journal" ] || fail "rejected env writes leave the journal untouched"
 
+# check_env_words leaves the caller's globbing mode as it found it, and a glob
+# character in a word never expands.
+(
+  . "$SCRIPT_DIR/../bin/lib/env-words.sh"
+  set -f
+  check_env_words 'A=1 B=*' >/dev/null || fail "check_env_words accepts a glob character in a value"
+  case "$-" in *f*) ;; *) fail "check_env_words re-enabled globbing in a shell that had it off" ;; esac
+  set +f
+  check_env_words 'A=1 B=*' >/dev/null || fail "check_env_words accepts a glob character with globbing on"
+  case "$-" in *f*) fail "check_env_words disabled globbing in a shell that had it on" ;; esac
+  bad="$(check_env_words '* A=1')" && fail "a bare glob word is refused"
+  [ "$bad" = '*' ] || fail "a bare glob word is named as written, not expanded: $bad"
+) || exit 1
+
 echo "tkt-state: all cases passed"

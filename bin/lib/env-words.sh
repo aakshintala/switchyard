@@ -25,13 +25,12 @@ env_word_printable() {
 # returns 0 with no output when valid. An empty (or whitespace-only) value is
 # valid: it means no env.
 check_env_words() {
-  local value="$1" word name result=0
+  local value="$1" word name result=0 words=()
   case "${value//[[:space:]]/}" in '') return 0 ;; esac
-  # Word-splitting is the point, and a glob character in a word must not
-  # expand against the caller's directory.
-  set -f
-  # shellcheck disable=SC2086
-  for word in $value; do
+  # read -a splits on whitespace without globbing, so the caller's shell
+  # options are left as they were.
+  read -r -a words <<<"$value"
+  for word in "${words[@]}"; do
     name=""
     case "$word" in *=*) name="${word%%=*}" ;; esac
     if [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && env_word_printable "$word"; then
@@ -41,6 +40,5 @@ check_env_words() {
     result=1
     break
   done
-  set +f
   return "$result"
 }
