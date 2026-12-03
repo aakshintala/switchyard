@@ -2276,6 +2276,11 @@ for ticket, report in reported.items():
 missing = 0
 active_roster_tickets = set()
 live_roster_starts = {}
+# Roster lines whose session is absent from the liveness snapshot. Their
+# verdict prints after the loop: a ticket whose newer line is live in this run
+# supersedes its older lines, and live_roster_starts is only complete once
+# every line has been seen.
+unlisted = []
 for (n, sess), (ts, host, jid) in sorted(entries.items()):
     if entry_is_retired(n, sess, jid, ts, done, done_sess):
         continue
@@ -2784,9 +2789,27 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         if SNAP_AT and started is not None and started >= SNAP_AT - 5:
             print(f"NEW {n} {host} {sess} id={jid} launched {ts} — launched after this "
                   f"run's liveness snapshot, so its liveness is unknown until the next run")
+        elif n in waiting and (started is None or waiting[n][1] >= started - 60):
+            # A parked lane whose session has stopped: the flag outlives the
+            # session it was written for, and the remedy the MISSING line
+            # names is already done. The same staleness bound the listed path
+            # uses, for the same reason: run/ files outlive the lanes that
+            # wrote them.
+            cond = " ".join(waiting[n][0].split())[:110]
+            print(f"WAITING {n} parked: {cond}")
         else:
-            missing += 1
-            print(f"MISSING {n} {host} {sess} id={jid} launched {ts} — relaunch or park with a reason")
+            unlisted.append((n, host, sess, jid, ts, started))
+
+# A line superseded by a newer live line for the same ticket is not missing:
+# the older session stopped because the lane moved on. Deferred past the loop
+# because a superseded line can sort before its live successor.
+for n, host, sess, jid, ts, started in unlisted:
+    live_started = live_roster_starts.get(n)
+    if started is not None and live_started is not None and live_started > started:
+        print(f"SUPERSEDED {n} {sess} id={jid}")
+    else:
+        missing += 1
+        print(f"MISSING {n} {host} {sess} id={jid} launched {ts} — relaunch or park with a reason")
 
 def state_epoch(value):
     if not value:

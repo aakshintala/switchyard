@@ -1660,6 +1660,67 @@ else
   fail "an-absent-lane-older-than-the-snapshot-is-still-missing ($out)"
 fi
 
+# --- a parked lane whose session stopped -------------------------------------
+# Fibers 4430, 4929, 5108 and 5395: the lane parked after its launch, then
+# its session went away. The else branch never checked the flag, so the line
+# named the remedy already done and counted the lane missing forever.
+r=$(newrun 22); lane "$r" 4302 fiber-4302-build eee55555
+printf '{"ok":true,"sessions":[]}' > "$T/dsess"
+: > "$T/pending"; : > "$T/asking"; : > "$T/prs"
+printf 'the owner to rule on the fence\n' > "$r/fiber-4302-waiting-on.md"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+if printf '%s' "$out" | grep -q '^WAITING 4302 parked: the owner to rule on the fence' \
+   && ! printf '%s' "$out" | grep -q '^MISSING 4302' \
+   && printf '%s' "$out" | grep -q '0 missing'; then
+  ok a-parked-lane-whose-session-stopped-is-waiting-not-missing
+else
+  fail "a-parked-lane-whose-session-stopped-is-waiting-not-missing ($out)"
+fi
+
+# The same bound as the listed path: a flag older than this lane's launch
+# belongs to a previous lane, so the absent lane is still MISSING.
+touch -t 202601010000 "$r/fiber-4302-waiting-on.md"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+if printf '%s' "$out" | grep -q '^MISSING 4302' \
+   && ! printf '%s' "$out" | grep -q '^WAITING 4302' \
+   && printf '%s' "$out" | grep -q '1 missing'; then
+  ok a-stale-park-flag-on-an-absent-lane-is-still-missing
+else
+  fail "a-stale-park-flag-on-an-absent-lane-is-still-missing ($out)"
+fi
+
+# --- a superseded roster id --------------------------------------------------
+# Fiber 4981: the roster holds an older line for a ticket whose newer line is
+# live. The older session stopped because the lane moved on, so it is
+# superseded, not missing — whichever order the lines sort in.
+r=$(newrun 23); lane "$r" 4303 fiber-4303-old deadold1 5H; lane "$r" 4303 fiber-4303-ship livelane1
+printf '{"ok":true,"sessions":[{"id":"livelane1","status":"running","activeTurnId":"t1","turnCount":3}]}' > "$T/dsess"
+: > "$T/pending"; : > "$T/asking"; : > "$T/prs"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+if printf '%s' "$out" | grep -q '^SUPERSEDED 4303 fiber-4303-old id=deadold1' \
+   && printf '%s' "$out" | grep -q '^LIVE 4303' \
+   && ! printf '%s' "$out" | grep -q '^MISSING 4303' \
+   && printf '%s' "$out" | grep -q '0 missing'; then
+  ok a-superseded-id-before-its-live-line-is-not-missing
+else
+  fail "a-superseded-id-before-its-live-line-is-not-missing ($out)"
+fi
+
+# The other sort order: the live line sorts first, so an inline check against
+# the lines seen so far would already cover it. Both orders must agree.
+r=$(newrun 24); lane "$r" 4304 fiber-4304-zzz deadold2 5H; lane "$r" 4304 fiber-4304-aaa livelane2
+printf '{"ok":true,"sessions":[{"id":"livelane2","status":"running","activeTurnId":"t1","turnCount":3}]}' > "$T/dsess"
+: > "$T/pending"; : > "$T/asking"; : > "$T/prs"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+if printf '%s' "$out" | grep -q '^SUPERSEDED 4304 fiber-4304-zzz id=deadold2' \
+   && printf '%s' "$out" | grep -q '^LIVE 4304' \
+   && ! printf '%s' "$out" | grep -q '^MISSING 4304' \
+   && printf '%s' "$out" | grep -q '0 missing'; then
+  ok a-superseded-id-after-its-live-line-is-not-missing
+else
+  fail "a-superseded-id-after-its-live-line-is-not-missing ($out)"
+fi
+
 
 # --- a ruling with no report -------------------------------------------------
 # A ruling whose trailer names a report, for a ticket that has no report at all.
