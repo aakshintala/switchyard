@@ -18,7 +18,7 @@
 # FILE_CLAIM_READ_WAIT=N sets the retry wait in whole seconds (default 1).
 # FILE_CLAIM_PUSH_WAIT=N sets the commit_refs retry wait in whole seconds (default 1).
 set -euo pipefail
-REPO_DEFAULT="aakshintala/fiber"
+REPO_DEFAULT="${FW_REPO:-aakshintala/fiber}"
 REF="refs/claims/live"
 MAX_GRANT="${FILE_CLAIM_MAX_GRANT:-5}"
 READ_TRIES=3

@@ -479,7 +479,7 @@ fw_self_grant() {
   if [ -z "$_fw_grant_ssh" ] && [ "$(uname -s)" != Darwin ]; then
     _fw_grant_ssh=$(_fw_box_local)
   fi
-  body=$("${FW_GH:-gh}" api "repos/aakshintala/fiber/issues/$n/comments?per_page=100" \
+  body=$("${FW_GH:-gh}" api "repos/${FW_REPO:-aakshintala/fiber}/issues/$n/comments?per_page=100" \
     --jq '[.[]|select(.body|test("(?im)^#+ *files"))]|last|.body // ""' 2>/dev/null) || {
       echo "$who: cannot read the posted plan for #$n" >&2
       return 1
@@ -534,14 +534,14 @@ print(",".join(w)); print(",".join(r)); print(",".join(rg))') || return 1
   fi
   # A path the plan creates is not on main yet, and fence-grant wants it under
   # --new as well as --paths: ask a --dry probe, which names each one MISSING.
-  nw=$(FW_SSH="$_fw_grant_ssh" FW_RUN=$grant_run bash "$fg" "$n" --host "$grant_host" --repo aakshintala/fiber --paths "$w" --dry 2>&1 \
+  nw=$(FW_SSH="$_fw_grant_ssh" FW_RUN=$grant_run bash "$fg" "$n" --host "$grant_host" --repo "${FW_REPO:-aakshintala/fiber}" --paths "$w" --dry 2>&1 \
     | sed -n 's/^MISSING //p' | paste -sd, -)
   echo "$who: no fence grant for #$n; granting from the posted plan: $w${nw:+ (new: $nw)}${rg:+ (ranges: $rg)}" >&2
   a=(--host "$grant_host" --paths "$w")
   [ -n "$nw" ] && a+=(--new "$nw")
   [ -n "$rg" ] && a+=(--ranges "$rg")
   [ -n "$r" ] && a+=(--reads "$r")
-  FW_SSH="$_fw_grant_ssh" FW_RUN=$grant_run bash "$fg" "$n" --repo aakshintala/fiber "${a[@]}" >&2 || return 1
+  FW_SSH="$_fw_grant_ssh" FW_RUN=$grant_run bash "$fg" "$n" --repo "${FW_REPO:-aakshintala/fiber}" "${a[@]}" >&2 || return 1
   found=0
   set +f
   for g in "$grant_run"/fiber-"$n"-fence-grant*.md; do [ -f "$g" ] && { found=1; break; }; done

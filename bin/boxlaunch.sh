@@ -298,7 +298,7 @@ fi
 # total silence: no report, no roster line, and the brief sitting on the box.
 # (The same defect bit muselaunch.sh on its first real run, #4097.)
 rc=0
-raw=$($boxssh -o BatchMode=yes "$host" "cd $box/work && CARGO_BUILD_JOBS=3 TMPDIR=/srv/lanes/tmp GH_CI_REPO=aakshintala/fiber claude --bg -n $sess --model $model --agent ticket-orchestrator --permission-mode auto 'Read $boxrun/fiber-$n-orchestrator-brief.md and follow it.'" 2>&1) || rc=$?
+raw=$($boxssh -o BatchMode=yes "$host" "cd $box/work && CARGO_BUILD_JOBS=3 TMPDIR=/srv/lanes/tmp GH_CI_REPO=${FW_REPO:-aakshintala/fiber} claude --bg -n $sess --model $model --agent ticket-orchestrator --permission-mode auto 'Read $boxrun/fiber-$n-orchestrator-brief.md and follow it.'" 2>&1) || rc=$?
 launchout=$(printf '%s\n' "$raw" | grep -o 'backgrounded.*' | sed 's/\x1b\[[0-9;]*m//g') || true
 jid=$(printf '%s' "$launchout" | awk '{print $3}')
 if [ -z "$jid" ]; then

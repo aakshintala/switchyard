@@ -14,7 +14,22 @@ script_dir=$(cd "$(dirname "$script_path")" && pwd)
 T=${TPL_DIR:-$script_dir}; n=$1; br=$2
 R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
 out=$R/fiber-${TAG:-$n}-orchestrator-brief.md
-REPO=${FW_REPO:-$HOME/work/fiber}
+FW_REPO_VALUE=${FW_REPO:-aakshintala/fiber}
+REPO=$FW_REPO_VALUE
+CHECKOUT=${FW_CHECKOUT:-$HOME/work/fiber}
+# Default text keeps the existing shorthand in template lines using a tilde;
+# it expands to the same checkout as CHECKOUT and preserves default briefs.
+CHECKOUT_FILL=${FW_CHECKOUT:-'~/work/fiber'}
+case "$FW_REPO_VALUE" in
+  /*)
+# Old callers passed an absolute checkout path as FW_REPO. Use it for this
+    # script's checkout reads; generated briefs still use FW_CHECKOUT or its
+    # unchanged ~/work/fiber default.
+    REPO=aakshintala/fiber
+    CHECKOUT=${FW_CHECKOUT:-$FW_REPO_VALUE}
+    CHECKOUT_FILL=${FW_CHECKOUT:-'~/work/fiber'}
+    ;;
+esac
 WORKTREES=${FW_WORKTREE_ROOT:-$HOME/work/fiber-worktrees}
 L=${FW_LIB:-$script_dir/lib/fw-lib.sh}
 . "$L"
@@ -27,6 +42,8 @@ pool_f=${POOL_FILE:-$T/lib/pool.md}
 pool=$(grep -v '^#' "$pool_f" 2>/dev/null | grep -v '^[[:space:]]*$' | head -1)
 [ -n "$pool" ] || { echo "no model pool: $pool_f is missing or has no non-comment line" >&2; exit 2; }
 pool_esc=$(printf '%s' "$pool" | sed 's/[\\&|]/\\&/g')
+repo_esc=$(printf '%s' "$REPO" | sed 's/[\\&|]/\\&/g')
+checkout_esc=$(printf '%s' "$CHECKOUT_FILL" | sed 's/[\\&|]/\\&/g')
 home_esc=$(printf '%s' "$HOME" | sed 's/[\\&|]/\\&/g')
 # The parent session a Mac --bg lane SendMessages its report to. bglaunch.sh
 # refuses to launch without a real one; the bare name here keeps a box or pi
@@ -39,11 +56,11 @@ case $br in main/*|main) echo "branch $br: main/ cannot exist beside the main br
 # every `cd` line in it pointed at a worktree that cannot exist. The arg order
 # is <issue> <branch> <notes-file>, and a branch that names a tracked file is
 # always the second argument landing in the first branch slot.
-if git -C "$REPO" cat-file -e "origin/main:$br" 2>/dev/null; then
+if git -C "$CHECKOUT" cat-file -e "origin/main:$br" 2>/dev/null; then
   echo "branch $br names a path tracked on origin/main; the args are <issue> <branch> <notes-file>" >&2
   exit 2
 fi
-other=$(git -C "$REPO" worktree list --porcelain | awk '/^worktree /{print $2}' | grep -E "/$n-[^/]*$" | grep -vx "$WORKTREES/$br" || true)
+other=$(git -C "$CHECKOUT" worktree list --porcelain | awk '/^worktree /{print $2}' | grep -E "/$n-[^/]*$" | grep -vx "$WORKTREES/$br" || true)
 [ -z "${TAG:-}" ] && [ -n "$other" ] && { echo "#$n already has a worktree at $other; pass its branch, or remove it first" >&2; exit 2; }
 # Every path the notes name must exist on origin/main unless its line says it is new (SKIP_PATHS=1 skips; tests).
 # Two greps, not one: the first takes a path with its WHOLE extension, the
@@ -54,7 +71,7 @@ other=$(git -C "$REPO" worktree list --porcelain | awk '/^worktree /{print $2}' 
 # not just that one extension.
 if [ -z "${SKIP_PATHS:-}" ]; then
   bad=$(grep -vi 'new' "$3" | grep -oE '(crates|docs|scripts|research|xtask|\.github)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+' | grep -E '\.(rs|md|toml|yml|yaml|sh|lua|jsonl|json)$' | sort -u | while read -r p; do
-    git -C "$REPO" cat-file -e "origin/main:$p" 2>/dev/null || echo "$p"; done) || true
+    git -C "$CHECKOUT" cat-file -e "origin/main:$p" 2>/dev/null || echo "$p"; done) || true
   [ -n "$bad" ] && { printf 'notes name paths missing on origin/main (git fetch first, or mark the line "new"):\n%s\n' "$bad" >&2; exit 2; }
 fi
 if [ "${TKT:-}" = 1 ]; then
@@ -68,7 +85,7 @@ if [ "${TKT:-}" = 1 ]; then
   # and a lane briefed without one still gets a real rule rather than a blank.
   [ -s "$R/fiber-$n-extra.md" ] || printf '%s\n' 'Time-dependent behaviour is tested under an injected clock; no test reads or sleeps on the real clock, and a test advances a fake clock only after a signal that the code under test is waiting on it (docs/testing.md "Waits and timeouts").' > "$R/fiber-$n-extra.md"
   printf '%s\n' "Ticket #$n. Read it with gh issue view $n. Closing line: $closing." > "$R/fiber-$n-spec.md"
-  fill="s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g"
+  fill="s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g; s|__REPO__|$repo_esc|g; s|__CHECKOUT__|$checkout_esc|g"
 else
   echo "no TKT=1: pass TKT=1 (with PI=1 for a muse lane)." >&2
   exit 2
