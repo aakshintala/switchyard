@@ -33,7 +33,7 @@ Fiber's backstop (a push to `main`) and nightly runs fail after merge, and `main
 1. List every failing test, or the failing step when no test failed, with `gh-ci failures <run> --repo <owner/name>`.
 2. Match each one to an open issue. Search with `gh issue list --repo <owner/name> --state open --search '"<name>" in:title,body'`, where `<name>` is the test's full path (`module::tests::name`) or the job and step name. An open `bug`, `test-only` or `red-main` issue whose title or body holds that exact name covers the failure. A partial name or a similar symptom does not.
 3. For each failure with no covering issue, file one issue:
-   - labels: `red-main`, plus `bug`, or `test-only` when Classify calls it a Flake;
+   - labels: `red-main` and `bug`;
    - title: `Main red: <name>`;
    - body: the exact name on its own line in backticks, the run link, the failing line verbatim, and the first `main` commit it failed on.
    For the first commit, walk back through `gh run list --repo <owner/name> --workflow <file> --branch main --json databaseId,headSha,conclusion`, through the unbroken run of failures whose `gh-ci failures` output names the test. The oldest such run's `headSha` is the first commit. When the list runs out first, write "at or before <sha>".
