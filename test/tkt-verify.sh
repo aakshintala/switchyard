@@ -1008,6 +1008,24 @@ assert_no_review 'ruling-closed-unarchived'
 [ "$(read_state reviewed)" = "$OLD" ] || fail "unarchived ruling changed reviewed"
 ! grep -q 'ruling .* refutes ' "${S%.state}.journal" 2>/dev/null || fail "unarchived ruling was journalled"
 
+# A collision-suffixed copy authenticates by its comment trailer. During the
+# post-ruling changeover the plain -ruling-<n> name may already belong to a
+# different ruling, so the new copy lands at -ruling-<n>-<comment id>.
+setup_case ruling-closed-collision-suffix
+set_recorded_verify "$HEAD" "$F"
+recorded_output="$CASE_DIR/verify-output.md"
+printf 'P2 src/newly-raised.go:4 — new open finding\n' >"$recorded_output"
+set_state findings "$recorded_output"
+write_ruling_comment 964 'refutes: P2 src/newly-raised.go:4'
+write_ruling_archive 3 964 'refutes: P2 src/newly-raised.go:4'
+mv "$RUN/switchyard-1756-ruling-3.md" "$RUN/switchyard-1756-ruling-3-964.md"
+write_ruling_archive 3 960 'refutes: P1 src/main.sh:1'
+run_verify_ruling 964
+[ "$RC" = 0 ] || fail "ruling-closed-collision-suffix exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-closed-collision-suffix'
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "suffixed archive did not review head"
+assert_no_review 'ruling-closed-collision-suffix'
+
 # A ruling may close a finding first raised in the verify output, even when
 # it was absent from the verify input kept for --reverify.
 setup_case ruling-closes-new-output-finding

@@ -223,7 +223,7 @@ ruling_comment_archived() {
     [ -f "$archive" ] || continue
     suffix="${archive#"$prefix"}"
     suffix="${suffix%.md}"
-    [[ "$suffix" =~ ^[0-9]+$ ]] || continue
+    [[ "$suffix" =~ ^[0-9]+(-[0-9]+)?$ ]] || continue
     tag="$(head -n 1 "$archive")"
     case "$tag" in "RULING-$issue-"[0-9]*) ;; *) continue ;; esac
     tag_suffix="${tag#"RULING-$issue-"}"
