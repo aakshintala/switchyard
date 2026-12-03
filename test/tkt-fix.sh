@@ -416,7 +416,7 @@ cp "$T/delegate-stub" "$T/bin/delegate"
 cat >"$T/bin/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh|%s\n' "\$*" >>"$T/calls.log"
-case " \$* " in *" pr list "*)
+case " \$* " in *" api repos/"*"/labels/yard-off "*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; *" pr list "*)
   cat "$T/prlist"
   exit "\$(cat "$T/prlistrc")";;
   *" pr edit "*)
@@ -1253,6 +1253,7 @@ printf '%s' "$VERIFY_HEAD" >"$T/prhead"
 cat >"$T/bin/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh|%s\\n' "\$*" >>"$T/calls.log"
+if [ "\${1:-}" = api ] && [[ "\${2:-}" == repos/*/labels/yard-off ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
 if [ "\${1:-}" = pr ] && [ "\${2:-}" = view ]; then
   n="\$((\$(cat "$T/gh-count") + 1))"
   printf '%s' "\$n" >"$T/gh-count"
