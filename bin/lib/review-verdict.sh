@@ -37,7 +37,8 @@ review_header_value() {
 # the patch-id. On FIX-INCOMPLETE, return readable P3 findings from that comment.
 review_verdict() {
   local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64 latest_head latest_since latest_run
-  local -a axis_list=()
+  local row_run run_axes carries_standards carries_spec run_index run_position i latest_standards_run latest_spec_run latest_standards_position latest_spec_position
+  local -a axis_list=() run_ids=() run_standards_position=() run_specs_position=()
   rows="$(review_comment_rows "$repo" "$pr")" || return 1
   tab="$(printf '\t')"
   last="$(printf '%s\n' "$rows" \
@@ -48,23 +49,75 @@ review_verdict() {
   latest_head="$(review_header_value head "$header")"
   latest_since="$(review_header_value since "$header")"
   latest_run="$(review_header_value run "$header")"
-  body64="$(printf '%s\n' "$rows" | while IFS="$tab" read -r row_created row_id row_header row_body64; do
-    if [ -z "$latest_run" ]; then
+  if [ -z "$latest_run" ]; then
+    body64="$(printf '%s\n' "$rows" | while IFS="$tab" read -r row_created row_id row_header row_body64; do
       # A header with no run id predates run ids: pool exactly as before,
       # by the whole header line.
       if [ "$row_header" = "$header" ]; then printf '%s\n' "$row_body64"; fi
-    else
-      # A later full run on the same head supersedes earlier ones: pool only
-      # the comments of the newest run. Split comments of one run share the
-      # same patch-id, run, head and since, so they still pool; a verify
-      # comment (which carries a since and no run) never joins a review run.
+    done)"
+  else
+    # Record each run's newest comment that carries each gating axis; this
+    # orders the runs independently by relevant review content.
+    run_position=0
+    while IFS="$tab" read -r row_created row_id row_header row_body64; do
       [ "$(review_header_value patch-id "$row_header")" = "$reviewed_pid" ] || continue
       [ "$(review_header_value head "$row_header")" = "$latest_head" ] || continue
       [ "$(review_header_value since "$row_header")" = "$latest_since" ] || continue
-      [ "$(review_header_value run "$row_header")" = "$latest_run" ] || continue
-      printf '%s\n' "$row_body64"
-    fi
-  done)"
+      row_run="$(review_header_value run "$row_header")"
+      [ -n "$row_run" ] || continue
+      run_position=$((run_position + 1))
+      run_index=-1
+      for ((i = 0; i < ${#run_ids[@]}; i++)); do
+        if [ "${run_ids[$i]}" = "$row_run" ]; then run_index="$i"; break; fi
+      done
+      if [ "$run_index" -lt 0 ]; then
+        run_index="${#run_ids[@]}"
+        run_ids+=("$row_run")
+        run_standards_position+=(-1)
+        run_specs_position+=(-1)
+      fi
+      run_axes="$(jq -nr --arg body64 "$row_body64" '
+        ($body64 | @base64d | split("\n") |
+          map(gsub("[*`]"; "") | gsub("^\\s+|\\s+$"; ""))) as $lines |
+        [
+          ($lines | map(test("^## standards([[:space:]]|$)") or test("^VERDICT standards:")) | any),
+          ($lines | map(test("^## spec([[:space:]]|$)") or test("^VERDICT spec:")) | any)
+        ] | @tsv
+      ')" || return 1
+      IFS=$'\t' read -r carries_standards carries_spec <<<"$run_axes"
+      [ "$carries_standards" != true ] || run_standards_position[$run_index]="$run_position"
+      [ "$carries_spec" != true ] || run_specs_position[$run_index]="$run_position"
+    done <<<"$rows"
+
+    latest_standards_run=""
+    latest_spec_run=""
+    latest_standards_position=-1
+    latest_spec_position=-1
+    for ((i = 0; i < ${#run_ids[@]}; i++)); do
+      if [ "${run_standards_position[$i]}" -gt "$latest_standards_position" ]; then
+        latest_standards_run="${run_ids[$i]}"
+        latest_standards_position="${run_standards_position[$i]}"
+      fi
+      if [ "${run_specs_position[$i]}" -gt "$latest_spec_position" ]; then
+        latest_spec_run="${run_ids[$i]}"
+        latest_spec_position="${run_specs_position[$i]}"
+      fi
+    done
+
+    # Pool each selected run once, including all of its split comments. An
+    # overbuild-only newest run cannot hide the latest standards or spec run.
+    body64="$(printf '%s\n' "$rows" | while IFS="$tab" read -r row_created row_id row_header row_body64; do
+      [ "$(review_header_value patch-id "$row_header")" = "$reviewed_pid" ] || continue
+      [ "$(review_header_value head "$row_header")" = "$latest_head" ] || continue
+      [ "$(review_header_value since "$row_header")" = "$latest_since" ] || continue
+      row_run="$(review_header_value run "$row_header")"
+      [ -n "$row_run" ] || continue
+      if { [ -n "$latest_standards_run" ] && [ "$row_run" = "$latest_standards_run" ]; } \
+        || { [ -n "$latest_spec_run" ] && [ "$row_run" = "$latest_spec_run" ]; }; then
+        printf '%s\n' "$row_body64"
+      fi
+    done)"
+  fi
   parsed="$(jq -nr --arg body64 "$body64" '
     ($body64 | split("\n") | map(@base64d) | join("\n") | split("\n")) as $lines |
     ($lines[1:] | reduce .[] as $raw (

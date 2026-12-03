@@ -883,6 +883,38 @@ jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
 ]' >"$ST/review-comments"
 assert_review_verdict approved "header-only comments without a run id still pool"
 
+# Case (d2267e): separate standards, spec and overbuild runs pool by gating axis.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:271,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:272,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T12:00:00Z",id:273,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r3, head " + $head + "\n\n## overbuild (test)\n\nVERDICT overbuild: CHANGES\nP2 overbuild note: simplify the helper")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "separate axis runs with overbuild newest"
+
+# Case (d2267f): a later standards-only run supersedes standards, not spec.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:281,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:282,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")},
+  {created_at:"2026-11-04T12:00:00Z",id:283,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r3, head " + $head + "\n\n## overbuild (test)\n\nVERDICT overbuild: CHANGES")},
+  {created_at:"2026-11-04T13:00:00Z",id:284,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r4, head " + $head + "\n\nVERDICT standards: CHANGES")}
+]' >"$ST/review-comments"
+assert_review_verdict changes "later standards-only run supersedes standards"
+
+# Case (d2267g): a later spec-only approval supersedes spec CHANGES.
+setup
+REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
+jq -nc --arg pid "$REVIEW_PID" --arg head "$HEAD0" '[
+  {created_at:"2026-11-04T10:00:00Z",id:291,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r1, head " + $head + "\n\n## standards (test)\n\nVERDICT standards: APPROVE")},
+  {created_at:"2026-11-04T11:00:00Z",id:292,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r2, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: CHANGES")},
+  {created_at:"2026-11-04T12:00:00Z",id:293,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r3, head " + $head + "\n\n## overbuild (test)\n\nVERDICT overbuild: CHANGES")},
+  {created_at:"2026-11-04T14:00:00Z",id:294,author_association:"OWNER",body:("review-pr: patch-id " + $pid + ", run review-pr.run.r5, head " + $head + "\n\n## spec (test)\n\nVERDICT spec: APPROVE")}
+]' >"$ST/review-comments"
+assert_review_verdict approved "later spec-only run supersedes spec CHANGES"
+
 # ===== the last review-pr verdict for --reviewed must approve before merge
 setup
 REVIEW_PID="$(git -C "$WT" diff "origin/main...$HEAD0" | git patch-id --stable | awk '{print $1}')"
