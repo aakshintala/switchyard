@@ -77,6 +77,11 @@ if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "edit" ]; then
   done
   exit 0
 fi
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "list" ] && [[ " \$* " == *" --json number "* ]]; then
+  [ ! -f "$T/pr-list-fail" ] || exit 1
+  cat "$T/pr-list"
+  exit 0
+fi
 case " \$* " in
   *" headRefOid "*)
     if [[ " \$* " == *" --jq .headRefOid "* ]]; then
@@ -108,11 +113,12 @@ chmod +x "$T/bin/lanecheck"
 reset_stub() {
   printf '0' >"$T/count"
   : >"$T/calls.log"
-  rm -f "$T/shiplog" "$T/failures-log" "$T/ghci-fail" "$T/sha" "$T/ghstate" "$T/exitcodes" "$T/body-read-fail" "$T/body-write-fail" "$T/incomplete-p3-expected"
+  rm -f "$T/shiplog" "$T/failures-log" "$T/ghci-fail" "$T/sha" "$T/ghstate" "$T/exitcodes" "$T/body-read-fail" "$T/body-write-fail" "$T/incomplete-p3-expected" "$T/pr-list-fail"
   printf '7' >"$T/exitcodes"
   printf 'OPEN' >"$T/ghstate"
   : >"$T/prhead"
   : >"$T/prbody"
+  printf '[]' >"$T/pr-list"
   rm -f "$T/lanecheck-forbidden" "$T/lanecheck-called"
   printf '0' >"$T/lanecheck-rc"
   : >"$TEST_LANECHECK_CALLS"
@@ -136,6 +142,13 @@ setup_case() {
     printf 'run=%s\n' "$CDIR/run"
     printf 'head=%s\n' "$H"
   } >"$S"
+}
+
+setup_missing_pr_plan() {
+  local outcome="$1"
+  grep -v '^pr=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+  printf 'branch=topic-branch\nplan=%s\n' "$CDIR/plan.md" >>"$S"
+  printf 'Outcome: %s\n' "$outcome" >"$CDIR/plan.md"
 }
 
 # Throwaway git repo: one commit on origin/main, then a commit touching
@@ -575,6 +588,34 @@ printf '7' >"$T/exitcodes"
 run_ship
 [ "$RC" -eq 3 ] || fail "unknown: exit $RC"
 expect_line1 "UNKNOWN rc=7" unknown
+
+# --- missing pr on measurement reports the recoverable branch PR number ---
+reset_stub; setup_case measurement-open-pr
+setup_missing_pr_plan measurement
+printf '[{"number":42}]' >"$T/pr-list"
+run_ship
+[ "$RC" -eq 2 ] || fail "measurement-open-pr: exit $RC"
+expect_line1 "PRECONDITION missing=pr" measurement-open-pr
+case "$OUT" in *"Repair command: tkt-state $S set pr 42"*) ;; *) fail "measurement-open-pr: missing exact PR repair: [$OUT]" ;; esac
+grep -Fq 'gh|pr list -R acme/repo --head topic-branch --state open --json number' "$T/calls.log" || fail "measurement-open-pr: did not look up the open branch PR"
+
+# --- missing pr on measurement with no open branch PR ends at the gate ---
+reset_stub; setup_case measurement-no-pr
+setup_missing_pr_plan measurement
+printf '[]' >"$T/pr-list"
+run_ship
+[ "$RC" -eq 2 ] || fail "measurement-no-pr: exit $RC"
+expect_line1 "PRECONDITION missing=pr" measurement-no-pr
+case "$OUT" in *"Outcome: measurement ends in the gate; no branch PR to ship"*) ;; *) fail "measurement-no-pr: missing no-PR outcome: [$OUT]" ;; esac
+
+# --- other outcomes retain the tkt-build repair without a branch lookup ---
+reset_stub; setup_case nonmeasurement-missing-pr
+setup_missing_pr_plan pr
+run_ship
+[ "$RC" -eq 2 ] || fail "nonmeasurement-missing-pr: exit $RC"
+expect_line1 "PRECONDITION missing=pr" nonmeasurement-missing-pr
+case "$OUT" in *"Repair command: tkt-build $S --from review"*) ;; *) fail "nonmeasurement-missing-pr: missing tkt-build repair: [$OUT]" ;; esac
+! grep -q '^gh|pr list ' "$T/calls.log" || fail "nonmeasurement-missing-pr: unexpectedly looked up a branch PR"
 
 # --- missing state key exits 2 naming it on stdout and stderr ---
 reset_stub; setup_case missingkey

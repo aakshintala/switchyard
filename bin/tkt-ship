@@ -141,6 +141,32 @@ ship_repair_hint() {
     repo|issue|worktree|run)
       printf 'Repair command: rerun tkt-start --run <run-dir> --repo <owner/name> --issue <number> --spec <ticket-body> --branch <branch> --worktree <path> --workflow-doc <path> --closing '\''Resolves #<number>'\''\n' ;;
     pr|head)
+      if [ "$1" = pr ]; then
+        local plan outcome repo branch lookup pr_json pr_count pr_number
+        plan="$(tkt get plan 2>/dev/null || true)"
+        outcome="$(plan_outcome "$plan" 2>/dev/null || true)"
+        if [ "$outcome" = measurement ]; then
+          repo="$(tkt get repo 2>/dev/null || true)"
+          branch="$(tkt get branch 2>/dev/null || true)"
+          lookup="gh pr list -R ${repo:-<repo>} --head ${branch:-<branch>} --state open --json number"
+          if [ -n "$repo" ] && [ -n "$branch" ] && \
+            pr_json="$(gh pr list -R "$repo" --head "$branch" --state open --json number 2>/dev/null)"; then
+            if pr_count="$(jq -er 'if type == "array" then length else error end' <<<"$pr_json" 2>/dev/null)"; then
+              case "$pr_count" in
+                0) printf 'Outcome: measurement ends in the gate; no branch PR to ship\n'; return ;;
+                1)
+                  if pr_number="$(jq -er '.[0].number | select(type == "number" or type == "string")' <<<"$pr_json" 2>/dev/null)" &&
+                    [[ "$pr_number" =~ ^[0-9]+$ ]]; then
+                    printf 'Repair command: tkt-state %s set pr %s\n' "$state" "$pr_number"
+                    return
+                  fi ;;
+              esac
+            fi
+          fi
+          printf 'Repair command: %s; then tkt-state %s set pr <n>\n' "$lookup" "$state"
+          return
+        fi
+      fi
       printf 'Repair command: tkt-build %s --from review (recover PR identity from the branch PR)\n' "$state" ;;
     plan)
       printf 'Repair command: tkt-plan %s set <plan-path>, then run tkt-plan %s verify when the Verifier applies; use --no-verifier only on an approved bypass path\n' "$state" "$state" ;;
