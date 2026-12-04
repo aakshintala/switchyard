@@ -69,7 +69,7 @@ SERIAL_BEFORE_PARALLEL=(
   "$D"/boxlaunch-reuse.sh "$D"/boxstale.sh "$D"/fw-lib-move.sh "$D"/fw-self-grant.sh "$D"/fw-repo.sh
   "$D"/fw-selftest-stale.sh "$D"/lanecheck-pi.sh "$D"/claude-agents-timeout.sh
   "$D"/lanecheck.sh "$D"/lanecheck-wake.sh "$D"/ruled.sh "$D"/tkt-drive.sh "$D"/tkt-job-refusal.sh
-  "$D"/tkt-state.sh "$D"/job-record.sh "$D"/fill-brief.sh "$D"/brief-bounded.sh
+  "$D"/tkt-state.sh "$D"/job-record.sh "$D"/fill-brief.sh "$D"/mkbrief-split.sh "$D"/brief-bounded.sh
   "$D"/check-pack.sh "$D"/pr-closes.sh "$D"/post-plan.sh "$D"/redact-paths.sh "$D"/eval-lanecheck.sh
   "$D"/plan-gate.sh "$D"/plan-check.sh "$D"/delegate-replay.sh "$D"/inbox.sh
   "$D"/inbox-watchers.sh "$D"/role-inbox.sh "$D"/roles-restart.sh "$D"/wired-check.sh
