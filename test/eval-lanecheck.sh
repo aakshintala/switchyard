@@ -119,4 +119,18 @@ rc=0
 bash "$bin/eval-lanecheck" --link-inbox "$T/pairs-absent" "$T/combined2" >"$T/absent.out" 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "absent run directory is refused (rc=$rc): $(cat "$T/absent.out")"
 [ ! -e "$T/no-such-run" ] || fail "absent run directory is not created"
+mkdir -p "$T/run-empty2"
+: >"$T/run-empty2/roster"; : >"$T/run-empty2/roster-done"
+printf '09 scratch/repo %s\n11 scratch/repo %s\n' "$T/run-empty" "$T/run-empty2" >"$T/pairs-empty"
+cat >"$T/stub/delegate-stale" <<'EOF2'
+#!/usr/bin/env bash
+[ "${1:-}" = version ] && { echo 'warn  delegate binary is stale: rebuild'; exit 0; }
+exec "$(dirname "$0")/delegate" "$@"
+EOF2
+chmod +x "$T/stub/delegate-stale"
+FW_DELEGATE="$T/stub/delegate-stale" bash "$bin/eval-lanecheck" "$T/pairs-empty" >"$T/empty.out" 2>&1 \
+  || fail "empty mirrors exit 0: $(cat "$T/empty.out")"
+[ "$(grep -c '^warn  delegate binary is stale:' "$T/empty.out")" -eq 1 ] \
+  || fail "stale delegate warning prints once when every mirror is empty: $(cat "$T/empty.out")"
+! grep -qE '^(09|11)-' "$T/empty.out" || fail "empty mirrors print no rows: $(cat "$T/empty.out")"
 echo 'ok eval-lanecheck-aggregates-mirrors-and-links-inboxes'

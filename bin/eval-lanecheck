@@ -140,14 +140,14 @@ for i in "${!pairs[@]}"; do
       retired_tickets=$((retired_tickets + BASH_REMATCH[2]))
       retired_sessions=$((retired_sessions + BASH_REMATCH[3]))
       missing=$((missing + BASH_REMATCH[4]))
+    elif [[ $line == "warn  delegate binary is stale:"* ]]; then
+      [ -n "$stale_warning" ] || stale_warning="$line"
     fi
   done <"$output"
   [ "$status" -ne 0 ] || [ "$mirror_entries" -gt 0 ] || continue
   while IFS= read -r line || [ -n "$line" ]; do
-    if [[ $line =~ $summary_re ]] || [ -z "$line" ]; then
+    if [[ $line =~ $summary_re ]] || [[ $line == "warn  delegate binary is stale:"* ]] || [ -z "$line" ]; then
       :
-    elif [[ $line == "warn  delegate binary is stale:"* ]]; then
-      [ -n "$stale_warning" ] || stale_warning="$line"
     else
       printf '%s-%s\n' "$pair" "$line"
     fi
