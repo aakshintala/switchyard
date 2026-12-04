@@ -18,14 +18,14 @@
 #   portre: a variable (not a function); expand_token reads it.
 
 portre=':[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$'
+_plan_file_extensions='rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap'
 
 # is_path TOKEN: no spaces, and a `/` or a known extension
 is_path() {
   case "$1" in
     *" "*) return 1 ;;
-    */*|*.rs|*.md|*.toml|*.lua|*.json|*.sh|*.yml|*.yaml|*.lock|*.txt|*.snap) return 0 ;;
   esac
-  return 1
+  [[ $1 == */* || $1 =~ \.($_plan_file_extensions)$ ]]
 }
 
 # is_symbol_shape TOKEN: true when TOKEN is an identifier or a `::` path of identifiers.
@@ -101,12 +101,24 @@ _plan_read_mark='\(read\)'
 # The new mark plan-check reads: the word `new` or `new-confirmed` on the line
 # outside backticks. plan_records and the Files reader share it.
 _plan_new_word='(^|[^a-z0-9_])new(-confirmed)?([^a-z0-9_]|$)'
+_plan_unresolved_new_hint='add (new) to the line if this PR creates it'
+
+# AWK helper shared by plan_records and the Files pathspec reader. The first
+# token of an entry is unconditional; later tokens must look like relative paths.
+_plan_files_path_awk='
+  function files_path(t, p) {
+    if (t ~ /^\// || t ~ /[ <>]/) return 0
+    p = t
+    sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
+    return (p ~ /\// || p ~ /\.('"$_plan_file_extensions"')(::.*)?$/)
+  }
+'
 
 # plan_records PLAN [files-entry-flag]: one record per backticked token outside
 # fenced blocks and `## Gate`: section, line, new mark, read mark, token. The
-# optional flag adds a Files-entry flag before the token.
+# optional flag identifies the first token and every path-shaped token on a Files entry.
 plan_records() {
-  awk -v mark_files_entry="${2:-0}" '
+  awk -v mark_files_entry="${2:-0}" "$_plan_files_path_awk"'
     /^[[:space:]]*```/ { infence = !infence; next }
     infence { next }
     /^## / {
@@ -132,7 +144,7 @@ plan_records() {
       for (i = 2; i <= n; i += 2)
         if (parts[i] != "") {
           if (mark_files_entry == "1")
-            printf "%s\t%d\t%d\t%d\t%d\t%s\n", cur, NR, newmark, isread, (file_entry_line && i == 2), parts[i]
+            printf "%s\t%d\t%d\t%d\t%d\t%s\n", cur, NR, newmark, isread, (file_entry_line && (i == 2 || files_path(parts[i]))), parts[i]
           else
             printf "%s\t%d\t%d\t%d\t%s\n", cur, NR, newmark, isread, parts[i]
         }
@@ -144,12 +156,14 @@ plan_records() {
 _plan_plain() {
   local p="$1" fn="$2"
   if [[ $p =~ $portre ]]; then p="${p%"${BASH_REMATCH[0]}"}"; fi
-  case "$p" in
-    *.rs::*|*.md::*|*.toml::*|*.lua::*|*.json::*|*.sh::*|*.yml::*|*.yaml::*|*.lock::*|*.txt::*|*.snap::*)
-      "$fn" path "${p%%::*}"
-      "$fn" symbol "${p#*::}"
-      return 0 ;;
-  esac
+  if [ "$CUR_SEC" = files ] && [ "${CUR_FILES_ENTRY:-0}" != 1 ]; then
+    case "$p" in /*) return 0 ;; esac
+  fi
+  if [[ $p =~ \.($_plan_file_extensions):: ]]; then
+    "$fn" path "${p%%::*}"
+    "$fn" symbol "${p#*::}"
+    return 0
+  fi
   if [ "$CUR_SEC" = files ] && [ "${CUR_FILES_ENTRY:-0}" = 1 ]; then
     "$fn" path "$p"
     return 0
@@ -237,32 +251,35 @@ covered() {
 }
 
 # _plan_files_awk MODE: the `## Files` entry reader. A Files entry is a list item
-# or table row whose first backticked token follows its marker directly; prose
-# lines and prose before the token contribute nothing. An entry is a read when
-# its line holds the shared "(read)" mark after the token, or when it sits
-# under a Reads sub-heading of Files; anything else is a write, so a line
-# that cannot be classified is claimed. MODE "lines" prints
-# "N<TAB>token" (N the plan line), "entries" prints "token<TAB>read|write",
-# "writes" skips read-marked entries, and other modes print every token.
-_plan_files_awk='
+# or table row whose first backticked token follows its marker directly; its
+# later path-shaped tokens are also paths. Prose lines and prose before the token
+# contribute nothing. An entry is a read when its line holds the shared "(read)"
+# mark after the token, or when it sits under a Reads sub-heading of Files;
+# anything else is a write, so a line that cannot be classified is claimed. MODE
+# "lines" prints "N<TAB>token" (N the plan line), "entries" prints
+# "token<TAB>read|write", "writes" skips read-marked paths, and other modes
+# print every path.
+_plan_files_awk="$_plan_files_path_awk"'
   /^## Files([[:space:]]|$)/ { f = 1; readsec = 0; next }
   f && /^## / { exit }
   f && tolower($0) ~ /^#+[[:space:]]*reads?([-[:space:]:()]|$)/ { readsec = 1; next }
   f && /^#+[[:space:]]/ { readsec = 0; next }
   f && match($0, /^[[:space:]]*([-*]|\|)[[:space:]]+`[^`]*`/) {
-    t = substr($0, RSTART, RLENGTH); sub(/^[^`]*`/, "", t); sub(/`$/, "", t)
-    if (t == "") next
     rest = substr($0, RSTART + RLENGTH)
     read = (readsec || tolower(rest) ~ /'"$_plan_read_mark"'/)
     lower = tolower($0); gsub(/`[^`]*`/, "", lower)
     newmark = (lower ~ /'"$_plan_new_word"'/)
-    if (mode == "entries") print t "\t" (read ? "read" : "write")
-    else if (mode == "lines") print NR "\t" t
-    else if (mode == "new-conflicts" && read && newmark) print t
-    else if (mode == "new" && newmark && !read) print t
-    else if (mode == "new" || mode == "new-conflicts") next
-    else if (mode == "writes" && read) next
-    else print t
+    n = split($0, parts, "`")
+    for (i = 2; i <= n; i += 2) {
+      t = parts[i]
+      if (t == "" || (i != 2 && !files_path(t))) continue
+      if (mode == "entries") print t "\t" (read ? "read" : "write")
+      else if (mode == "lines") print NR "\t" t
+      else if (mode == "new-conflicts") { if (read && newmark) print t; continue }
+      else if (mode == "new") { if (newmark && !read) print t; continue }
+      else if (mode == "writes" && read) continue
+      else print t
+    }
   }'
 
 # plan_files_pathspecs PLAN [all|writes|new|lines|new-conflicts]: one path per line

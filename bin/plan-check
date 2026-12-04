@@ -25,9 +25,10 @@
 #        1. A path (a `/` or a source or doc extension) resolves at REV: by full
 #           path, a directory by its trailing `/`, or by a suffix that names exactly
 #           one file. A suffix naming two or more files resolves but is left out of
-#           check 2. The first token in a Files list or table entry is a path
-#           regardless of its shape; if it matches nothing, it is reported even
-#           when its first segment is not a top-level entry. Other missing paths
+#           check 2. The first token in each Files list or table entry is a path
+#           regardless of its shape; later backticked tokens that look like
+#           paths are also Files paths. Missing Files paths are reported even
+#           when their first segment is not a top-level entry. Other missing paths
 #           are reported only under a top-level entry. A path on a line with the
 #           word `new`, `removed`, `remove`, `deleted` or `delete` is exempt from
 #           that missing report; check 2 still applies to it. A marked Files
@@ -135,7 +136,7 @@ check_new_file() {
 
 # check_path PATH: resolve PATH at REV (resolve_path), then apply checks 1 and 2 to it
 check_path() {
-  local p="$1" seg parent bad_new_shape=0
+  local p="$1" seg parent bad_new_shape=0 missing_hint=""
   if [ "$CUR_SEC" = files ] && [ "$CUR_FILES_ENTRY" = 1 ] && { [ "$CUR_NEW" = 1 ] || [ "$CUR_NEW" = 2 ]; }; then
     case "$p" in
       ./*) bad_new_shape=1 ;;
@@ -180,8 +181,11 @@ check_path() {
   if [ "$CUR_SEC" != files ] || [ "$CUR_FILES_ENTRY" != 1 ]; then
     case "$TOPLIST" in *"|$seg|"*) ;; *) return 0 ;; esac
   fi
+  if [ "$CUR_SEC" = files ] && [ "$CUR_FILES_ENTRY" = 1 ]; then
+    missing_hint=": $_plan_unresolved_new_hint"
+  fi
   if ! seen "m:$p"; then
-    problem "missing path: $p (line $CUR_LN): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it"
+    problem "missing path: $p (line $CUR_LN): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it$missing_hint"
   fi
   return 0
 }

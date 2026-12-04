@@ -74,12 +74,16 @@ nlines() {
 UNRESOLVED=""
 SEEN_UNRESOLVED="|"
 
-# add_unresolved KIND VALUE SUFFIX: one `unresolved ...` line, once per token
+# add_unresolved KIND VALUE SUFFIX: one `unresolved ...` line, once per token.
+# An unresolved path from a Files entry also gets the suggested `(new)` mark.
 add_unresolved() {
-  local key="$1:$2"
+  local key="$1:$2" suffix="$3"
   case "$SEEN_UNRESOLVED" in *"|$key|"*) return 0 ;; esac
   SEEN_UNRESOLVED="$SEEN_UNRESOLVED$key|"
-  UNRESOLVED="${UNRESOLVED}unresolved $1: $2$3"$'\n'
+  if [ "$1" = path ] && [ "${CUR_SEC:-}" = files ] && [ "${CUR_FILES_ENTRY:-0}" = 1 ]; then
+    suffix="$suffix: $_plan_unresolved_new_hint"
+  fi
+  UNRESOLVED="${UNRESOLVED}unresolved $1: $2$suffix"$'\n'
 }
 
 SYMS=""
@@ -581,7 +585,9 @@ sweep_plan_token() {
         return 0
       fi
       seg="${val%%/*}"
-      case "$TOPLIST" in *"|$seg|"*) ;; *) return 0 ;; esac
+      if [ "$CUR_SEC" != files ] || [ "$CUR_FILES_ENTRY" != 1 ]; then
+        case "$TOPLIST" in *"|$seg|"*) ;; *) return 0 ;; esac
+      fi
       add_unresolved "path" "$val" " (line $CUR_LN)"
       return 0 ;;
     symbol)
@@ -611,9 +617,9 @@ sweep_bare_word() {
 }
 
 if [ "$plan_given" = 1 ]; then
-  records="$(plan_records "$plan")"
+  records="$(plan_records "$plan" 1)"
   : >"$work/cand-all"
-  while IFS=$'\t' read -r CUR_SEC CUR_LN CUR_NEW CUR_READ tok; do
+  while IFS=$'\t' read -r CUR_SEC CUR_LN CUR_NEW CUR_READ CUR_FILES_ENTRY tok; do
     [ -n "$tok" ] || continue
     case "$CUR_SEC" in files|interfaces|tasks) ;; *) continue ;; esac
     CALLED=0
@@ -624,7 +630,7 @@ if [ "$plan_given" = 1 ]; then
   done <<<"$records"
   resolve_candidates
   GLOBS=""
-  while IFS=$'\t' read -r CUR_SEC CUR_LN CUR_NEW CUR_READ tok; do
+  while IFS=$'\t' read -r CUR_SEC CUR_LN CUR_NEW CUR_READ CUR_FILES_ENTRY tok; do
     [ -n "$tok" ] || continue
     case "$CUR_SEC" in files|interfaces|tasks) ;; *) continue ;; esac
     CALLED=0

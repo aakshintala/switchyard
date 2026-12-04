@@ -51,6 +51,16 @@ prose_entries="$(awk -v mode=entries "$_plan_files_awk" "$prose_plan")"
 [ "$(plan_records "$prose_plan" | awk -F '\t' '$5 == "r9.rs" { print $4 }')" = "1" ] || fail "plan_records marks the prose-suffixed form as a read"
 [ "$(plan_records "$prose_plan" | awk -F '\t' '$5 == "w2.txt" { print $4 }')" = "0" ] || fail "plan_records leaves the plain write unread"
 
+# Every backticked path in one Files list entry keeps the shared mark;
+# the slash command `/reload` is not another path.
+list_paths_plan="$T/files-list-paths.md"
+printf '## Files\n- `crates/a/x.rs`, `crates/a/support/mod.rs` and `crates/a/y.rs`: edit `/reload`\n- `read.rs`, `read_support/mod.rs` and `read_y.rs` (read)\n- `new/a.rs`, `new/b.rs` and `new/c.rs` (new)\n' >"$list_paths_plan"
+[ "$(plan_files_pathspecs "$list_paths_plan")" = "$(printf 'crates/a/x.rs\ncrates/a/support/mod.rs\ncrates/a/y.rs\nread.rs\nread_support/mod.rs\nread_y.rs\nnew/a.rs\nnew/b.rs\nnew/c.rs')" ] || fail "all Files paths from a list entry"
+[ "$(plan_files_pathspecs "$list_paths_plan" writes)" = "$(printf 'crates/a/x.rs\ncrates/a/support/mod.rs\ncrates/a/y.rs\nnew/a.rs\nnew/b.rs\nnew/c.rs')" ] || fail "a Files list read mark applies to every path"
+[ "$(plan_files_pathspecs "$list_paths_plan" new)" = "$(printf 'new/a.rs\nnew/b.rs\nnew/c.rs')" ] || fail "a Files list new mark applies to every path"
+[ "$(plan_files_pathspecs "$list_paths_plan" lines)" = "$(printf '2\tcrates/a/x.rs\n2\tcrates/a/support/mod.rs\n2\tcrates/a/y.rs\n3\tread.rs\n3\tread_support/mod.rs\n3\tread_y.rs\n4\tnew/a.rs\n4\tnew/b.rs\n4\tnew/c.rs')" ] || fail "Files list paths preserve their source line"
+[ "$(plan_records "$list_paths_plan" 1 | awk -F '\t' '$6 == "/reload" { print $5 }')" = 0 ] || fail "slash command is not a Files path"
+
 [ -x "$REAL_BIN/plan-gate" ] || fail "real plan-gate missing"
 ln -s "$REAL_BIN/plan-gate" "$T/bin/plan-gate" || fail "symlink plan-gate"
 
@@ -452,15 +462,15 @@ grep -q "f.txt" <<<"$OUT" || fail "STALE digest names the changed file"
 grep -q "^check|" "$T/stub.log" && fail "STALE runs before plan-check"
 grep -q "STALE" "$CDIR/tkt.journal" || fail "STALE is journaled"
 
-# --- only a Files line's first backticked token is a pathspec ---
-# f.txt changed; it is the second token on the line, so the plan is not stale.
+# --- every path on a Files entry is a pathspec ---
+# f.txt changed; it is the second path on the entry, so the plan is stale.
 setup_case prose-b
-printf 'Base: %s\n\n## Files\n\n- `g.txt` reads `f.txt` and `/reload`\n\n## Gate\n\n`true`\n' "$(cat "$CDIR/base")" >"$CDIR/plan.md"
+printf 'Base: %s\n\n## Files\n\n- `g.txt`, `f.txt`\n\n## Gate\n\n`true`\n' "$(cat "$CDIR/base")" >"$CDIR/plan.md"
 run_plan verify
-expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "prose-b"
-# f.txt changed and is the first token: STALE n=1, the trailing tokens add nothing.
+expect_verdict "TKT tkt-plan STALE n=1 base=* log=*" "prose-b"
+# f.txt changed and is the first path; the additional g.txt path is unchanged.
 setup_case prose-a
-printf 'Base: %s\n\n## Files\n\n- `f.txt` reads `g.txt` and `/reload`\n\n## Gate\n\n`true`\n' "$(cat "$CDIR/base")" >"$CDIR/plan.md"
+printf 'Base: %s\n\n## Files\n\n- `f.txt`, `g.txt`\n\n## Gate\n\n`true`\n' "$(cat "$CDIR/base")" >"$CDIR/plan.md"
 run_plan verify
 expect_verdict "TKT tkt-plan STALE n=1 base=* log=*" "prose-a"
 # A prose line under ## Files names f.txt (changed on main) and `crates`: no pathspec from it, so not stale.
