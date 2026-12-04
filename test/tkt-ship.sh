@@ -32,6 +32,17 @@ cat >"$T/bin/ship-pr" <<EOF
 #!/usr/bin/env bash
 printf 'ship-pr|cwd=%s|%s\n' "\$(pwd)" "\$*" >>"$T/calls.log"
 for a in "\$@"; do printf 'arg|%s\n' "\$a" >>"$T/calls.log"; done
+if [ -f "$T/scratch-e2e" ]; then
+  e2e_repo=""; e2e_pr="\$1"; previous=""
+  for a in "\$@"; do
+    [ "\$previous" != --repo ] || e2e_repo="\$a"
+    previous="\$a"
+  done
+  [ "\$e2e_repo" = scratch/repo ] && [ -n "\$e2e_pr" ] || exit 2
+  gh pr merge "\$e2e_pr" --repo "\$e2e_repo" || exit \$?
+  echo 'merged deadbeef1234567890'
+  exit 0
+fi
 if [ -r "$T/incomplete-p3-expected" ]; then
   expected="\$(cat "$T/incomplete-p3-expected")"
   reviewed_arg=""; previous=""
@@ -68,6 +79,28 @@ chmod +x "$T/bin/gh-ci"
 cat >"$T/bin/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh|%s\n' "\$*" >>"$T/calls.log"
+if [ -f "$T/scratch-e2e" ]; then
+  case " \$* " in
+    *" pr merge 7 --repo scratch/repo "*) printf 'merged\\n'; exit 0 ;;
+    *" api repos/scratch/repo/labels/yard-off "*) echo 'gh: API error (HTTP 404)' >&2; exit 1 ;;
+    *" issue view 7 --repo scratch/repo --json labels "*) printf '{"labels":[]}\\n'; exit 0 ;;
+    *" pr list --repo scratch/repo --state merged "*) printf '[]\\n'; exit 0 ;;
+    *" api --paginate repos/scratch/repo/issues/7/comments "*)
+      if [ -f "$T/e2e-comment.json" ]; then jq -s '[.[]]' "$T/e2e-comment.json"; else printf '[]\\n'; fi
+      exit 0 ;;
+    *" issue comment 7 --repo scratch/repo --body-file "*)
+      previous=""; body_file=""
+      for arg in "\$@"; do [ "\$previous" != --body-file ] || body_file="\$arg"; previous="\$arg"; done
+      jq -n --arg body "\$(cat "\$body_file")" \\
+        --arg issue_url 'https://api.github.com/repos/scratch/repo/issues/7' \\
+        --arg html_url 'https://github.com/scratch/repo/issues/7#issuecomment-901' \\
+        '{id:901,body:\$body,issue_url:\$issue_url,html_url:\$html_url,author_association:"OWNER"}' \\
+        >"$T/e2e-comment.json"
+      printf 'https://github.com/scratch/repo/issues/7#issuecomment-901\\n'
+      exit 0 ;;
+    *" api repos/scratch/repo/issues/comments/901 "*) cat "$T/e2e-comment.json"; exit 0 ;;
+  esac
+fi
 if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "edit" ]; then
   [ ! -f "$T/body-write-fail" ] || exit 1
   previous=""
@@ -1461,5 +1494,75 @@ run_ship
 [ "$RC" -eq 0 ] || fail "gateship-writefail: exit $RC"
 grep -q 'cannot update PR 7 body; leaving it unchanged' "$CDIR/stderr" || fail "gateship-writefail: missing write warning: [$(cat "$CDIR/stderr")]"
 cmp -s "$CDIR/body-before" "$T/prbody" || fail "gateship-writefail: body changed despite edit failure"
+
+# --- scratch repository round trip: start, post/read a ruling, then ship ---
+reset_stub
+E2E="$T/cases/scratch-e2e"
+E2E_CHECKOUT="$E2E/checkout"
+E2E_ORIGIN="$E2E/origin.git"
+E2E_RUN="$E2E/run"
+E2E_WORKTREE="$E2E/worktree"
+E2E_BRANCH='e2e/7-scratch'
+mkdir -p "$E2E_CHECKOUT" "$E2E_RUN"
+git init --quiet -b main "$E2E_CHECKOUT" || fail 'scratch e2e: initialize checkout'
+git -C "$E2E_CHECKOUT" config user.name 'Switchyard test'
+git -C "$E2E_CHECKOUT" config user.email 'test@example.invalid'
+printf 'scratch repository fixture\n' >"$E2E_CHECKOUT/README.md"
+git -C "$E2E_CHECKOUT" add README.md
+git -C "$E2E_CHECKOUT" commit -qm 'scratch base'
+git init --quiet --bare "$E2E_ORIGIN" || fail 'scratch e2e: initialize origin'
+git -C "$E2E_CHECKOUT" remote add origin "$E2E_ORIGIN"
+git -C "$E2E_CHECKOUT" push --quiet -u origin main || fail 'scratch e2e: push base'
+git -C "$E2E_CHECKOUT" update-ref refs/remotes/origin/main HEAD
+printf 'Scratch-repo integration fixture.\n' >"$E2E/spec.md"
+printf 'Test workflow.\n' >"$E2E/workflow.md"
+printf 'refutes: P1 src/a.go:1\nThe finding is resolved for the scratch repository.\n' >"$E2E/ruling.md"
+rm -f "$T/e2e-comment.json"
+: >"$T/scratch-e2e"
+start_out="$(cd "$E2E_CHECKOUT" && FW_REPO=scratch/repo FW_RUN="$E2E_RUN" \
+  bash "$REAL_BIN/tkt-start" --run "$E2E_RUN" --repo scratch/repo --issue 7 \
+  --spec "$E2E/spec.md" --branch "$E2E_BRANCH" --worktree "$E2E_WORKTREE" \
+  --workflow-doc "$E2E/workflow.md" --closing 'Part of #7' --env 'E2E=1' 2>"$E2E/start.stderr")" \
+  || fail "scratch e2e: tkt-start failed: $start_out $(cat "$E2E/start.stderr")"
+E2E_STATE="$(find "$E2E_RUN" -maxdepth 1 -name '*.state' -print -quit)"
+[ -n "$E2E_STATE" ] || fail 'scratch e2e: tkt-start did not create ticket state'
+E2E_HEAD="$(git -C "$E2E_WORKTREE" rev-parse HEAD)"
+git -C "$E2E_WORKTREE" push --quiet origin "$E2E_BRANCH" || fail 'scratch e2e: push branch'
+printf '%s\n' "$E2E_HEAD" >"$T/prhead"
+printf 'P1 src/a.go:1 — scratch issue finding\n' >"$E2E/findings.md"
+for kv in "pr=7" "head=$E2E_HEAD" "reviewed=$E2E_HEAD" "findings=$E2E/findings.md" "fixopen=0" "round=0"; do
+  bash "$REAL_BIN/tkt-state" "$E2E_STATE" set "${kv%%=*}" "${kv#*=}" \
+    || fail "scratch e2e: set state ${kv%%=*}"
+done
+post_out="$(FW_REPO=scratch/repo bash "$REAL_BIN/post-ruling" 7 "$E2E/ruling.md" \
+  --repo scratch/repo --run "$E2E_RUN" 2>"$E2E/post.stderr")" \
+  || fail "scratch e2e: post-ruling failed: $post_out $(cat "$E2E/post.stderr")"
+grep -q 'RULING id=RULING-7-1 .*issuecomment-901' <<<"$post_out" \
+  || fail "scratch e2e: ruling was not posted and archived: $post_out"
+verify_rc=0
+verify_out="$(FW_REPO=scratch/repo bash "$TKT_VERIFY" "$E2E_STATE" \
+  --findings "$E2E/findings.md" --ruling 901 --verify-model fixture-verify \
+  2>"$E2E/verify.stderr")" || verify_rc=$?
+[ "$verify_rc" -eq 0 ] || fail "scratch e2e: tkt-verify could not read ruling: $verify_out $(cat "$E2E/verify.stderr")"
+grep -q '^TKT tkt-verify RULED ' <<<"$verify_out" || fail "scratch e2e: ruling did not close the finding: $verify_out"
+S="$E2E_STATE"; CDIR="$E2E"
+FW_REPO=scratch/repo
+export FW_REPO
+printf '0' >"$T/exitcodes"
+run_ship
+[ "$RC" -eq 0 ] || fail "scratch e2e: tkt-ship did not merge: $OUT $(cat "$CDIR/stderr")"
+expect_line1 'MERGED sha=' 'scratch e2e'
+grep -Fq -- '--repo scratch/repo' "$T/calls.log" \
+  || fail "scratch e2e: ship-pr did not receive the scratch repo: $(cat "$T/calls.log")"
+grep -Fq 'gh|pr merge 7 --repo scratch/repo' "$T/calls.log" \
+  || fail "scratch e2e: ship-pr did not merge the scratch PR: $(cat "$T/calls.log")"
+[ "$(grep -c '^gh|' "$T/calls.log" || true)" -gt 0 ] \
+  || fail 'scratch e2e: GitHub stub did not log any calls'
+if grep '^gh|' "$T/calls.log" | grep -v 'scratch/repo' >/dev/null; then
+  fail "scratch e2e: a GitHub call omitted the scratch repo: $(grep '^gh|' "$T/calls.log")"
+fi
+! grep -F 'aakshintala/fiber' "$T/calls.log" >/dev/null \
+  || fail "scratch e2e: a GitHub call reached the product repo: $(cat "$T/calls.log")"
+echo 'ok scratch-repo-start-ruling-read-and-ship'
 
 echo "tkt-ship: all cases passed"
