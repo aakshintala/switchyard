@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lane-model: choose a box lane's session model from quota headroom and live load.
-# Candidates: fiber/codex/gpt-6-luna:medium, fiber/opencode-go/muse-spark-1.3-contributor,
+# Candidates: openai/gpt-6-luna:medium, opencode-go/muse-spark-1.3-contributor,
 # and claude-haiku-5-5. muse/* needs --model-ruling and is not a candidate.
 # Usage: lane-model [--explain]   (prints '<model> <launcher>')
 # LANE_MODEL_QUOTA, LANE_MODEL_DELEGATE, and LANE_MODEL_CLAUDE override the probes.
@@ -102,9 +102,13 @@ box_delegate_ok = box_delegate_ok == "1"
 box_claude_ok = box_claude_ok == "1"
 explain = explain == "1"
 
+# Lanes run on the pi routes, not fiber/*: Fiber's command reviewer refuses
+# the steps a supervisor's steer names and the lane stalls (fiber#5350). Owner,
+# 2026-12-03: stay off Fiber while that bug is open. Restore the fiber/* ids
+# when it closes.
 candidates = [
-    ("fiber/codex/gpt-6-luna:medium", "codex", "muselaunch"),
-    ("fiber/opencode-go/muse-spark-1.3-contributor", "opencode-go", "muselaunch"),
+    ("openai/gpt-6-luna:medium", "codex", "muselaunch"),
+    ("opencode-go/muse-spark-1.3-contributor", "opencode-go", "muselaunch"),
     ("claude-haiku-5-5", "claude", "boxlaunch"),
 ]
 
@@ -215,13 +219,18 @@ rostered_claude_names = {
 }
 
 loads = {model: 0 for model, _provider, _launcher in candidates}
+# A lane launched on the Fiber route still loads the same model and quota.
+FIBER_ROUTES = {
+    "fiber/codex/gpt-6-luna:medium": "openai/gpt-6-luna:medium",
+    "fiber/opencode-go/muse-spark-1.3-contributor": "opencode-go/muse-spark-1.3-contributor",
+}
 seen_delegate_ids = set()
 seen_delegate_names = set()
 for row in delegate_rows + box_delegate_rows:
     if row.get("status") not in ("running", "idle"):
         continue
     session_id = row.get("id")
-    model = row.get("model")
+    model = FIBER_ROUTES.get(row.get("model"), row.get("model"))
     name = row.get("name")
     if not isinstance(session_id, str) or not isinstance(model, str) or model not in loads:
         continue
