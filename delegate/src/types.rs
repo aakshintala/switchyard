@@ -226,6 +226,7 @@ pub struct HostProfile {
     pub idle_ms: Option<Option<f64>>,
     pub tool_idle_ms: Option<Option<f64>>,
     pub muse_sandbox: Option<bool>,
+    pub no_fiber: Option<bool>,
 }
 
 #[derive(Debug, Clone)]

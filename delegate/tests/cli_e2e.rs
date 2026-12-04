@@ -374,6 +374,39 @@ fn run_rejects_missing_add_dir_before_starting_a_fiber_job() {
 }
 
 #[test]
+fn run_refuses_a_fiber_model_when_no_fiber_is_set() {
+    let e = Env::new("no-fiber-run");
+    let fiber_home = e.dir.join("fiber-home");
+    let out = e.delegate_env(
+        &["run", "--model", "fiber/codex/gpt-6-luna"],
+        Some("prompt"),
+        &[
+            ("DELEGATE_NO_FIBER", "1"),
+            ("FIBER_HOME", fiber_home.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "delegate: fiber/* routes are refused on this host (DELEGATE_NO_FIBER or host-profile noFiber): a fiber/* job does not carry the caller's environment"
+    );
+    assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
+    assert!(
+        !e.jobs_dir().exists(),
+        "a refused route must not launch a job"
+    );
+    assert!(
+        !fiber_home.exists(),
+        "the switch must refuse before hub access"
+    );
+}
+
+#[test]
 fn run_rejects_add_dir_for_non_fiber_models() {
     let e = Env::new("non-fiber-add-dir");
     let out = e.delegate(

@@ -248,6 +248,9 @@ fn decode_host_profile(raw: Option<&Value>) -> Result<HostProfile, String> {
     if let Some(b) = opt_bool(obj, "museSandbox", "host-profile")? {
         profile.muse_sandbox = Some(b);
     }
+    if let Some(b) = opt_bool(obj, "noFiber", "host-profile")? {
+        profile.no_fiber = Some(b);
+    }
     Ok(profile)
 }
 
@@ -788,6 +791,42 @@ mod tests {
         })
         .unwrap_err();
         assert!(e.to_string().contains("price.cacheWrite"));
+    }
+
+    #[test]
+    fn no_fiber_switch_decodes_absent_true_false_and_rejects_text() {
+        for (raw, expected) in [
+            (serde_json::json!({}), None),
+            (serde_json::json!({"noFiber": true}), Some(true)),
+            (serde_json::json!({"noFiber": false}), Some(false)),
+        ] {
+            let mut files = HashMap::new();
+            files.insert("/m.json".into(), MODELS_DEFAULT.into());
+            files.insert("/p.json".into(), raw.to_string());
+            let cfg = load_config(LoadConfigOpts {
+                models_path: "/m.json".into(),
+                host_profile_path: Some("/p.json".into()),
+                read_file: Some(reader(files)),
+            })
+            .unwrap();
+            assert_eq!(cfg.profile.no_fiber, expected, "{raw}");
+        }
+        let mut files = HashMap::new();
+        files.insert("/m.json".into(), MODELS_DEFAULT.into());
+        files.insert(
+            "/p.json".into(),
+            serde_json::json!({"noFiber": "yes"}).to_string(),
+        );
+        let err = load_config(LoadConfigOpts {
+            models_path: "/m.json".into(),
+            host_profile_path: Some("/p.json".into()),
+            read_file: Some(reader(files)),
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid config: host-profile.noFiber must be a boolean"
+        );
     }
 
     #[test]

@@ -254,6 +254,24 @@ pub(crate) fn check_resolved_model(config: &Config, model: &str) -> Result<Resol
     }
 }
 
+pub(crate) const NO_FIBER_REFUSAL: &str = "delegate: fiber/* routes are refused on this host (DELEGATE_NO_FIBER or host-profile noFiber): a fiber/* job does not carry the caller's environment";
+
+/// The no-fiber switch is on when `DELEGATE_NO_FIBER` is `1`, or the host profile has
+/// `noFiber: true`. Any other env value is off and does not override the profile.
+pub(crate) fn no_fiber_on(env: Option<&str>, profile: &crate::types::HostProfile) -> bool {
+    env == Some("1") || profile.no_fiber == Some(true)
+}
+
+/// Refuses a `fiber/*` model while the no-fiber switch is on. `run`, `resume` and
+/// `session start` call it before anything spawns or writes a record.
+pub(crate) fn check_fiber_allowed(model: &str, config: &Config) -> Result<(), Usage> {
+    let env = std::env::var("DELEGATE_NO_FIBER").ok();
+    if model.starts_with("fiber/") && no_fiber_on(env.as_deref(), &config.profile) {
+        return Err(Usage(NO_FIBER_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 /// The shared half of `run` and `resume`: stash the prompt, spawn the detached
 /// supervisor and wait for its first record. Returns the new job id. `Usage` means exit
 /// 2; `Done` means the reason is already on stderr, return the code.
@@ -603,6 +621,7 @@ fn run(args: &[String]) -> Result<i32, Usage> {
             return Ok(1);
         }
     };
+    check_fiber_allowed(model, &deps.config)?;
     let resolved = check_resolved_model(&deps.config, model)?;
     check_model_allowed(&deps.config, &resolved, model_ruling).or_else(usage)?;
     let add_dirs = add_directories(&kv, &resolved.backend)?;
@@ -709,6 +728,7 @@ fn resume(args: &[String]) -> Result<i32, Usage> {
     // `base_model_id` first so a suffixed Claude, pi or fiber id compares on its
     // base (#157); a bad level is a usage error of its own, not the allow-list.
     let model = flag(&kv, "--model").unwrap_or(&stored_model).to_string();
+    check_fiber_allowed(&model, &deps.config)?;
     if flag(&kv, "--model").is_some() {
         let stored_base = match base_model_id(&stored_model, &deps.config.models) {
             Ok(b) => b.to_string(),
@@ -1736,6 +1756,30 @@ mod tests {
             panic!("a zero --idle-ms must be a usage error");
         };
         assert_eq!(msg, "invalid --idle-ms 0");
+    }
+
+    #[test]
+    fn no_fiber_switch_is_on_for_env_one_or_profile_true_only() {
+        use crate::types::HostProfile;
+        let off = HostProfile::default();
+        let on = HostProfile {
+            no_fiber: Some(true),
+            ..HostProfile::default()
+        };
+        let off_profile = HostProfile {
+            no_fiber: Some(false),
+            ..HostProfile::default()
+        };
+        assert!(no_fiber_on(Some("1"), &off));
+        assert!(no_fiber_on(None, &on));
+        assert!(
+            no_fiber_on(Some("0"), &on),
+            "env 0 must not override profile true"
+        );
+        assert!(!no_fiber_on(None, &off));
+        assert!(!no_fiber_on(Some("0"), &off));
+        assert!(!no_fiber_on(Some("true"), &off));
+        assert!(!no_fiber_on(Some(""), &off_profile));
     }
 
     #[test]
