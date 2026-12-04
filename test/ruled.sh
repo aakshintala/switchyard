@@ -388,6 +388,32 @@ else
   fail "split-flag-refuses-a-bad-label (rc=$box_rc scp=$box_scp output=$box_out)"
 fi
 
+# --all-splits stamps each target lane's own newest report, in the
+# answers-report form lanecheck reads, so no lane's ask stays open behind
+# another's. The parent's own report is the oldest here, so its search must
+# skip the splits' inbox files that the ticket-wide pattern also matches.
+new_box_run all-asks
+box_line 5208 fiber-5208-build-0123abcd
+box_line 5208 fiber-5208-ui-build-89abcdef
+box_line 5208 fiber-5208-api-89abcdef
+printf 'STATUS: BLOCKED parent\n' >"$box_run/inbox/box-box-5208-20260101T000000Z-1-1.md"
+touch -t 202601010000 "$box_run/inbox/box-box-5208-20260101T000000Z-1-1.md"
+printf 'STATUS: BLOCKED ui\n' >"$box_run/inbox/box-box-5208-ui-20260101T010000Z-1-1.md"
+touch -t 202601010100 "$box_run/inbox/box-box-5208-ui-20260101T010000Z-1-1.md"
+printf 'STATUS: BLOCKED api\n' >"$box_run/fiber-5208-api-report.md"
+touch -t 202601010200 "$box_run/fiber-5208-api-report.md"
+run_box_case all-asks 5208 --all-splits
+markers=$(grep -o 'answers-report: [^ ]*' "$box_run"/rulings/* 2>/dev/null | sed 's/^answers-report: //' | sort)
+want=$(printf '%s\n' box-box-5208-20260101T000000Z-1-1.md box-box-5208-ui-20260101T010000Z-1-1.md \
+         fiber-5208-api-report.md | sort)
+if [ "$box_rc" -eq 0 ] && [ "$markers" = "$want" ] \
+    && [ -e "$box_run/inbox/read/box-box-5208-20260101T000000Z-1-1.md" ] \
+    && [ -e "$box_run/inbox/read/box-box-5208-ui-20260101T010000Z-1-1.md" ]; then
+  echo "ok split-all-splits-answers-each-lanes-report"
+else
+  fail "split-all-splits-answers-each-lanes-report (rc=$box_rc markers=$markers output=$box_out)"
+fi
+
 # --split and --all-splits together are refused before anything is archived.
 new_box_run both-flags
 box_line 5207 fiber-5207-build-0123abcd

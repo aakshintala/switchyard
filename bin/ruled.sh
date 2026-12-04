@@ -284,12 +284,12 @@ split_retired() {
         }
         END { exit !(cut != "" && ts <= cut) }' "$R/roster-done"
 }
-t_keys=(); t_lines=(); live_splits=()
+t_keys=(); live_splits=()
 if [ "$split_set" = 1 ]; then
-    t_keys+=("$split"); t_lines+=("$(lane_last "$split")")
+    t_keys+=("$split")
 elif [ "$all_splits" = 0 ]; then
     # The default: the parent lane only, as before splits existed.
-    t_keys+=(""); t_lines+=("$(lane_last "")")
+    t_keys+=("")
 else
     for l_key in $(printf '%s' "$lane_lines" | awk -F'\t' '$1 != "" && !seen[$1]++ { print $1 }'); do
         l_line=$(lane_last "$l_key")
@@ -302,10 +302,10 @@ else
     # route below exactly as before.
     parent_line=$(lane_last "")
     if [ -n "$parent_line" ] || [ "${#live_splits[@]}" -eq 0 ]; then
-        t_keys+=(""); t_lines+=("$parent_line")
+        t_keys+=("")
     fi
     for l_key in ${live_splits[@]+"${live_splits[@]}"}; do
-        t_keys+=("$l_key"); t_lines+=("$(lane_last "$l_key")")
+        t_keys+=("$l_key")
     done
 fi
 
@@ -351,45 +351,73 @@ fi
 #
 # A split's reports are its own: inbox-send names them <sender>-<stamp>-..., with
 # sender box-<n>-<label>, and its report file is fiber-<n>-<label>-report.md. A
-# ruling for one split answers only that split's newest report. Otherwise a
-# ruling answers the ticket's newest, as before; with --all-splits it also sees
-# each live split's report file, which the ticket-wide pattern does not match.
-if [ "$split_set" = 1 ]; then
-    report_srcs=("$R"/inbox/*-"$ticket"-"$split"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
-                 "$R"/inbox/read/*-"$ticket"-"$split"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
-                 "$R"/fiber-"$ticket"-"$split"-report.md)
+# ruling for one split answers only that split's newest report. A ruling with
+# no flag answers the ticket's newest, as before.
+#
+# With --all-splits the ruling reaches several lanes, and lanecheck checks each
+# lane's own report against the markers, so each target lane gets a marker for
+# its own newest report. The parent's search then skips the splits' inbox
+# files, which the ticket-wide pattern would otherwise match.
+#
+# lane_srcs KEY: set report_srcs to the report files of one lane (empty KEY for
+# the ticket-wide search a single parent ruling has always used).
+lane_srcs() {
+    if [ -n "$1" ]; then
+        report_srcs=("$R"/inbox/*-"$ticket"-"$1"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
+                     "$R"/inbox/read/*-"$ticket"-"$1"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
+                     "$R"/fiber-"$ticket"-"$1"-report.md)
+    else
+        report_srcs=("$R"/inbox/*-"$ticket"-*.md
+                     "$R"/inbox/read/*-"$ticket"-*.md
+                     "$R"/fiber-"$ticket"-report.md)
+    fi
+}
+# stamp_answered SKIP_RE: mark the newest of report_srcs as answered, skipping
+# paths that match the extended regex SKIP_RE (empty skips nothing).
+stamp_answered() {
+    local skip=${1:-'^$'} answered
+    answered=$(ls -t "${report_srcs[@]}" 2>/dev/null \
+                 | grep -v '/[a-z-]*session-[0-9a-f]\{8\}-' \
+                 | grep -v -e '-ruling-' -e '-grant-' | grep -Ev -e "$skip" | head -1)
+    if [ -n "$answered" ]; then
+        printf '\n<!-- answers-report: %s -->\n' "$(basename "$answered")" >> "$dest"
+        echo "answers: $(basename "$answered")"
+        # And move it out of the unread pile, because nothing else ever did. By
+        # 2026-11-06 run/inbox/ held 49 files, 26 of them long answered, so the
+        # count meant nothing and the live asks were invisible inside it -- which
+        # is how #4250 sat blocked for five hours with its report in plain sight.
+        # The glob above already searches read/, so a moved report still stamps.
+        #
+        # Only an inbox file moves. run/fiber-<n>-report.md is the path a Mac lane
+        # writes its report to and rewrites on its next report, so it is the lane's
+        # file, not a message in my pile -- filing it would move a file out from
+        # under its writer to clear a pile it was never in.
+        case "$answered" in
+          */inbox/read/*) : ;;
+          */inbox/*) mkdir -p "$R/inbox/read" && mv "$answered" "$R/inbox/read/" \
+               && echo "filed: $(basename "$answered") -> run/inbox/read/" ;;
+          *) : ;;
+        esac
+    else
+        echo "answers: no report found for $2 — lanecheck falls back to mtime" >&2
+    fi
+}
+if [ "$all_splits" = 0 ]; then
+    lane_srcs "$split"
+    stamp_answered "" "$ticket"
 else
-    report_srcs=("$R"/inbox/*-"$ticket"-*.md
-                 "$R"/inbox/read/*-"$ticket"-*.md
-                 "$R"/fiber-"$ticket"-report.md)
-    for l_key in ${live_splits[@]+"${live_splits[@]}"}; do
-        report_srcs+=("$R"/fiber-"$ticket"-"$l_key"-report.md)
+    split_re=$(printf '%s' "$lane_lines" | awk -F'\t' '$1 != "" && !seen[$1]++ { print $1 }' \
+                 | sed 's/\./\\./g' | paste -sd'|' -)
+    for l_key in "${t_keys[@]}"; do
+        lane_srcs "$l_key"
+        if [ -n "$l_key" ]; then
+            stamp_answered "" "$ticket-$l_key"
+        elif [ -n "$split_re" ]; then
+            stamp_answered "-$ticket-($split_re)-[0-9]{8}T[^/]*\$" "$ticket"
+        else
+            stamp_answered "" "$ticket"
+        fi
     done
-fi
-answered=$(ls -t "${report_srcs[@]}" 2>/dev/null \
-             | grep -v '/[a-z-]*session-[0-9a-f]\{8\}-' \
-             | grep -v -e '-ruling-' -e '-grant-' | head -1)
-if [ -n "$answered" ]; then
-    printf '\n<!-- answers-report: %s -->\n' "$(basename "$answered")" >> "$dest"
-    echo "answers: $(basename "$answered")"
-    # And move it out of the unread pile, because nothing else ever did. By
-    # 2026-11-06 run/inbox/ held 49 files, 26 of them long answered, so the
-    # count meant nothing and the live asks were invisible inside it -- which
-    # is how #4250 sat blocked for five hours with its report in plain sight.
-    # The glob above already searches read/, so a moved report still stamps.
-    #
-    # Only an inbox file moves. run/fiber-<n>-report.md is the path a Mac lane
-    # writes its report to and rewrites on its next report, so it is the lane's
-    # file, not a message in my pile -- filing it would move a file out from
-    # under its writer to clear a pile it was never in.
-    case "$answered" in
-      */inbox/read/*) : ;;
-      */inbox/*) mkdir -p "$R/inbox/read" && mv "$answered" "$R/inbox/read/" \
-           && echo "filed: $(basename "$answered") -> run/inbox/read/" ;;
-      *) : ;;
-    esac
-else
-    echo "answers: no report found for $ticket — lanecheck falls back to mtime" >&2
 fi
 
 # deliver_lane KEY LINE: deliver the archived ruling to one lane. KEY is a split
@@ -656,7 +684,7 @@ pushed=0
 final_rc=0
 for i in "${!t_keys[@]}"; do
     [ -z "${t_keys[$i]}" ] || echo "lane: $ticket-${t_keys[$i]} (split)"
-    deliver_lane "${t_keys[$i]}" "${t_lines[$i]}"
+    deliver_lane "${t_keys[$i]}" "$(lane_last "${t_keys[$i]}")"
     lane_rc=$?
     [ "$lane_rc" -le "$final_rc" ] || final_rc=$lane_rc
 done
