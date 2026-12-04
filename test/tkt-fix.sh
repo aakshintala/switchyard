@@ -1120,7 +1120,21 @@ if want ruling-range-prefix-longer; then
 fi
 
 if want ruling-range-prefix-shorter; then
-  run_ruling_no_match_row ruling-range-prefix-shorter 'P2 fix.txt:2-4 — b' 'P2 fix.txt:2'
+  setup_case ruling-range-prefix-shorter
+  printf 'P2 fix.txt:2-4 — b\n' >"$CDIR/findings.md"
+  bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+  write_ruling_comment 99 'refutes: P2 fix.txt:2'
+  run_rc=0
+  out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
+  [ "$run_rc" = 2 ] || fail "ruling-range-prefix-shorter exited $run_rc, want 2: $out $(cat "$T/stderr")"
+  grep -Fq 'TKT tkt-fix RULING-REFUSED reason=all-refuted comment=99' <<<"$out" \
+    || fail "ruling-range-prefix-shorter did not refuse as all-refuted: $out"
+  expected_hint="tkt-verify $(printf '%q' "$S") --findings $(printf '%q' "$CDIR/findings.md") --ruling 99"
+  grep -Fxq "$expected_hint" <<<"$out" \
+    || fail "ruling-range-prefix-shorter did not direct the closed finding to tkt-verify: $out"
+  ! grep -q '^job|' "$T/calls.log" || fail "ruling-range-prefix-shorter dispatched a fix job"
+  [ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.start 2>/dev/null || true)" ] \
+    || fail "ruling-range-prefix-shorter wrote fix_round.1.start"
 fi
 
 if want ruling-ambiguous-prefix; then
@@ -1136,7 +1150,7 @@ setup_case ruling-prefix
 printf 'P2 a.sh:12 — x\n' >"$CDIR/findings.md"
 bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
 write_ruling_comment 99 'refutes: P2 a.sh:1'
-expect_ruling_refused ruling-prefix no-match 99
+expect_ruling_refused ruling-prefix all-refuted 99
 fi
 
 if want ruling-bad-refutes-bare; then
