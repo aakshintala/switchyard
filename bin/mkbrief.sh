@@ -3,6 +3,9 @@
 # PI=1 (with TKT=1): the pi/muse RPC lane template, template-pi.md in lib/.
 # TKT=1: state-mode brief from template-tkt.md in lib/ plus run/fiber-<issue>-extra.md; CLOSING fills __CLOSING__ (default "Resolves #<n>").
 # RUN_DIR and TPL_DIR override the run and template directories (tests).
+# SPLIT=<label>: a split sub-lane's brief (tkt-start --split). Its Start line runs
+# in <run>/fiber-<issue>-<label> with the parent's spec and --split <label>, so the
+# launch record boxlaunch writes from it admits the split's tkt-* calls (#2348).
 set -euo pipefail
 script_path=$0
 while [ -L "$script_path" ]; do
@@ -13,7 +16,13 @@ done
 script_dir=$(cd "$(dirname "$script_path")" && pwd)
 T=${TPL_DIR:-$script_dir}; n=$1; br=$2
 R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
-out=$R/fiber-${TAG:-$n}-orchestrator-brief.md
+# The same label rule as tkt-start --split.
+if [ -n "${SPLIT+x}" ]; then
+  case "$SPLIT" in
+    ""|*[[:space:]]*) echo "SPLIT needs a non-blank label with no whitespace or newline" >&2; exit 2 ;;
+  esac
+fi
+out=$R/fiber-${TAG:-$n}${SPLIT:+-$SPLIT}-orchestrator-brief.md
 FW_REPO_VALUE=${FW_REPO:-aakshintala/fiber}
 REPO=$FW_REPO_VALUE
 CHECKOUT=${FW_CHECKOUT:-$HOME/work/fiber}
@@ -61,6 +70,9 @@ if git -C "$CHECKOUT" cat-file -e "origin/main:$br" 2>/dev/null; then
   exit 2
 fi
 other=$(git -C "$CHECKOUT" worktree list --porcelain | awk '/^worktree /{print $2}' | grep -E "/$n-[^/]*$" | grep -vx "$WORKTREES/$br" || true)
+# A split runs beside its parent's worktree; only another worktree whose name
+# carries the same label is a second worktree for this split.
+[ -n "${SPLIT:-}" ] && other=$(printf '%s\n' "$other" | awk -F/ -v s="$SPLIT" 'NF && index($NF, s)' || true)
 [ -z "${TAG:-}" ] && [ -n "$other" ] && { echo "#$n already has a worktree at $other; pass its branch, or remove it first" >&2; exit 2; }
 # Every path the notes name must exist on origin/main unless its line says it is new (SKIP_PATHS=1 skips; tests).
 # Two greps, not one: the first takes a path with its WHOLE extension, the
@@ -85,7 +97,13 @@ if [ "${TKT:-}" = 1 ]; then
   # and a lane briefed without one still gets a real rule rather than a blank.
   [ -s "$R/fiber-$n-extra.md" ] || printf '%s\n' 'Time-dependent behaviour is tested under an injected clock; no test reads or sleeps on the real clock, and a test advances a fake clock only after a signal that the code under test is waiting on it (docs/testing.md "Waits and timeouts").' > "$R/fiber-$n-extra.md"
   printf '%s\n' "Ticket #$n. Read it with gh issue view $n. Closing line: $closing." > "$R/fiber-$n-spec.md"
-  fill="s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g; s|__REPO__|$repo_esc|g; s|__CHECKOUT__|$checkout_esc|g"
+  split_fill=""
+  if [ -n "${SPLIT:-}" ]; then
+    split_esc=$(printf '%s' "$SPLIT" | sed 's/[\\&|]/\\&/g')
+    # Before the general fill: the split's run and state; the spec stays the parent's.
+    split_fill="s|--run __RUN__ |--run __RUN__/fiber-__N__-$split_esc --split $split_esc |; s|State file __RUN__/fiber-__N__\.state|State file __RUN__/fiber-__N__-$split_esc/fiber-__N__.state|; "
+  fi
+  fill="${split_fill}s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g; s|__REPO__|$repo_esc|g; s|__CHECKOUT__|$checkout_esc|g"
 else
   echo "no TKT=1: pass TKT=1 (with PI=1 for a muse lane)." >&2
   exit 2
