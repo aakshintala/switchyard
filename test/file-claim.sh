@@ -958,6 +958,12 @@ out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --workt
 [ "$out" = "$(printf 'GRANT sub/b.txt exists\nfile-claim: 1 granted, 0 refused')" ] || fail "file under own directory row at cap: $out"
 [ "$(claims_blob "$R" | grep -c '^')" = "5" ] || fail "file under own directory row adds no row"
 
+# A --plan-file entry naming a directory without a slash is claimed as given.
+R="$(fresh)"
+PLAN_BARE="$(make_plan bare-dir.md sub)"
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4226 --plan-file "$PLAN_BARE" --worktree t:dG --repo test/repo 2>/dev/null)" || fail "plan-file bare directory exits 0"
+[ "$(claims_blob "$R" | cut -f1)" = "sub" ] || fail "plan-file bare directory is not normalized: $(claims_blob "$R")"
+
 # a call that would cross the cap refuses every new grant path in the call.
 R="$(fresh)"
 FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo g1 g2 g3 >/dev/null 2>&1 || fail "setup 3 grants"

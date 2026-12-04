@@ -519,8 +519,9 @@ cmd_claim() {
   # Fetch both tips here so reap can reuse this workdir and the same snapshots.
   if ! main_tip="$(fetch_main_tip "$remote")"; then die 2 "cannot reap claims before claim"; fi
   if ! tip="$(fetch_claim_tip "$remote")"; then die 2 "cannot reap claims before claim"; fi
-  # A bare path naming a directory on main is stored as dir/, so it covers its files.
-  if [ "${#requested_paths[@]}" -gt 0 ]; then
+  # A bare --grant or --paths path naming a directory on main is stored as dir/,
+  # so it covers its files. --plan-file and --diff paths are claimed as given.
+  if [ "${#requested_paths[@]}" -gt 0 ] && [ "${CLAIM_PATHS_FROM_ARGS:-0}" = 1 ]; then
     git -C "$W" ls-tree -r -d -z --name-only "$main_tip" >"$W/main-dirs" 2>"$W/ls-tree.err" \
       || die 2 "cannot list main at $main_tip: $(cat "$W/ls-tree.err")"
     printf '%s\n' "${requested_paths[@]}" >"$W/requested-paths"
@@ -989,6 +990,8 @@ main() {
       [ -n "$mode" ] || usage
       if [ -z "$worktree" ]; then worktree="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'unknown'):$(pwd)"; fi
       valid_field "$worktree" || usage
+      CLAIM_PATHS_FROM_ARGS=0
+      if [ -z "$plan_file" ] && [ -z "$diff_worktree" ]; then CLAIM_PATHS_FROM_ARGS=1; fi
       if [ -n "$plan_file" ]; then
         # --plan-file takes exactly one plan; only its Files writes are claimed.
         [ "${#paths[@]}" -eq 0 ] && [ -z "$diff_worktree" ] || usage
