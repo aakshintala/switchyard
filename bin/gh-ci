@@ -10,6 +10,7 @@
 # check run on the head after --no-jobs-after; 124: verdict means a required
 # check is pending now (no wait); wait means the wait timed out with checks still pending.
 # A wait with --job exits 5 when the named job was skipped: it is no answer.
+# 6: a GitHub rate limit outside wait; the stderr line names the reset time.
 # --no-jobs-after <min> (default off; 0 or unset GH_CI_NO_JOBS_AFTER): a required
 # name with no check run after a positive bound exits 4. A job behind needs: may
 # not get a check run until upstream jobs finish; raise the bound for such
@@ -22,8 +23,11 @@
 # Every gh call goes through gh_call (bin/lib/gh-call.sh): it is logged to
 # ~/.cache/agents/gh-calls.log (read it with gh-calls), and a call that hits a
 # GitHub rate limit sleeps until the reset plus a random 0-120 s jitter, then
-# retries once. A rate-limited read is never a red result. In wait, the
-# backoff counts against --timeout like the poll sleeps, and stops at it.
+# retries once, but only in wait (and wait --run): there the backoff counts
+# against --timeout like the poll sleeps, and stops at it, and a rate-limited
+# read is never a red result. Every other subcommand has no timeout, so on a
+# rate limit it fails fast: one stderr line naming the limit and its reset time
+# in UTC, no sleep, exit 6.
 set -euo pipefail
 self="$0"
 case "$self" in */*) ;; *) self="$(command -v "$self")" ;; esac
@@ -41,6 +45,9 @@ trap 'rm -f "$GH_CALL_SLEPT"' EXIT
 exec 9>&2
 # shellcheck disable=SC2034
 GH_CALL_NOTE_FD=9
+# one-shot subcommands fail fast on a rate limit; cmd_wait clears this
+GH_CALL_FAIL_FAST=$$
+trap 'exit "$RATE_LIMIT_RC"' USR1
 
 # backoff_charge: inside a wait, add the seconds the rate-limit backoff slept
 # to the caller's $slept, and give the next gh calls what is left of $timeout
@@ -57,6 +64,7 @@ usage() {
   echo "       gh-ci wait <pr> [--timeout <s>] [--fail-fast] [--no-jobs-after <min>] [--job <name> | --run <id>] | panics [<tail-lines>] (reads log from stdin)" >&2
   echo "       --no-jobs-after is off by default (GH_CI_NO_JOBS_AFTER); exit 4 needs an explicit bound" >&2
   echo "       wait --job exits 5 when the named job was skipped (no answer)" >&2
+  echo "       6: a rate limit hit outside wait (no wait there; the stderr line names the reset time)" >&2
   echo "       every GitHub subcommand takes --repo OWNER/NAME (overrides GH_CI_REPO and the checkout's origin)" >&2
   echo "       verdict judges required checks against the default branch; wait <pr> reads the PR's own base" >&2
   echo "       124 from verdict means a required check is pending now (nothing waited); from wait it means the wait timed out with checks still pending" >&2
@@ -66,6 +74,7 @@ usage() {
 CONFLICT_RC=3
 NO_START_RC=4
 SKIPPED_JOB_RC=5
+RATE_LIMIT_RC=6
 
 # head_state <pr>: prints "<full head SHA> <merge state>", the merge state in
 # the upper case of the GraphQL mergeStateStatus (REST mergeable_state, upper-cased).
@@ -856,6 +865,8 @@ cmd_wait() {
   fi
   [ -z "${pr_opt:-$pr}" ] || gh_call_ref "pr=${pr_opt:-$pr}"
   local interval="${GH_CI_INTERVAL:-120}"
+  # shellcheck disable=SC2034 # wait backs off within --timeout instead
+  GH_CALL_FAIL_FAST=""
   if [ -n "$run" ]; then
     wait_run "${pr_opt:-$pr}" "$run" "$timeout" "$interval"
     return $?

@@ -30,6 +30,11 @@
 #   GH_CALL_SLEPT    a file holding the seconds the backoff has slept since
 #                    the caller last took them with gh_call_slept_take; the
 #                    budget counts against it (optional)
+#   GH_CALL_FAIL_FAST a pid: on a rate limit, print one line naming the limit
+#                    and its reset time in UTC, send SIGUSR1 to that pid (the
+#                    caller traps it and exits), and neither sleep nor retry.
+#                    For a tool with no timeout, whose caller must not sit
+#                    silent for up to an hour.
 #   GH_CALL_NOTE_FD  the fd for the waiting line (default 2), so a call site
 #                    that drops stderr still shows it
 # Test hooks only: GH_CALL_TEST_LOG replaces the log path; GH_CALL_TEST_JITTER
@@ -90,6 +95,9 @@ gh_call_note() {
   { printf '%s: %s\n' "${GH_CALL_TOOL:-gh-call}" "$1" >&"${GH_CALL_NOTE_FD:-2}"; } 2>/dev/null || true
 }
 
+# gh_call_utc <epoch>: HH:MM:SSZ.
+gh_call_utc() { date -u -r "$1" "+%H:%M:%SZ" 2>/dev/null || date -u -d "@$1" "+%H:%M:%SZ" 2>/dev/null || echo "epoch $1"; }
+
 gh_call_jitter() {
   local j="${GH_CALL_TEST_JITTER:-}"
   if [[ "$j" =~ ^[0-9]{1,9}$ ]]; then
@@ -110,19 +118,25 @@ gh_call_backoff() {
   if grep -qiE 'secondary rate limit' <<<"$text"; then
     base=60
     if [[ "$text" =~ [Rr]etry-[Aa]fter:[[:space:]]*([0-9]{1,6}) ]]; then base=$((10#${BASH_REMATCH[1]})); fi
-    why="secondary rate limit, Retry-After ${base}s"
+    utc=$(gh_call_utc $((now + base)))
+    why="secondary rate limit, retry at $utc"
   elif grep -qiE 'API rate limit exceeded|x-ratelimit-remaining:[[:space:]]*0([^0-9]|$)' <<<"$text"; then
     case "$text" in *GraphQL*) kind=graphql;; esac
     gh_call_log api rate_limit
     reset=$(gh api rate_limit --jq ".resources.$kind.reset" 2>/dev/null) || reset=""
     if [[ "$reset" =~ ^[0-9]{1,12}$ ]]; then
       base=$((10#$reset - now)); [ "$base" -ge 0 ] || base=0
-      utc=$(date -u -r "$reset" '+%H:%M:%SZ' 2>/dev/null || date -u -d "@$reset" '+%H:%M:%SZ' 2>/dev/null) || utc="+${base}s"
+      utc=$(gh_call_utc "$reset")
       why="$kind limit resets at $utc"
     else
-      base=60; why="$kind limit, reset time unreadable"
+      base=60; why="$kind limit, reset time unreadable; retry after $(gh_call_utc $((now + base)))"
     fi
   else
+    return 1
+  fi
+  if [ -n "${GH_CALL_FAIL_FAST:-}" ]; then
+    gh_call_note "GitHub API rate limit ($why); not waiting: rerun after the reset"
+    kill -USR1 "$GH_CALL_FAIL_FAST" 2>/dev/null || true
     return 1
   fi
   [ "$base" -le 3600 ] || base=3600

@@ -2257,6 +2257,31 @@ OUT="$(gh() { gh_rl_run "$@"; }; export -f gh gh_rl_run; export RL_PRIMARY; bash
 [ "$CODE" = "124" ] || fail "--run backoff past the timeout exits 124 (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
 [ "$(cat "$T/state/sleeps.txt")" = 50 ] || fail "--run backoff sleeps the 50 s timeout: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
 
+# one-shot subcommands have no timeout: on a rate limit they fail fast with 6,
+# one stderr line naming the limit and its reset time in UTC, and no sleep
+for sub in snapshot verdict failures; do
+  reset_state
+  set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+  reset_at=$(( $(date +%s) + 1800 ))
+  echo "$reset_at" >"$T/state/rate-reset"
+  utc=$(date -u -r "$reset_at" '+%H:%M:%SZ' 2>/dev/null || date -u -d "@$reset_at" '+%H:%M:%SZ')
+  for i in $(seq 1 5); do echo "$RL_PRIMARY"; done >"$T/state/rate-limited"
+  case "$sub" in
+    snapshot) args=(snapshot 7);;
+    verdict) args=(verdict main);;
+    failures) args=(failures --pr 7);;
+  esac
+  OUT="$(bash "$GHCI" "${args[@]}" 2>"$T/stderr.txt")"; CODE=$?
+  [ "$CODE" = 6 ] || fail "$sub: a rate limit exits 6 (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
+  [ ! -e "$T/state/sleeps.txt" ] || fail "$sub: a rate limit never sleeps: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
+  [ "$(grep -c '^gh-ci: GitHub API rate limit' "$T/stderr.txt")" = 1 ] || fail "$sub: one rate-limit line: [$(cat "$T/stderr.txt")]"
+  grep -q "^gh-ci: GitHub API rate limit (core limit resets at $utc); not waiting" "$T/stderr.txt" \
+    || fail "$sub: the line names the limit and its reset in UTC: [$(cat "$T/stderr.txt")]"
+  [ "$(grep -c '^gh api repos/' "$T/state/gh-args.txt")" = 1 ] || fail "$sub: stops after the rate-limited call: [$(cat "$T/state/gh-args.txt")]"
+  ! grep -q '^head: \|^CI: \|^RED\|^GREEN\|^NOT' <<<"$OUT" || fail "$sub: prints no verdict on a rate limit: [$OUT]"
+done
+
+
 # an error that is no rate limit never backs off (covered too by the failed
 # head read case above: it sleeps the interval once)
 reset_state
