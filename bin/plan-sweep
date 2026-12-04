@@ -81,7 +81,7 @@ add_unresolved() {
   case "$SEEN_UNRESOLVED" in *"|$key|"*) return 0 ;; esac
   SEEN_UNRESOLVED="$SEEN_UNRESOLVED$key|"
   if [ "$1" = path ] && [ "${CUR_SEC:-}" = files ] && [ "${CUR_FILES_ENTRY:-0}" = 1 ]; then
-    suffix="$suffix: add (new) to the line if this PR creates it"
+    suffix="$suffix: $_plan_unresolved_new_hint"
   fi
   UNRESOLVED="${UNRESOLVED}unresolved $1: $2$suffix"$'\n'
 }

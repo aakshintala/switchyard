@@ -182,7 +182,7 @@ check_path() {
     case "$TOPLIST" in *"|$seg|"*) ;; *) return 0 ;; esac
   fi
   if [ "$CUR_SEC" = files ] && [ "$CUR_FILES_ENTRY" = 1 ]; then
-    missing_hint=": add (new) to the line if this PR creates it"
+    missing_hint=": $_plan_unresolved_new_hint"
   fi
   if ! seen "m:$p"; then
     problem "missing path: $p (line $CUR_LN): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it$missing_hint"

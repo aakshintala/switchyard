@@ -18,14 +18,14 @@
 #   portre: a variable (not a function); expand_token reads it.
 
 portre=':[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$'
+_plan_file_extensions='rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap'
 
 # is_path TOKEN: no spaces, and a `/` or a known extension
 is_path() {
   case "$1" in
     *" "*) return 1 ;;
-    */*|*.rs|*.md|*.toml|*.lua|*.json|*.sh|*.yml|*.yaml|*.lock|*.txt|*.snap) return 0 ;;
   esac
-  return 1
+  [[ $1 == */* || $1 =~ \.($_plan_file_extensions)$ ]]
 }
 
 # is_symbol_shape TOKEN: true when TOKEN is an identifier or a `::` path of identifiers.
@@ -101,6 +101,7 @@ _plan_read_mark='\(read\)'
 # The new mark plan-check reads: the word `new` or `new-confirmed` on the line
 # outside backticks. plan_records and the Files reader share it.
 _plan_new_word='(^|[^a-z0-9_])new(-confirmed)?([^a-z0-9_]|$)'
+_plan_unresolved_new_hint='add (new) to the line if this PR creates it'
 
 # AWK helper shared by plan_records and the Files pathspec reader. The first
 # token of an entry is unconditional; later tokens must look like relative paths.
@@ -109,7 +110,7 @@ _plan_files_path_awk='
     if (t ~ /^\// || t ~ /[ <>]/) return 0
     p = t
     sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
-    return (p ~ /\// || p ~ /\.(rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap)(::.*)?$/)
+    return (p ~ /\// || p ~ /\.('"$_plan_file_extensions"')(::.*)?$/)
   }
 '
 
@@ -158,12 +159,11 @@ _plan_plain() {
   if [ "$CUR_SEC" = files ] && [ "${CUR_FILES_ENTRY:-0}" != 1 ]; then
     case "$p" in /*) return 0 ;; esac
   fi
-  case "$p" in
-    *.rs::*|*.md::*|*.toml::*|*.lua::*|*.json::*|*.sh::*|*.yml::*|*.yaml::*|*.lock::*|*.txt::*|*.snap::*)
-      "$fn" path "${p%%::*}"
-      "$fn" symbol "${p#*::}"
-      return 0 ;;
-  esac
+  if [[ $p =~ \.($_plan_file_extensions):: ]]; then
+    "$fn" path "${p%%::*}"
+    "$fn" symbol "${p#*::}"
+    return 0
+  fi
   if [ "$CUR_SEC" = files ] && [ "${CUR_FILES_ENTRY:-0}" = 1 ]; then
     "$fn" path "$p"
     return 0

@@ -4,11 +4,22 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CHECK="$SCRIPT_DIR/../bin/plan-check"
+# shellcheck source=../bin/lib/plan-tokens.sh
+. "$SCRIPT_DIR/../bin/lib/plan-tokens.sh"
 
 fail() {
   echo "FAIL: $1" >&2
   exit 1
 }
+
+# A slash-prefixed token after a Files entry is not expanded as a path.
+token_calls=""
+capture_expansion() { token_calls="$token_calls$1:$2"$'\n'; }
+CUR_SEC=files
+CUR_FILES_ENTRY=0
+expand_token "/reload" capture_expansion
+[ -z "$token_calls" ] || fail "slash command outside a Files entry path is ignored"
+unset CUR_SEC CUR_FILES_ENTRY
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/test-plan-check.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
