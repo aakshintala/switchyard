@@ -437,8 +437,9 @@ check_task_gates() {
 }
 
 # A literal /tmp path: /tmp at a word boundary, not part of a longer path or an
-# expansion such as ${TMPDIR:-/tmp}. /tmp is a shared per-user tmpfs quota.
-TMP_RE='(^|[^[:alnum:]_./}$-])/tmp([^[:alnum:]_]|$)'
+# expansion. A fallback such as ${TMPDIR:-/tmp} is refused too: it lands in /tmp when
+# TMPDIR is unset. /tmp is a shared per-user tmpfs quota.
+TMP_RE='(^|[^[:alnum:]_./}$])/tmp([^[:alnum:]_]|$)'
 
 # check_tmp_paths: refuse a literal /tmp path in the `## Gate` section, a task
 # gate, or a fenced shell script (no info string, or sh, bash, shell or zsh).
