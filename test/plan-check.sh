@@ -420,4 +420,19 @@ expect_problems "brace-group task gate is refused" \
   "$(mkplan task_gate_brace '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Add a test in `src/lib.rs`.\n   Gate: `{ bash test/run; }`\n\n## Gate\n`bash test/run`\n')" \
   'task 1 (line 9): runs the project\x27s full check script without a configured narrowing argument: bash test/run'
 
+# A literal /tmp path in a gate or a fenced script is refused (#2339).
+expect_problems "Gate with a literal /tmp path is refused" \
+  "$(mkplan tmp_gate '## Files\n- `src/lib.rs`\n\n## Gate\n`bash test/run --out /tmp/x`\n')" \
+  'Gate (line 8): names a literal /tmp path; use $TMPDIR instead: `bash test/run --out /tmp/x`'
+expect_problems "task gate with a literal /tmp path is refused" \
+  "$(mkplan tmp_task '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Add a test in `src/lib.rs`.\n   Gate: `cd /tmp && bash test/one.sh`\n\n## Gate\n`bash test/run`\n')" \
+  'task 1 (line 9): gate names a literal /tmp path; use $TMPDIR instead: cd /tmp && bash test/one.sh'
+expect_problems "fenced script with a literal /tmp path is refused" \
+  "$(mkplan tmp_script '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Sweep `src/lib.rs`:\n```bash\nmkdir -p /tmp/sweep\n```\n')" \
+  'script (line 10): names a literal /tmp path; use $TMPDIR instead: mkdir -p /tmp/sweep'
+expect_clean "TMPDIR expansions pass in gates and scripts" \
+  "$(mkplan tmp_var '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Sweep `src/lib.rs`.\n   Gate: `bash test/run --since abc --out ${TMPDIR}/x`\n```sh\nmkdir -p \"$TMPDIR/sweep\" \"${TMPDIR:-/tmp}/y\" /srv/lanes/tmp /tmpfoo\n```\n\n## Gate\n`bash test/run --out $TMPDIR/x`\n')"
+expect_clean "/tmp in prose and a text fence passes" \
+  "$(mkplan tmp_prose '## Files\n- `src/lib.rs`\n\n## Rulings\nThe box mounts /tmp as a tmpfs.\n```text\nDisk quota exceeded under /tmp/x\n```\n')"
+
 echo "plan-check: all cases passed"
