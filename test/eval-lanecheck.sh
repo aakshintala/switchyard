@@ -68,7 +68,7 @@ export BOX_SSH="$T/stub/ssh" FW_DELEGATE="$T/stub/delegate" \
   FW_BOXSTALE="$T/stub/boxstale" DELEGATE_JOBS_DIR="$T/jobs" \
   FW_SKIP_SAMPLER_CHECK=1 FW_CLAUDE_AGENTS_TIMEOUT=5
 
-mkdir -p "$T/run-live" "$T/run-missing" "$T/run-empty"
+mkdir -p "$T/run-live" "$T/run-missing" "$T/run-empty" "$T/run-unstarted"
 for run in "$T/run-live" "$T/run-missing" "$T/run-empty"; do
   : >"$run/roster"
   : >"$run/roster-done"
@@ -76,8 +76,8 @@ done
 old="$(date -u -v-3H '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d '3 hours ago' '+%Y-%m-%dT%H:%M:%SZ')"
 printf '%s\t7\tmac\tfiber-7-build\n' "$old" >"$T/run-live/roster"
 printf '%s\t7\tmac\tfiber-7-plan\n' "$old" >"$T/run-missing/roster"
-printf '07 scratch/repo %s\n08 scratch/repo %s\n09 scratch/repo %s\n' \
-  "$T/run-live" "$T/run-missing" "$T/run-empty" >"$T/pairs"
+printf '07 scratch/repo %s\n08 scratch/repo %s\n09 scratch/repo %s\n10 scratch/repo %s\n' \
+  "$T/run-live" "$T/run-missing" "$T/run-empty" "$T/run-unstarted" >"$T/pairs"
 
 out="$T/eval.out"
 rc=0
@@ -86,6 +86,7 @@ bash "$bin/eval-lanecheck" "$T/pairs" >"$out" 2>&1 || rc=$?
 grep -q '^07-LIVE 7 mac fiber-7-build ' "$out" || fail "live mirror is pair-prefixed: $(cat "$out")"
 grep -q '^08-MISSING 7 mac fiber-7-plan ' "$out" || fail "missing mirror is pair-prefixed: $(cat "$out")"
 ! grep -q '^09-' "$out" || fail "empty mirror prints no list rows: $(cat "$out")"
+! grep -q '^10-' "$out" || fail "mirror with no roster prints nothing: $(cat "$out")"
 [ "$(grep -c '^-- ' "$out")" -eq 1 ] || fail "one combined summary follows the list: $(cat "$out")"
 grep -q '^-- 2 roster entries, 0 tickets and 0 sessions retired, 1 missing$' "$out" \
   || fail "combined summary adds mirror counts: $(cat "$out")"
@@ -111,4 +112,10 @@ grep -q 'refusing non-empty inbox' "$T/refuse.out" || fail "refusal names the in
 [ -d "$T/run-empty/inbox" ] && [ -f "$T/run-empty/inbox/report.md" ] \
   || fail "refusal preserves the non-empty inbox"
 
+
+printf '07 scratch/repo %s\n' "$T/no-such-run" >"$T/pairs-absent"
+rc=0
+bash "$bin/eval-lanecheck" --link-inbox "$T/pairs-absent" "$T/combined2" >"$T/absent.out" 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "absent run directory is refused (rc=$rc): $(cat "$T/absent.out")"
+[ ! -e "$T/no-such-run" ] || fail "absent run directory is not created"
 echo 'ok eval-lanecheck-aggregates-mirrors-and-links-inboxes'

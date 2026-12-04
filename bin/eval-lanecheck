@@ -48,8 +48,14 @@ read_pairs() {
   }
 }
 
+run_inbox() {
+  local run_abs
+  run_abs="$(cd "${runs[$1]}" && pwd -P)" || return 2
+  printf '%s/inbox\n' "$run_abs"
+}
+
 link_inboxes() {
-  local combined="$1" combined_abs run_abs inbox first i
+  local combined="$1" combined_abs inbox first i
   mkdir -p "$combined" || {
     echo "eval-lanecheck: cannot create combined inbox: $combined" >&2
     return 2
@@ -59,12 +65,11 @@ link_inboxes() {
   # Check every destination before changing any of them, so a refusal cannot
   # leave only part of the mirrors linked.
   for i in "${!runs[@]}"; do
-    mkdir -p "${runs[$i]}" || {
-      echo "eval-lanecheck: cannot create run directory: ${runs[$i]}" >&2
+    [ -d "${runs[$i]}" ] || {
+      echo "eval-lanecheck: no run directory: ${runs[$i]}" >&2
       return 2
     }
-    run_abs="$(cd "${runs[$i]}" && pwd -P)" || return 2
-    inbox="$run_abs/inbox"
+    inbox="$(run_inbox "$i")" || return 2
     if [ "$inbox" = "$combined_abs" ]; then
       echo "eval-lanecheck: combined directory cannot be a run inbox: $inbox" >&2
       return 2
@@ -86,8 +91,7 @@ link_inboxes() {
   done
 
   for i in "${!runs[@]}"; do
-    run_abs="$(cd "${runs[$i]}" && pwd -P)" || return 2
-    inbox="$run_abs/inbox"
+    inbox="$(run_inbox "$i")" || return 2
     if [ -L "$inbox" ]; then
       rm "$inbox" || return 2
     elif [ -d "$inbox" ]; then
@@ -115,7 +119,7 @@ read_pairs "$pairs_file" || exit $?
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/eval-lanecheck.XXXXXX")" || exit 2
 trap 'rm -rf "$tmpdir"' EXIT
 entries=0; retired_tickets=0; retired_sessions=0; missing=0
-has_summary=0; worst_status=0
+has_summary=0; worst_status=0; stale_warning=
 summary_re='^-- ([0-9]+) roster entries, ([0-9]+) tickets and ([0-9]+) sessions retired, ([0-9]+) missing$'
 
 for i in "${!pairs[@]}"; do
@@ -131,12 +135,17 @@ for i in "${!pairs[@]}"; do
       retired_tickets=$((retired_tickets + BASH_REMATCH[2]))
       retired_sessions=$((retired_sessions + BASH_REMATCH[3]))
       missing=$((missing + BASH_REMATCH[4]))
+    elif [[ $line == "no roster at "* ]]; then
+      : # a pair whose run has not started has nothing to report
+    elif [[ $line == "warn  delegate binary is stale:"* ]]; then
+      [ -n "$stale_warning" ] || stale_warning="$line"
     elif [ -n "$line" ]; then
       printf '%s-%s\n' "$pair" "$line"
     fi
   done <"$output"
 done
 
+[ -z "$stale_warning" ] || printf '%s\n' "$stale_warning"
 if [ "$has_summary" -eq 1 ]; then
   printf -- '-- %s roster entries, %s tickets and %s sessions retired, %s missing\n' \
     "$entries" "$retired_tickets" "$retired_sessions" "$missing"
