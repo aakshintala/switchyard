@@ -81,12 +81,13 @@ printf '07 scratch/repo %s\n08 scratch/repo %s\n09 scratch/repo %s\n10 scratch/r
 
 out="$T/eval.out"
 rc=0
-bash "$bin/eval-lanecheck" "$T/pairs" >"$out" 2>&1 || rc=$?
+FW_SKIP_SAMPLER_CHECK=0 bash "$bin/eval-lanecheck" "$T/pairs" >"$out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail "MISSING lane sets combined exit to 1 (rc=$rc): $(cat "$out")"
 grep -q '^07-LIVE 7 mac fiber-7-build ' "$out" || fail "live mirror is pair-prefixed: $(cat "$out")"
 grep -q '^08-MISSING 7 mac fiber-7-plan ' "$out" || fail "missing mirror is pair-prefixed: $(cat "$out")"
 ! grep -q '^09-' "$out" || fail "empty mirror prints no list rows: $(cat "$out")"
 ! grep -q '^10-' "$out" || fail "mirror with no roster prints nothing: $(cat "$out")"
+grep -q '^07-SAMPLER ABSENT' "$out" || fail "a mirror with lanes keeps its sampler line: $(cat "$out")"
 [ "$(grep -c '^-- ' "$out")" -eq 1 ] || fail "one combined summary follows the list: $(cat "$out")"
 grep -q '^-- 2 roster entries, 0 tickets and 0 sessions retired, 1 missing$' "$out" \
   || fail "combined summary adds mirror counts: $(cat "$out")"

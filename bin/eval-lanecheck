@@ -128,18 +128,27 @@ for i in "${!pairs[@]}"; do
   status=0
   FW_REPO="$repo" FW_RUN="$run" bash "$script_dir/lanecheck" ${lanecheck_args[@]+"${lanecheck_args[@]}"} >"$output" 2>&1 || status=$?
   [ "$status" -le "$worst_status" ] || worst_status="$status"
+  # A mirror with nothing to report prints nothing: lanecheck exited 0 and the
+  # mirror has no roster entries (no roster at all counts as none). Any other
+  # mirror prints every line, sampler and probe lines included.
+  mirror_entries=0
   while IFS= read -r line || [ -n "$line" ]; do
     if [[ $line =~ $summary_re ]]; then
       has_summary=1
+      mirror_entries=${BASH_REMATCH[1]}
       entries=$((entries + BASH_REMATCH[1]))
       retired_tickets=$((retired_tickets + BASH_REMATCH[2]))
       retired_sessions=$((retired_sessions + BASH_REMATCH[3]))
       missing=$((missing + BASH_REMATCH[4]))
-    elif [[ $line == "no roster at "* ]]; then
-      : # a pair whose run has not started has nothing to report
+    fi
+  done <"$output"
+  [ "$status" -ne 0 ] || [ "$mirror_entries" -gt 0 ] || continue
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $summary_re ]] || [ -z "$line" ]; then
+      :
     elif [[ $line == "warn  delegate binary is stale:"* ]]; then
       [ -n "$stale_warning" ] || stale_warning="$line"
-    elif [ -n "$line" ]; then
+    else
       printf '%s-%s\n' "$pair" "$line"
     fi
   done <"$output"
