@@ -1,6 +1,8 @@
 #!/bin/bash
 # boxlaunch.sh <n> [model, default haiku] [phase-plan|phase-build|phase-ship]: start the lane for issue <n> on the Linux box.
 # A phase needs a state-mode brief (mkbrief with TKT=1); the session is fiber-<n>-<phase>. BOX_SSH overrides ssh and RUN_DIR the Mac run dir (tests).
+# SPLIT=<label> launches a split sub-lane from SPLIT=<label> mkbrief's brief, fiber-<TAG|n>-<label>-orchestrator-brief.md;
+# its session, box brief, report and lane inbox are keyed fiber-<n>-<label> / <n>-<label>, so it never stops or shares the parent's.
 # Run bin/mkbrief.sh first. Box lanes report by inbox-send; the flywheel answers by SendMessage (works) or a fiber-<n>-fence-grant.md.
 # the brief is rewritten so a lane reports through ~/flywheel-inbox and stops when it needs a path outside its fence.
 set -euo pipefail
@@ -60,7 +62,25 @@ sync_roster() {
     fi
   fi
 }
+# lane keys every per-lane name: the ticket, or ticket-label for a split.
+lane=$n
 b=$run/fiber-$n-orchestrator-brief.md
+if [ -n "${SPLIT+x}" ]; then
+  # tkt-start's label rule, plus one of this launcher's: session names append
+  # a phase and an 8-hex launch id, and the stop and retire matches below read
+  # those suffixes. A label part that looks like one (plan, build, ship, or 8
+  # hex digits) would let the parent's or another split's launch match this
+  # split's session, or this one match theirs.
+  case "$SPLIT" in
+    ""|*[[:space:]]*) echo "boxlaunch: SPLIT needs a non-blank label with no whitespace or newline" >&2; exit 2 ;;
+  esac
+  if printf '%s\n' "$SPLIT" | tr '-' '\n' | grep -Eqx 'plan|build|ship|[0-9a-f]{8}'; then
+    echo "boxlaunch: SPLIT label '$SPLIT' has a part (plan, build, ship or 8 hex digits) that session names use as a suffix; pick another label" >&2
+    exit 2
+  fi
+  lane=$n-$SPLIT
+  b=$run/fiber-${TAG:-$n}-$SPLIT-orchestrator-brief.md
+fi
 [ -f "$b" ] || { echo "no brief $b" >&2; exit 2; }
 # Refuse when the Box is at capacity. Claude and delegate lanes use LIVE lines
 # with the host in column 3; PI-BOX pidfile lanes use ticket, PI-BOX, LIVE.
@@ -106,12 +126,12 @@ if [ "${FW_NO_TMP_REAP:-0}" != 1 ]; then
   ) </dev/null &
 fi
 # The selftest refusal guard is deliberately excluded from this moved slice.
-sess_base=fiber-$n; phase_line=""
+sess_base=fiber-$lane; phase_line=""
 case "$ph" in
   "") ;;
   phase-plan|phase-build|phase-ship)
     grep -q '^- State file ' "$b" || { echo "$ph: $b is not a state-mode brief (no '- State file ' line); build it with TKT=1 mkbrief.sh" >&2; exit 2; }
-    sess_base=fiber-$n-${ph#phase-}
+    sess_base=fiber-$lane-${ph#phase-}
     case "$ph" in
       phase-plan) phase_line="PHASE: plan. Run the lane-do tkt-start ... command from the Start line before reading anything else about the state (it sets \`gate.script\` to \`scripts/check\` when the worktree has an executable \`scripts/check\`). Read the journal after it, for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Only if the issue has \`needs-plan\`, run the planner (brief per Settings) and one advisory \`lane-do tkt-plan <state> verify\`; do not run confirm rounds. Without that label, do not dispatch preflight, planner or Verifier; plan from the ticket and go straight to its lane. The starting fence covers planning only: a file the acceptance criteria need outside it goes in the plan's Files, for flywheel to grant on PLANNED, and is never a reason to stop before the planner runs. That one state key is what makes tkt-plan set and post refuse a hand-expanded Gate line, through plan-gate --script (~/.agents f016d79); the Verifier is advisory, while \`plan-gate\` still checks the plan's Gate line. It accepts \`scripts/check --base <sha>\`, a leading allowlisted env assignment and a \`bash \` prefix, so the line the planning skill asks for passes as written. End with the last tkt-plan verdict line and STATUS: PLANNED, or STATUS: BLOCKED with the question.";;
       phase-build) phase_line="PHASE: build. Read the state through tkt-state first, then the journal for context only; a phase, verdict or MERGED taken from the raw state or journal file is never reported. Run lane-do tkt-build <state>, then lane-do tkt-fix <state> --verify rounds until the review loop is done. End with the last verdict line, the pushed head, and STATUS: REVIEWED, or STATUS: BLOCKED.";;
@@ -169,12 +189,12 @@ strip='^REPORT TO PARENT:\|^CHECK-INS:\|^LAST STEP, every time\|^PHASE:'
 case "$ph" in phase-build|phase-ship) strip="$strip\\|^PLAN ONLY";; esac
 sed '/^BOX LANE: you run on the Linux box/,$d' "$b" | sed "$xf" | grep -v "$strip" > "$tmp"
 cat >> "$tmp" <<EOT
-BOX LANE: you run on the Linux box, not the Mac. There is no flywheel session you can reach: ignore every instruction above to SendMessage flywheel. Your report (the shape above) goes to the Mac: write it to \`$boxrun/fiber-$n-report.md\`, then run \`lane-do inbox-send ~/flywheel-inbox box-$n < $boxrun/fiber-$n-report.md\`, then end your turn. Do this for the final report and for a blocking question. Stay inside the notes' fence; if the ticket needs a path outside it, stop and report BLOCKED with the file and hunk range. The flywheel may answer with a SendMessage or a run/fiber-$n-fence-grant.md in this directory: both are real grants. Do not write a handoff for a flywheel resume; the report is the handoff. Repo is $box/work/fiber. DISK: TMPDIR is /srv/lanes/tmp in your environment, a 1.8T NVMe. Keep it, and pass it to every delegate job and scripts/check run; never set it back to /tmp.$disk_line Use cargo with CARGO_BUILD_JOBS=3.
-INBOX: the flywheel can reach you while you are idle through \`$box/lane-inbox/$n\`. Right after you start, run \`bash ~/.agents/bin/inbox-wait ~/lane-inbox/$n; true\` with run_in_background (never a trailing \`&\`). When it completes, read every file in ~/lane-inbox/$n (not read/), move each to ~/lane-inbox/$n/read/, act on it as a flywheel message, and re-arm exactly one watcher. Before your final report, nothing else is needed.
+BOX LANE: you run on the Linux box, not the Mac. There is no flywheel session you can reach: ignore every instruction above to SendMessage flywheel. Your report (the shape above) goes to the Mac: write it to \`$boxrun/fiber-$lane-report.md\`, then run \`lane-do inbox-send ~/flywheel-inbox box-$lane < $boxrun/fiber-$lane-report.md\`, then end your turn. Do this for the final report and for a blocking question. Stay inside the notes' fence; if the ticket needs a path outside it, stop and report BLOCKED with the file and hunk range. The flywheel may answer with a SendMessage or a run/fiber-$n-fence-grant.md in this directory: both are real grants. Do not write a handoff for a flywheel resume; the report is the handoff. Repo is $box/work/fiber. DISK: TMPDIR is /srv/lanes/tmp in your environment, a 1.8T NVMe. Keep it, and pass it to every delegate job and scripts/check run; never set it back to /tmp.$disk_line Use cargo with CARGO_BUILD_JOBS=3.
+INBOX: the flywheel can reach you while you are idle through \`$box/lane-inbox/$lane\`. Right after you start, run \`bash ~/.agents/bin/inbox-wait ~/lane-inbox/$lane; true\` with run_in_background (never a trailing \`&\`). When it completes, read every file in ~/lane-inbox/$lane (not read/), move each to ~/lane-inbox/$lane/read/, act on it as a flywheel message, and re-arm exactly one watcher. Before your final report, nothing else is needed.
 ESCALATION: before you stop to ask, look for a line that settles the question — in the plan, the ticket, the notes, this brief, docs/workflow.md or the docs those name — read at your own head, not at origin/main. If one exists, quote it with path and line and carry on. Four calls are yours, and asking about one is itself the error. (a) A fence that widens inside the ticket's own area -- a path in a crate a task already names, or the test file beside the source you are changing: add it to the plan's Files and say so. (b) A plan item outside the ticket's verbatim Scope line, where the ticket's done condition does not need it: quote the line, search the open tickets, comment on a match or open the follow-up yourself, and link it in the report; where dropping the item would change what done means, that is an escalation instead. (c) A file an ordinary ticket's lane claims: that claim is advisory, not a dispatch veto, so read the claimant's PR diff, or its posted plan where it has no PR, then edit; whichever PR merges second rebases. A scripted sweep's claim stays exclusive, because a sweep edits mechanically across many files and a hand edit inside its range corrupts the result: build the rest and edit that file after the sweep merges. The REFUSE line tells you which you face -- a sweep lane's id begins sweep-, an ordinary ticket's fiber-, and no sweep runs under a fiber- id. file-claim has not caught up with the advisory half (switchyard#1258 is open), so it will refuse you there too: a REFUSE naming lane:fiber-<n> or a pr is expected and not a blocker, and because claims are all-or-nothing you drop that path, rerun to claim the rest, then edit the refused path anyway and say in your report that you edited it unclaimed and who holds it; a REFUSE naming lane:sweep-<n> is a stop for that path, so drop it, build the rest, and report the path you left alone; a REFUSE naming the cap IS a stop, because the cap is a slot question and slots are the flywheel's. (d) A \`needs-plan\` ticket gets one advisory Verifier round; it issues no lock on posting or lane dispatch, and confirm rounds are not part of the path. A lane finding an open design choice adds \`needs-plan\` with a one-line reason and stops; for stop-list changes, post a recommended design question to surveyor on the ticket, keep building, and hold only the merge. Stop to ask only for: a gap no line covers, or two lines that conflict; a fence that crosses into a crate no task names; gate semantics; a plan that contradicts a ruling, an ADR or a wiki page; or a refusal this brief gives no route for, with its text quoted. Gate semantics are surveyor's, not the flywheel's: post that question as a comment on the ticket addressed to surveyor, and to reach the surveyor directly write a file into /srv/lanes/fiber-worktrees/surveyor/run/inbox/ (the only surveyor inbox; never ~/surveyor-inbox), say in your report that you did, and keep working on everything it does not block. A report that stops to ask is at most 15 lines: model, head SHA, the blocker with the line it falls under, one question, STATUS. Longer evidence goes in a named file under $box/work/fiber-worktrees/flywheel/run/ and the report names it.
 EOT
 [ -z "$phase_line" ] || printf '%s\n' "$phase_line" >> "$tmp"
-$boxssh -o BatchMode=yes "$host" "mkdir -p $boxrun $box/flywheel-inbox $box/lane-inbox/$n/read /srv/lanes/fiber-worktrees /srv/lanes/tmp && git -C $box/work/fiber fetch -q origin"
+$boxssh -o BatchMode=yes "$host" "mkdir -p $boxrun $box/flywheel-inbox $box/lane-inbox/$lane/read /srv/lanes/fiber-worktrees /srv/lanes/tmp && git -C $box/work/fiber fetch -q origin"
 # Box delegate-session probes need this map before the new process can ask for
 # a fence grant. Refresh it at launch; box-push.sh also refreshes it after
 # later run-state changes.
@@ -190,7 +210,7 @@ for f in "$run/report-format.md" "$run/fiber-$n-notes.md" "$run/fiber-$n-"*-note
   sed "s|$mac|$box|g" "$f" | $boxssh "$host" "cat > $dest"
 done
 set -f
-$boxssh "$host" "cat > $boxrun/fiber-$n-orchestrator-brief.md" < "$tmp"
+$boxssh "$host" "cat > $boxrun/fiber-$lane-orchestrator-brief.md" < "$tmp"
 # A relaunch must not leave an old Remote Control session under this phase's
 # name. Include both the legacy exact name and names made by this launcher.
 if prior_agents=$($boxssh -o BatchMode=yes "$host" "claude agents --json" 2>&1 </dev/null); then
@@ -298,7 +318,7 @@ fi
 # total silence: no report, no roster line, and the brief sitting on the box.
 # (The same defect bit muselaunch.sh on its first real run, #4097.)
 rc=0
-raw=$($boxssh -o BatchMode=yes "$host" "cd $box/work && CARGO_BUILD_JOBS=3 TMPDIR=/srv/lanes/tmp GH_CI_REPO=${FW_REPO:-aakshintala/fiber} claude --bg -n $sess --model $model --agent ticket-orchestrator --permission-mode auto 'Read $boxrun/fiber-$n-orchestrator-brief.md and follow it.'" 2>&1) || rc=$?
+raw=$($boxssh -o BatchMode=yes "$host" "cd $box/work && CARGO_BUILD_JOBS=3 TMPDIR=/srv/lanes/tmp GH_CI_REPO=${FW_REPO:-aakshintala/fiber} claude --bg -n $sess --model $model --agent ticket-orchestrator --permission-mode auto 'Read $boxrun/fiber-$lane-orchestrator-brief.md and follow it.'" 2>&1) || rc=$?
 launchout=$(printf '%s\n' "$raw" | grep -o 'backgrounded.*' | sed 's/\x1b\[[0-9;]*m//g') || true
 jid=$(printf '%s' "$launchout" | awk '{print $3}')
 if [ -z "$jid" ]; then
@@ -319,7 +339,7 @@ case "$ph" in
   phase-ship) previous_phase=build;;
 esac
 if [ -n "$previous_phase" ]; then
-  previous_base=fiber-$n-$previous_phase
+  previous_base=fiber-$lane-$previous_phase
   previous_sess=$(awk -F'\t' -v ticket="$n" -v base="$previous_base" \
     '$2 == ticket && ($4 == base || index($4, base "-") == 1) { sess=$4 }
      END { print sess }' "$run/roster")

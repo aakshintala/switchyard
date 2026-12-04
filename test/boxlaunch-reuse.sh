@@ -34,18 +34,24 @@ case "${1:-}" in
     ;;
   --bg)
     [ -s "$BOX_LAUNCH_RECORD" ] || { echo 'missing lane-start record before lane start' >&2; exit 4; }
-    python3 - "$BOX_LAUNCH_RECORD" "$BOX_WORKTREE_PATH" "$FW_BOX_RUN" <<'PY'
+    python3 - "$BOX_LAUNCH_RECORD" "$BOX_WORKTREE_PATH" "$FW_BOX_RUN" "${BOX_SPLIT:-}" <<'PY'
 import json
 import sys
-path, worktree, run = sys.argv[1:]
+path, worktree, run, split = sys.argv[1:]
 with open(path, encoding="utf-8") as source:
     record = json.load(source)
 # The record is the Start argv after `lane-do tkt-start`, with box paths.
-assert record == {"argv": [
-    "--run", run, "--repo", "aakshintala/fiber", "--issue", "2465",
-    "--spec", run + "/fiber-2465-spec.md", "--branch", "feature/2465-test",
-    "--worktree", worktree, "--workflow-doc", worktree + "/docs/workflow.md",
-    "--closing", "Resolves #2465"]}, record
+# A split's runs in its own run dir, with the parent's spec and --split.
+if split:
+    expected = ["--run", f"{run}/fiber-2465-{split}", "--split", split,
+                "--repo", "aakshintala/fiber", "--issue", "2465",
+                "--spec", run + "/fiber-2465-spec.md", "--branch", f"feature/2465-{split}"]
+else:
+    expected = ["--run", run, "--repo", "aakshintala/fiber", "--issue", "2465",
+                "--spec", run + "/fiber-2465-spec.md", "--branch", "feature/2465-test"]
+expected += ["--worktree", worktree, "--workflow-doc", worktree + "/docs/workflow.md",
+             "--closing", "Resolves #2465"]
+assert record == {"argv": expected}, record
 PY
     [ "${FW_TEST_LAUNCH_FAIL:-0}" = 1 ] && { echo 'simulated launch failure'; exit 1; }
     [ -f "$FW_BOX_RUN/roster" ] || { echo 'missing box roster before lane start' >&2; exit 3; }
@@ -497,6 +503,51 @@ if [ "$reap_launch_rc" = 0 ] && [ "$(wc -l <"$LAUNCH_LOG" | tr -d ' ')" = 1 ] \
 else
   fail "tmp-reap-runs-on-box-and-failure-does-not-block-launch (rc=$reap_launch_rc; log=$(cat "$REAP_LOG" 2>/dev/null); out=$(cat "$T/reap-launch.out"))"
 fi
+
+# A split launch (SPLIT=<label>, #2348) reads the split's brief, records its
+# Start argv under the split worktree, keys session, box brief, report and lane
+# inbox on the split, and stops only the split's own idle session: never the
+# parent's fiber-2465 sessions or another split's.
+prepare_run split
+saved_record=$BOX_LAUNCH_RECORD saved_wt=$BOX_WORKTREE_PATH
+split_wt_mac="$T/mac-home/work/fiber-worktrees/feature/2465-red-first"
+BOX_WORKTREE_PATH=/srv/lanes/fiber-worktrees/feature/2465-red-first
+BOX_LAUNCH_RECORD="$boxhome/.cache/agents/lane-launch/$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$BOX_WORKTREE_PATH").json"
+export BOX_LAUNCH_RECORD BOX_WORKTREE_PATH
+mac_run_dir=$T/mac-home/work/fiber-worktrees/flywheel/run
+printf '%s\n' \
+  '- State file /tmp/fixture-split-state.json' \
+  "- Start: ${tick}lane-do tkt-start --run $mac_run_dir/fiber-2465-red-first --split red-first --repo aakshintala/fiber --issue 2465 --spec $mac_run_dir/fiber-2465-spec.md --branch feature/2465-red-first --worktree $split_wt_mac --workflow-doc $split_wt_mac/docs/workflow.md --closing 'Resolves #2465'${tick}" \
+  "- Worktree ${tick}$split_wt_mac${tick} on branch ${tick}feature/2465-red-first${tick}, cut from origin/main." \
+  >"$run/fiber-2465-red-first-orchestrator-brief.md"
+cp "$run/fiber-2465-orchestrator-brief.md" "$T/split-parent-brief.before"
+printf '[%s]\n' "$(printf '{"id":"parent-id","name":"fiber-2465","status":"idle"},{"id":"parent-plan-id","name":"fiber-2465-plan-0123abcd","status":"idle"},{"id":"blue-id","name":"fiber-2465-blue-plan","status":"idle"},{"id":"own-id","name":"fiber-2465-red-first-plan-0123abcd","status":"idle"}')" >"$BOX_AGENTS"
+: >"$STOP_LOG"; : >"$LAUNCH_LOG"; : >"$BOX_LANE_OUTPUT"
+if SPLIT=red-first BOX_SPLIT=red-first launch_box phase-plan >"$T/split-launch.out" 2>&1; then split_rc=0; else split_rc=$?; fi
+split_session=$(tail -n 1 "$LAUNCH_LOG")
+box_brief=$boxrun/fiber-2465-red-first-orchestrator-brief.md
+if [ "$split_rc" = 0 ] && [ -s "$BOX_LAUNCH_RECORD" ] \
+    && [[ "$split_session" =~ ^fiber-2465-red-first-plan-[0-9a-f]{8}$ ]] \
+    && [ "$(cat "$STOP_LOG")" = 'claude own-id' ] \
+    && [ -s "$box_brief" ] && [ ! -e "$boxrun/fiber-2465-orchestrator-brief.md" ] \
+    && grep -Fq "$boxrun/fiber-2465-red-first-report.md" "$box_brief" \
+    && grep -Fq 'inbox-send ~/flywheel-inbox box-2465-red-first <' "$box_brief" \
+    && grep -Fq 'lane-inbox/2465-red-first; true' "$box_brief" \
+    && awk -F'\t' -v s="$split_session" '$2 == "2465" && $4 == s { f=1 } END { exit !f }' "$run/roster" \
+    && cmp -s "$run/fiber-2465-orchestrator-brief.md" "$T/split-parent-brief.before"; then
+  ok split-launch-keys-names-on-split-and-spares-parent
+else
+  fail "split-launch-keys-names-on-split-and-spares-parent (rc=$split_rc session=$split_session stops=$(cat "$STOP_LOG"); $(cat "$T/split-launch.out"))"
+fi
+for bad in '' 'red first' plan red-build 0123abcd red-0123abcd; do
+  : >"$LAUNCH_LOG"
+  if SPLIT="$bad" BOX_SPLIT=red-first launch_box phase-plan >"$T/split-bad.out" 2>&1 || [ -s "$LAUNCH_LOG" ]; then
+    fail "split-label-refused ('$bad')"
+  fi
+done
+ok split-labels-that-collide-with-session-suffixes-refused
+BOX_LAUNCH_RECORD=$saved_record BOX_WORKTREE_PATH=$saved_wt
+export BOX_LAUNCH_RECORD BOX_WORKTREE_PATH
 
 # A launch from inside a delegate job's shell must not hand the job's
 # DELEGATE_JOB_ID/CHAIN to the session it starts (#1748).
