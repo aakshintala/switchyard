@@ -206,6 +206,7 @@ impl Env {
             .env_remove("DELEGATE_JOBS_DIR")
             .env_remove("DELEGATE_JOB_ID")
             .env_remove("DELEGATE_JOB_CHAIN")
+            .env_remove("DELEGATE_TAG")
             .env_remove("CLAUDECODE");
         for (k, v) in env {
             cmd.env(k, v);
@@ -4014,4 +4015,157 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
         std::fs::read_dir(e.jobs_dir()).unwrap().count(),
         before_changed_resume
     );
+}
+
+#[test]
+fn run_records_delegate_tag() {
+    let e = Env::new("tag-run");
+    let id = e.ok(
+        &["run", "--model", "composer-2.5"],
+        "quick",
+        &[("DELEGATE_TAG", "activation:7")],
+    );
+    let record = e.wait_terminal(&id);
+    assert_eq!(record["tag"], "activation:7", "{record}");
+}
+
+#[test]
+fn run_without_delegate_tag_records_no_tag() {
+    let e = Env::new("tag-none");
+    let id = e.run("quick");
+    let record = e.wait_terminal(&id);
+    assert!(record.get("tag").is_none(), "{record}");
+}
+
+#[test]
+fn resume_keeps_the_original_tag_under_a_different_delegate_tag() {
+    let e = Env::new("tag-resume");
+    let a = e.ok(
+        &["run", "--model", "composer-2.5"],
+        "first brief",
+        &[("DELEGATE_TAG", "activation:1")],
+    );
+    assert_eq!(e.wait_terminal(&a)["status"], "DONE");
+    let b = e.ok(
+        &["resume", &a],
+        "follow up",
+        &[("DELEGATE_TAG", "activation:2")],
+    );
+    let record = e.wait_terminal(&b);
+    assert_eq!(record["resumedFrom"], a.as_str());
+    assert_eq!(record["tag"], "activation:1", "{record}");
+
+    // An untagged job stays untagged when resumed under a tag.
+    let c = e.run("untagged");
+    assert_eq!(e.wait_terminal(&c)["status"], "DONE");
+    let d = e.ok(
+        &["resume", &c],
+        "follow up",
+        &[("DELEGATE_TAG", "activation:2")],
+    );
+    let record = e.wait_terminal(&d);
+    assert!(record.get("tag").is_none(), "{record}");
+}
+
+impl Env {
+    /// Tagged records in the writer dir, the legacy TMPDIR dir and behind a locator.
+    /// `running` stays RUNNING: its supervisor pid is this test process.
+    fn write_tagged_records(&self) {
+        let rec = |status: &str, tag: Option<&str>| {
+            let mut v = serde_json::json!({
+                "status": status,
+                "supervisorPid": std::process::id(),
+                "resume": {"model": "composer-2.5", "backend": "cursor"}
+            });
+            if let Some(tag) = tag {
+                v["tag"] = tag.into();
+            }
+            v
+        };
+        self.write_record("done-x", &rec("DONE", Some("x")));
+        self.write_record("running-x", &rec("RUNNING", Some("x")));
+        self.write_record("done-y", &rec("DONE", Some("y")));
+        self.write_record("untagged", &rec("DONE", None));
+        // The same record in the legacy TMPDIR dir is listed once.
+        let legacy = self.dir.join("delegate-jobs");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join("done-x.json"),
+            serde_json::to_vec(&rec("DONE", Some("x"))).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            legacy.join("legacy-x.json"),
+            serde_json::to_vec(&rec("ERROR", Some("x"))).unwrap(),
+        )
+        .unwrap();
+        // A record reachable only through its locator.
+        let elsewhere = self.dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let located = elsewhere.join("located-x.json");
+        std::fs::write(
+            &located,
+            serde_json::to_vec(&rec("RUNNING", Some("x"))).unwrap(),
+        )
+        .unwrap();
+        let locators = self.dir.join("xdg-cache/delegate/locators");
+        std::fs::create_dir_all(&locators).unwrap();
+        std::fs::write(
+            locators.join("located-x"),
+            format!("{}\n", located.display()),
+        )
+        .unwrap();
+    }
+
+    fn list_ids(&self, args: &[&str]) -> Vec<String> {
+        let mut argv = vec!["list"];
+        argv.extend(args);
+        let out = self.ok_output(&self.delegate(&argv, None));
+        let mut ids: Vec<String> = out.lines().map(String::from).collect();
+        ids.sort();
+        ids
+    }
+}
+
+#[test]
+fn list_tag_prints_only_matching_ids() {
+    let e = Env::new("list-tag");
+    e.write_tagged_records();
+    assert_eq!(
+        e.list_ids(&["--tag", "x"]),
+        ["done-x", "legacy-x", "located-x", "running-x"]
+    );
+    assert_eq!(e.list_ids(&["--tag", "y"]), ["done-y"]);
+    assert!(e.list_ids(&["--tag", "none"]).is_empty());
+}
+
+#[test]
+fn list_tag_running_filters_by_status() {
+    let e = Env::new("list-running");
+    e.write_tagged_records();
+    assert_eq!(
+        e.list_ids(&["--tag", "x", "--running"]),
+        ["located-x", "running-x"]
+    );
+    assert_eq!(
+        e.list_ids(&["--running", "--tag", "x"]),
+        ["located-x", "running-x"]
+    );
+    assert!(e.list_ids(&["--tag", "y", "--running"]).is_empty());
+}
+
+#[test]
+fn list_without_tag_is_a_usage_error() {
+    let e = Env::new("list-usage");
+    e.write_tagged_records();
+    for args in [
+        &["list"][..],
+        &["list", "--running"],
+        &["list", "--tag"],
+        &["list", "--tag", ""],
+    ] {
+        let out = e.delegate(args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
 }

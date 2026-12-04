@@ -126,6 +126,13 @@ fn default_jobs_dir_from(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::
         .join("delegate/jobs")
 }
 
+fn locators_dir_from(
+    xdg: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    Some(locator_cache_root_from(xdg, home)?.join("delegate/locators"))
+}
+
 fn locator_path_from(
     job_id: &str,
     xdg: Option<&std::ffi::OsStr>,
@@ -134,11 +141,37 @@ fn locator_path_from(
     if !valid_job_id(job_id) {
         return None;
     }
-    Some(
-        locator_cache_root_from(xdg, home)?
-            .join("delegate/locators")
-            .join(job_id),
-    )
+    Some(locators_dir_from(xdg, home)?.join(job_id))
+}
+
+/// Every job id with a record in a `search_dirs` directory or a locator, sorted
+/// and each listed once. Resolve one with `find_record_path`, as `status` does.
+pub(crate) fn all_job_ids() -> Vec<String> {
+    let xdg = std::env::var_os("XDG_CACHE_HOME");
+    let home = std::env::var_os("HOME");
+    let names = |dir: &Path| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect::<Vec<_>>()
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for dir in search_dirs() {
+        ids.extend(
+            names(&dir)
+                .into_iter()
+                .filter_map(|name| name.strip_suffix(".json").map(str::to_string)),
+        );
+    }
+    if let Some(dir) = locators_dir_from(xdg.as_deref(), home.as_deref()) {
+        ids.extend(names(&dir));
+    }
+    // Dot-prefixed names are write_atomic temp files.
+    ids.into_iter()
+        .filter(|id| valid_job_id(id) && !id.starts_with('.'))
+        .collect()
 }
 
 /// The per-user path where one job's locator is stored. Invalid ids or an
@@ -290,6 +323,8 @@ pub struct CliRecord {
     pub resume: CliResume,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 /// Writes the CLI record for the one job this supervisor runs. A failed write leaves the
@@ -310,6 +345,8 @@ pub struct CliRecordWriter {
     pub wall_ms: Option<f64>,
     pub add_dirs: Vec<String>,
     pub resumed_from: Option<String>,
+    /// The launcher's `DELEGATE_TAG`, or the resumed job's tag.
+    pub tag: Option<String>,
     pub started_at_ms: Mutex<Option<f64>>,
     pub ended_at_ms: Mutex<Option<f64>>,
     pub last_session_id: Mutex<Option<String>>,
@@ -391,6 +428,7 @@ impl StatusRecordWriter for CliRecordWriter {
                 add_dirs: self.add_dirs.clone(),
             },
             resumed_from: self.resumed_from.clone(),
+            tag: self.tag.clone(),
         };
         let path = job_record_path(&self.job_id);
         let res = write_atomic(&path, &json_compact(&rec));
@@ -562,6 +600,7 @@ mod tests {
             wall_ms: None,
             add_dirs: vec!["/tmp/additional".into()],
             resumed_from: None,
+            tag: None,
             started_at_ms: Mutex::new(None),
             ended_at_ms: Mutex::new(None),
             last_session_id: Mutex::new(None),

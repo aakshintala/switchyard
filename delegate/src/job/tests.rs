@@ -554,6 +554,7 @@ fn failed_status_record_write_does_not_stop_job() {
             wall_ms: None,
             add_dirs: vec![],
             resumed_from: None,
+            tag: None,
             started_at_ms: Mutex::new(None),
             ended_at_ms: Mutex::new(None),
             last_session_id: Mutex::new(None),
