@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# gh-calls: count the gh calls switchyard tools logged through gh_call
+# (bin/lib/gh-call.sh), per tool and per endpoint.
+# Usage: gh-calls [--since <n>s|m|h|d]
+# Reads ~/.cache/agents/gh-calls.log and its rotated gh-calls.log.1. In the
+# endpoint counts, a 40-hex SHA reads SHA and a numeric path segment reads N,
+# so calls for different PRs and runs count together.
+# Test hook only: GH_CALL_TEST_LOG replaces the log path.
+set -euo pipefail
+usage() { echo "usage: gh-calls [--since <n>s|m|h|d]" >&2; exit 2; }
+
+since=""
+while [ $# -gt 0 ]; do case "$1" in
+  --since) [ $# -ge 2 ] || usage; since="$2"; shift 2;;
+  *) usage;;
+esac; done
+
+cutoff=""
+if [ -n "$since" ]; then
+  [[ "$since" =~ ^([0-9]{1,9})([smhd])$ ]] || usage
+  n=$((10#${BASH_REMATCH[1]}))
+  case "${BASH_REMATCH[2]}" in s) secs=$n;; m) secs=$((n * 60));; h) secs=$((n * 3600));; d) secs=$((n * 86400));; esac
+  from=$(($(date +%s) - secs))
+  cutoff=$(date -u -r "$from" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$from" '+%Y-%m-%dT%H:%M:%SZ')
+fi
+
+log="${GH_CALL_TEST_LOG:-$HOME/.cache/agents/gh-calls.log}"
+files=()
+[ ! -f "$log.1" ] || files+=("$log.1")
+[ ! -f "$log" ] || files+=("$log")
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "gh-calls: no log at $log"
+  exit 0
+fi
+
+rows=$(awk -F'\t' -v c="$cutoff" 'NF >= 4 && $1 >= c' "${files[@]}")
+total=$(printf '%s' "$rows" | grep -c . || true)
+echo "gh calls${since:+ in the last $since}: $total"
+[ "$total" -gt 0 ] || exit 0
+echo "per tool:"
+printf '%s\n' "$rows" | cut -f2 | sort | uniq -c | sort -rn
+echo "per endpoint:"
+printf '%s\n' "$rows" | cut -f4 \
+  | sed -E 's/[0-9a-fA-F]{40}/SHA/g; s#/[0-9]+(/|$)#/N\1#g; s#/[0-9]+(/|$)#/N\1#g' \
+  | sort | uniq -c | sort -rn

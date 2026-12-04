@@ -82,7 +82,7 @@ SERIAL_BEFORE_PARALLEL=(
 PARALLEL_SUITES=(
   "$D"/ship-pr.sh "$D"/tkt-build.sh "$D"/tkt-start.sh "$D"/tkt-plan.sh
   "$D"/tkt-fix.sh "$D"/tkt-verify.sh "$D"/file-claim.sh "$D"/review-pr.sh "$D"/fence-grant.sh
-  "$D"/tkt-job.sh "$D"/delegate-canary.sh "$D"/tkt-gate.sh "$D"/gh-ci.sh
+  "$D"/tkt-job.sh "$D"/delegate-canary.sh "$D"/tkt-gate.sh "$D"/gh-ci.sh "$D"/gh-calls.sh
   "$D"/tkt-ship.sh "$D"/lanestat.sh "$D"/plan-sweep.sh "$D"/ci-friction.sh
   "$D"/git-hook-guard.sh "$D"/ci-health.sh "$D"/tkt-stray-run.sh
 )
