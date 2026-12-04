@@ -156,6 +156,8 @@ HOME="$T/home" FW_RUN="$T/lane-run" FW_REPO=scratch/repo \
 # both placeholders with today's values and match a brief built with those
 # values set explicitly. Not compared with origin/main: that would fail every
 # later PR that edits a template.
+! grep -F 'fiber-worktrees/flywheel/run' "$bin/lib/template-tkt.md" "$bin/lib/template-pi.md" >/dev/null \
+  || fail 'templates hard-code the default run directory'
 git -c init.defaultBranch=main init -q "$T/home/work/fiber"
 git -C "$T/home/work/fiber" config user.name 'Switchyard test'
 git -C "$T/home/work/fiber" config user.email 'test@example.invalid'
@@ -167,34 +169,36 @@ printf 'FW_REPO substitution regression.\n' >"$T/notes.md"
 
 build_current_brief() {
   local pi=$1
-  rm -rf "$T/run"
-  mkdir -p "$T/run"
+  local default_run="$T/home/work/fiber-worktrees/flywheel/run"
+  rm -rf "$default_run"
+  mkdir -p "$default_run"
   (
-    unset FW_REPO FW_CHECKOUT
-    HOME="$T/home" FW_RUN="$T/run" FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" \
+    unset FW_REPO FW_CHECKOUT FW_RUN RUN_DIR
+    HOME="$T/home" FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" \
       TPL_DIR="$bin" POOL_FILE="$bin/lib/pool.md" TKT=1 PI="$pi" SKIP_PATHS=1 \
       CLOSING='Part of #2313' bash "$bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" \
       >/dev/null
   )
-  cp "$T/run/fiber-2313-orchestrator-brief.md" "$T/default-current-$pi.md"
+  cp "$default_run/fiber-2313-orchestrator-brief.md" "$T/default-current-$pi.md"
 }
 check_default_brief() {
   local pi=$1
   local f="$T/default-current-$pi.md"
+  local default_run="$T/home/work/fiber-worktrees/flywheel/run"
   ! grep -E '__(REPO|CHECKOUT)__' "$f" >/dev/null \
     || fail "default brief (PI=$pi) leaves a placeholder unfilled"
   grep -F -- '-R aakshintala/fiber' "$f" >/dev/null \
     || fail "default brief (PI=$pi) names aakshintala/fiber"
   grep -F '~/work/fiber' "$f" >/dev/null \
     || fail "default brief (PI=$pi) names the ~/work/fiber checkout"
-  rm -rf "$T/run"
-  mkdir -p "$T/run"
-  HOME="$T/home" FW_RUN="$T/run" FW_REPO=aakshintala/fiber FW_CHECKOUT='~/work/fiber' \
+  rm -rf "$default_run"
+  mkdir -p "$default_run"
+  HOME="$T/home" FW_RUN="$default_run" FW_REPO=aakshintala/fiber FW_CHECKOUT='~/work/fiber' \
     FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" TPL_DIR="$bin" POOL_FILE="$bin/lib/pool.md" \
     TKT=1 PI="$pi" SKIP_PATHS=1 CLOSING='Part of #2313' \
     bash "$bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" >/dev/null 2>&1 || true
-  [ -s "$T/run/fiber-2313-orchestrator-brief.md" ] && cmp -s "$f" "$T/run/fiber-2313-orchestrator-brief.md" \
-    || fail "default brief (PI=$pi) differs from one built with the default values set"
+  [ -s "$default_run/fiber-2313-orchestrator-brief.md" ] && cmp -s "$f" "$default_run/fiber-2313-orchestrator-brief.md" \
+    || fail "default brief (PI=$pi) differs from one built with the default values set explicitly"
 }
 build_current_brief 0
 check_default_brief 0

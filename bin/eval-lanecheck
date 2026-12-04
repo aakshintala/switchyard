@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# eval-lanecheck <pairs file> [lanecheck args...]
+# Each pair file row is: <two-digit pair> <OWNER/NAME> <run directory>.
+# --link-inbox <pairs file> <combined inbox directory> links all run inboxes.
+set -euo pipefail
+
+script_path="$0"
+case "$script_path" in */*) ;; *) script_path="$(command -v "$script_path")" ;; esac
+while [ -L "$script_path" ]; do
+  link_dir="$(cd "$(dirname "$script_path")" && pwd)"
+  link="$(readlink "$script_path")"
+  case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
+done
+script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+usage() {
+  echo "usage: eval-lanecheck <pairs file> [lanecheck args...]" >&2
+  echo "       eval-lanecheck --link-inbox <pairs file> <combined directory>" >&2
+  exit 2
+}
+
+read_pairs() {
+  local file="$1" pair repo run extra line seen
+  pairs=(); repos=(); runs=()
+  [ -f "$file" ] && [ -r "$file" ] || {
+    echo "eval-lanecheck: cannot read pairs file: $file" >&2
+    return 2
+  }
+  while IFS=$' \t' read -r pair repo run extra || [ -n "${pair:-}${repo:-}${run:-}${extra:-}" ]; do
+    pair="${pair%$'\r'}"; repo="${repo%$'\r'}"; run="${run%$'\r'}"; extra="${extra%$'\r'}"
+    [ -n "${pair:-}${repo:-}${run:-}${extra:-}" ] || continue
+    if [[ ! ${pair:-} =~ ^[0-9]{2}$ ]] ||
+      [[ ! ${repo:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+      [ -z "${run:-}" ] || [ -n "${extra:-}" ]; then
+      echo "eval-lanecheck: malformed pairs row: ${pair:-} ${repo:-} ${run:-} ${extra:-}" >&2
+      return 2
+    fi
+    for seen in "${pairs[@]+${pairs[@]}}"; do
+      if [ "$seen" = "$pair" ]; then
+        echo "eval-lanecheck: duplicate pair: $pair" >&2
+        return 2
+      fi
+    done
+    pairs+=("$pair"); repos+=("$repo"); runs+=("$run")
+  done <"$file"
+  [ "${#pairs[@]}" -gt 0 ] || {
+    echo "eval-lanecheck: pairs file has no rows: $file" >&2
+    return 2
+  }
+}
+
+link_inboxes() {
+  local combined="$1" combined_abs run_abs inbox first i
+  mkdir -p "$combined" || {
+    echo "eval-lanecheck: cannot create combined inbox: $combined" >&2
+    return 2
+  }
+  combined_abs="$(cd "$combined" && pwd -P)" || return 2
+
+  # Check every destination before changing any of them, so a refusal cannot
+  # leave only part of the mirrors linked.
+  for i in "${!runs[@]}"; do
+    mkdir -p "${runs[$i]}" || {
+      echo "eval-lanecheck: cannot create run directory: ${runs[$i]}" >&2
+      return 2
+    }
+    run_abs="$(cd "${runs[$i]}" && pwd -P)" || return 2
+    inbox="$run_abs/inbox"
+    if [ "$inbox" = "$combined_abs" ]; then
+      echo "eval-lanecheck: combined directory cannot be a run inbox: $inbox" >&2
+      return 2
+    fi
+    if [ -L "$inbox" ]; then
+      :
+    elif [ -e "$inbox" ]; then
+      if [ -d "$inbox" ]; then
+        first="$(find "$inbox" -mindepth 1 -maxdepth 1 -print -quit)"
+        if [ -n "$first" ]; then
+          echo "eval-lanecheck: refusing non-empty inbox: $inbox" >&2
+          return 2
+        fi
+      else
+        echo "eval-lanecheck: refusing non-directory inbox: $inbox" >&2
+        return 2
+      fi
+    fi
+  done
+
+  for i in "${!runs[@]}"; do
+    run_abs="$(cd "${runs[$i]}" && pwd -P)" || return 2
+    inbox="$run_abs/inbox"
+    if [ -L "$inbox" ]; then
+      rm "$inbox" || return 2
+    elif [ -d "$inbox" ]; then
+      rmdir "$inbox" || return 2
+    fi
+    ln -s "$combined_abs" "$inbox" || {
+      echo "eval-lanecheck: cannot link inbox: $inbox" >&2
+      return 2
+    }
+  done
+}
+
+if [ "${1:-}" = --link-inbox ]; then
+  [ "$#" -eq 3 ] || usage
+  pairs_file="$2"
+  read_pairs "$pairs_file" || exit $?
+  link_inboxes "$3"
+  exit $?
+fi
+[ "$#" -ge 1 ] || usage
+pairs_file="$1"; shift
+lanecheck_args=("$@")
+read_pairs "$pairs_file" || exit $?
+
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/eval-lanecheck.XXXXXX")" || exit 2
+trap 'rm -rf "$tmpdir"' EXIT
+entries=0; retired_tickets=0; retired_sessions=0; missing=0
+has_summary=0; worst_status=0
+summary_re='^-- ([0-9]+) roster entries, ([0-9]+) tickets and ([0-9]+) sessions retired, ([0-9]+) missing$'
+
+for i in "${!pairs[@]}"; do
+  pair="${pairs[$i]}"; repo="${repos[$i]}"; run="${runs[$i]}"
+  output="$tmpdir/$pair.out"
+  status=0
+  FW_REPO="$repo" FW_RUN="$run" bash "$script_dir/lanecheck" ${lanecheck_args[@]+"${lanecheck_args[@]}"} >"$output" 2>&1 || status=$?
+  [ "$status" -le "$worst_status" ] || worst_status="$status"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $summary_re ]]; then
+      has_summary=1
+      entries=$((entries + BASH_REMATCH[1]))
+      retired_tickets=$((retired_tickets + BASH_REMATCH[2]))
+      retired_sessions=$((retired_sessions + BASH_REMATCH[3]))
+      missing=$((missing + BASH_REMATCH[4]))
+    elif [ -n "$line" ]; then
+      printf '%s-%s\n' "$pair" "$line"
+    fi
+  done <"$output"
+done
+
+if [ "$has_summary" -eq 1 ]; then
+  printf -- '-- %s roster entries, %s tickets and %s sessions retired, %s missing\n' \
+    "$entries" "$retired_tickets" "$retired_sessions" "$missing"
+fi
+exit "$worst_status"
