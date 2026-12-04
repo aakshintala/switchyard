@@ -46,6 +46,8 @@
 #        Uncited prose symbols are not checked for existence. Symbols in Files,
 #        Tasks and Red commit (except new or read-only lines) get a completeness
 #        sweep: sites outside Files are warnings on stderr, with no exit change.
+#        A literal /tmp path (not $TMPDIR, /tmpfoo or /srv/x/tmp) in the `## Gate`
+#        section, a task gate or a fenced shell script is refused: use $TMPDIR.
 #        Exit 0, nothing printed: clean. Exit 1: one line per problem on stdout,
 #        each ending with the fix it accepts.
 #        Exit 2 on bad usage, an unreadable plan, no Base line and no --base, or a
@@ -434,6 +436,43 @@ check_task_gates() {
   done <<<"$records"
 }
 
+# A literal /tmp path: /tmp at a word boundary, not part of a longer path or an
+# expansion. A fallback such as ${TMPDIR:-/tmp} is refused too: it lands in /tmp when
+# TMPDIR is unset. /tmp is a shared per-user tmpfs quota.
+TMP_RE='(^|[^[:alnum:]_./}$])/tmp([^[:alnum:]_]|$)'
+
+# check_tmp_paths: refuse a literal /tmp path in the `## Gate` section, a task
+# gate, or a fenced shell script (no info string, or sh, bash, shell or zsh).
+check_tmp_paths() {
+  local task_no line task_command kind text
+  while IFS=$'\t' read -r task_no line task_command; do
+    [ -n "$task_command" ] || continue
+    if [[ "$task_command" =~ $TMP_RE ]]; then
+      problem "task $task_no (line $line): gate names a literal /tmp path; use \$TMPDIR instead: $task_command"
+    fi
+  done <<<"$(task_gate_records "$plan")"
+  while IFS=$'\t' read -r kind line text; do
+    [ -n "$kind" ] || continue
+    problem "$kind (line $line): names a literal /tmp path; use \$TMPDIR instead: $text"
+  done < <(awk -v re="$TMP_RE" '
+    /^[[:space:]]*```/ || /^[[:space:]]*~~~/ {
+      marker = ($0 ~ /^[[:space:]]*```/ ? "```" : "~~~")
+      if (!in_fence) {
+        in_fence = 1; fence_marker = marker
+        info = $0
+        sub(/^[[:space:]]*(```|~~~)[[:space:]]*/, "", info)
+        sub(/[[:space:]].*/, "", info)
+        script = (info == "" || tolower(info) ~ /^(sh|bash|shell|zsh)$/)
+      } else if (marker == fence_marker) in_fence = 0
+      next
+    }
+    !in_fence && /^## / { in_gate = ($0 ~ /^## Gate([[:space:]]|$)/); next }
+    $0 !~ re { next }
+    in_gate { print "Gate\t" NR "\t" $0; next }
+    in_fence && script { print "script\t" NR "\t" $0 }
+  ' "$plan")
+}
+
 # handle_token KIND VALUE: the expand_token callback replacing check_token's dispatch.
 # A glob is already recorded as a cover pattern by expand_token itself.
 # Standalone symbols are collected only for the advisory completeness sweep.
@@ -547,6 +586,7 @@ while IFS= read -r symbol; do
 done <<<"$SYMBOLS"
 
 check_task_gates
+check_tmp_paths
 
 # The Outcome line names the ticket's end state: pr (the default when the line
 # is absent) or measurement. Any other value is a problem on its own line.

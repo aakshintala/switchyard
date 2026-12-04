@@ -8,6 +8,7 @@ __EXTRA__
 - Your working directory stays unedited: the one file you write is the plan. The lane builds and runs tests; you build only in a scratch copy of __BASE__ (outside the working directory), and only for the Files sweep that step 2 calls for.
 - Step 2's rules on `core` rulings and on a ticket's stated behaviour bind you: a doc-reading choice is `core`, and no stated behaviour is deferred.
 - Every behaviour claim the plan relies on quotes its source line verbatim and cites code with `path::symbol` or a doc heading at `BASE`. Do not use prose line-number citations such as `path:120` or `line 120`; they are rejected (fenced code and quoted panic/error messages are exempt).
+- Write temporary paths in the Gate, task gates and fenced shell scripts as `$TMPDIR`, never a literal `/tmp`: `plan-check` refuses `/tmp` there, since it is a small tmpfs quota every lane shares.
 
 ## P2 checklist
 
