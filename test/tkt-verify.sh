@@ -1146,7 +1146,8 @@ run_verify_ruling 966
 assert_first_verdict "FIX-OK reviewed=$HEAD" 'ruling-skips-fixed-output-row'
 assert_no_review 'ruling-skips-fixed-output-row'
 
-# A recorded verify with an open P2 falls through to the normal round limit.
+# A refute-only ruling at the recorded verify head re-scores without a round:
+# a row neither refuted nor fixed still gets the normal FIX-INCOMPLETE (#2334).
 setup_case ruling-closed-p2-open
 printf 'P1 src/main.sh:1 — initial finding\nP2 src/worker.sh:2 — still open\n' >"$F"
 set_state findings "$F"
@@ -1154,11 +1155,72 @@ set_state round 2
 set_recorded_verify "$HEAD" "$F"
 write_ruling_comment 963 'refutes: P1 src/main.sh:1'
 write_ruling_archive 1 963 'refutes: P1 src/main.sh:1'
+printf 'incomplete\n' >"$T/vermode"
 run_verify_ruling 963
-[ "$RC" = 1 ] || fail "ruling-closed-p2-open exited $RC, want normal refusal: $OUT"
-assert_first_verdict ROUND-LIMIT 'ruling-closed-p2-open'
+[ "$RC" = 1 ] || fail "ruling-closed-p2-open exited $RC, want FIX-INCOMPLETE: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-INCOMPLETE 'ruling-closed-p2-open'
 [ "$(read_state reviewed)" = "$OLD" ] || fail "open P2 ruling advanced reviewed"
-assert_no_review 'ruling-closed-p2-open'
+[ "$(read_state round)" = 2 ] || fail "refute-only re-score at an unchanged head counted a round"
+grep -q '^review-pr|' "$T/calls.log" || fail "refute-only ruling at an unchanged head did not re-score"
+grep -q '^refuted: recorded ruling ' "$T/verify-input.md" || fail "refute-only re-score did not mark the refuted row"
+
+# fiber#5458: round 3, unchanged head recorded by tkt-fix, and the new ruling
+# refutes only some open P2 rows. It re-scores without counting a round (#2334).
+setup_case refute-only-unchanged-head
+printf 'P2 src/a.rs:30 — race\nP2 src/b.rs:127 — refuted earlier\nP3 src/c.rs:659 — test path\n' >"$F"
+set_state findings "$F"
+set_state round 3
+set_state fix_round.3.verify_head "$HEAD"
+set_state fix_round.3.since "$OLD"
+write_ruling_comment 970 $'RULING-1756-4\n\nrefutes: P2 src/a.rs\nrefutes: P3 src/c.rs'
+write_ruling_archive 4 970 $'refutes: P2 src/a.rs\nrefutes: P3 src/c.rs'
+run_verify_ruling 970
+[ "$RC" = 0 ] || fail "refute-only-unchanged-head exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict "FIX-OK reviewed=$HEAD" 'refute-only-unchanged-head'
+[ "$(read_state round)" = 3 ] || fail "refute-only-unchanged-head counted a round: $(read_state round)"
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "refute-only-unchanged-head did not record the reviewed head"
+assert_no_grant 'refute-only-unchanged-head'
+grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-970 refutes P3 src/c.rs' "${S%.state}.journal" \
+  || fail "refute-only-unchanged-head did not journal the refute"
+
+# fiber#4689: round 4, a prose P2 line kept reviewed behind, one P3 refuted.
+setup_case refute-only-unchanged-head-p3
+printf 'P2 at src/m.rs:979 is closed by the recorded ruling.\nP3 src/m.rs:1088 — snapshots differ\n' >"$F"
+set_state findings "$F"
+set_state round 4
+set_recorded_verify "$HEAD" "$F"
+set_state verify.round 4
+write_ruling_comment 971 $'RULING-1756-8\n\nrefutes: P3 src/m.rs'
+write_ruling_archive 8 971 'refutes: P3 src/m.rs'
+run_verify_ruling 971
+[ "$RC" = 0 ] || fail "refute-only-unchanged-head-p3 exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+[ "$(read_state round)" = 4 ] || fail "refute-only-unchanged-head-p3 counted a round: $(read_state round)"
+
+# A head that moved since the last verify still counts, so ROUND-LIMIT applies.
+setup_case refute-only-moved-head
+printf 'P1 src/main.sh:1 — initial finding\nP3 src/c.rs:3 — note\n' >"$F"
+set_state findings "$F"
+set_state round 2
+set_recorded_verify "$OLD" "$F"
+write_ruling_comment 972 'refutes: P3 src/c.rs'
+write_ruling_archive 5 972 'refutes: P3 src/c.rs'
+run_verify_ruling 972
+[ "$RC" = 1 ] || fail "refute-only-moved-head exited $RC, want ROUND-LIMIT: $OUT"
+assert_first_verdict ROUND-LIMIT 'refute-only-moved-head'
+assert_no_review 'refute-only-moved-head'
+[ "$(read_state round)" = 2 ] || fail "refute-only-moved-head changed round"
+
+# A refute-only ruling at an unchanged head must be archived to skip the limit.
+setup_case refute-only-unarchived
+printf 'P1 src/main.sh:1 — initial finding\nP3 src/c.rs:3 — note\n' >"$F"
+set_state findings "$F"
+set_state round 2
+set_recorded_verify "$HEAD" "$F"
+write_ruling_comment 973 'refutes: P3 src/c.rs'
+run_verify_ruling 973
+[ "$RC" = 1 ] || fail "refute-only-unarchived exited $RC, want ROUND-LIMIT: $OUT"
+assert_first_verdict ROUND-LIMIT 'refute-only-unarchived'
+assert_no_review 'refute-only-unarchived'
 
 # A ruling for another head keeps the existing verify path, without archive gating.
 setup_case ruling-closed-head-mismatch
