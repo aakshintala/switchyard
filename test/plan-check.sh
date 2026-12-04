@@ -89,7 +89,7 @@ expect_clean "clean plan" "$clean"
 # does not exist at the base. The line has three paths; the latter two must not
 # inherit the first token's exemption from the top-level check only.
 expect_problems "three-path Files entry checks every path" "$(mkplan three_files_paths '## Files\n- `src/lib.rs`, `ghost/support/mod.rs` and `ghost/y.rs`: edit\n')" \
-  'missing path: ghost/support/mod.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it\nmissing path: ghost/y.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+  'missing path: ghost/support/mod.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it\nmissing path: ghost/y.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 
 # Tasks with a command but no resolvable path warn without changing the exit status.
 expect_task_warning_clean "unresolvable Tasks path warning" "$(mkplan no_task_path '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Sweep with `perl -pi -e '\''s/old/new/'\'' src/lib.rs`.\n')"
@@ -148,12 +148,12 @@ expect_problems "missing path" "$(mkplan missing '## Rulings\nSee `src/nope.rs`.
   'missing path: src/nope.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
 
 # 3. a path on a line with the word new is exempt; a task line needs new too
-expect_problems "symbol-shaped Files entry is missing" "$(mkplan filesym '## Files\n- `feed_row`\n')" 'missing path: feed_row (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+expect_problems "symbol-shaped Files entry is missing" "$(mkplan filesym '## Files\n- `feed_row`\n')" 'missing path: feed_row (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 expect_clean "LICENSE Files entry resolves" "$(mkplan license '## Files\n- `LICENSE`\n')"
 expect_clean "Makefile Files entry resolves" "$(mkplan makefile '## Files\n- `Makefile`\n')"
 make_absent="$T/make-absent.md"
 printf '# Plan: #1 test\nBase: %s\n\n## Files\n- `Makefile`\n' "$BASE1" >"$make_absent"
-expect_problems "missing Makefile Files entry" "$make_absent" 'missing path: Makefile (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+expect_problems "missing Makefile Files entry" "$make_absent" 'missing path: Makefile (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 expect_problems "new symbol-shaped Files entry needs a path" "$(mkplan newfeed '## Files\n- `feed_row` (new)\n')" 'new Files entry feed_row must contain a slash or dot and cannot start with ./: give the full path'
 expect_problems "new Files entry rejects a dot-slash path" "$(mkplan newdot '## Files\n- `./feed_row.rs` (new)\n')" 'new Files entry ./feed_row.rs must contain a slash or dot and cannot start with ./: give the full path'
 expect_clean "new root Files path with extension passes" "$(mkplan newroot '## Files\n- `bar.rs` (new)\n')"
@@ -165,7 +165,7 @@ newcrate_confirmed="$(mkplan newcrateconfirmed '## Files\n- `crates/newcrate/src
 expect_clean "new-confirmed path under a new directory passes" "$newcrate_confirmed"
 expect_problems "new-confirmed feed_row needs a path" "$(mkplan feedconfirmed '## Files\n- `feed_row` (new-confirmed)\n')" 'new Files entry feed_row must contain a slash or dot and cannot start with ./: give the full path'
 expect_problems "new-confirmed Makefile needs a path" "$make_confirmed" 'new Files entry Makefile must contain a slash or dot and cannot start with ./: give the full path'
-expect_problems "symbol-shaped Files table entry is missing" "$(mkplan tablefeed '## Files\n| `feed_row` | write |\n')" 'missing path: feed_row (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+expect_problems "symbol-shaped Files table entry is missing" "$(mkplan tablefeed '## Files\n| `feed_row` | write |\n')" 'missing path: feed_row (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 claim_remote="$T/file-claim.git"
 git init --bare -q "$claim_remote"
 git -C "$R" push -q "$claim_remote" "$BASE2:refs/heads/main"
@@ -194,7 +194,7 @@ expect_clean "backticked new does not mark an existing Files path" "$(mkplan bac
 expect_problems "bare new still marks an existing Files path" "$(mkplan bareexistingnew '## Files\n- `src/lib.rs`: set in `fn new` (new)\n')" \
   'new path src/lib.rs already exists at base: drop the new mark'
 expect_problems "backticked delete does not exempt a missing Files path" "$(mkplan backtickeddelete '## Files\n- `src/nope.rs`: call `delete`\n')" \
-  'missing path: src/nope.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+  'missing path: src/nope.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 
 # 3a. a new task path that is not in Files is still checked by check 2
 expect_problems "new task path outside Files" "$(mkplan newout '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Create new `bin/brand-new-check`.\n')" \
@@ -202,7 +202,7 @@ expect_problems "new task path outside Files" "$(mkplan newout '## Files\n- `src
 
 # 4. new as part of a longer word does not exempt
 expect_problems "newer is not new" "$(mkplan newer '## Files\n- `src/nope.rs` (newer)\n')" \
-  'missing path: src/nope.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+  'missing path: src/nope.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 
 # 5. an ambiguous suffix (two files end in /x.rs) resolves but stays out of the Files check
 expect_task_warning_clean "ambiguous suffix is not outside Files" "$(mkplan ambig '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Edit `x.rs`.\n')"
@@ -284,7 +284,7 @@ expect_problems "problem lines name the fix" "$(mkplan fixes '## Files\n- `src/l
 # 10b. prose holds a camelCase token and a test name; a Files path still fails
 expect_clean "camelCase and test names in prose pass" "$(mkplan prose101 '## Files\n- `src/lib.rs`\n\n## Rulings\nCall `parseHeader` with `test_handles_empty_files` on `Shape::Round`.\n')"
 expect_problems "a bad path in Files still fails" "$(mkplan prose10b '## Files\n- `src/lib.rs`\n- `src/nope.rs`\n\n## Rulings\nCall `parseHeader` with `test_handles_empty_files` on `Shape::Round`.\n')" \
-  'missing path: src/nope.rs (line 6): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
+  'missing path: src/nope.rs (line 6): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 
 # 11j. numbered file citations are rejected in prose, including comma lists.
 expect_problems "comma list citation is rejected" "$(mkplan linelist '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Edit `src/lib.rs:1,2`.\n')" \
@@ -307,7 +307,7 @@ later="$(mkplan later '## Files\n- `src/later.rs`\n')"
 expect_clean "Base line resolves src/later.rs" "$later"
 run "$later" --base "$BASE1" --cwd "$R"
 [ "$code" = 1 ] || fail "--base BASE1 exits 1, got $code"
-[ "$out" = 'missing path: src/later.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it' ] || fail "--base BASE1: got [$out]"
+[ "$out" = 'missing path: src/later.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it' ] || fail "--base BASE1: got [$out]"
 
 # 12a. each problem names the mark it needs: (new) for a missing path, (reads) for an outside Files task path
 run "$(mkplan marknew_ '## Rulings\nSee `src/nope.rs`.\n')" --cwd "$R"

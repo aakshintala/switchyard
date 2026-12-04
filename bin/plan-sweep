@@ -74,12 +74,16 @@ nlines() {
 UNRESOLVED=""
 SEEN_UNRESOLVED="|"
 
-# add_unresolved KIND VALUE SUFFIX: one `unresolved ...` line, once per token
+# add_unresolved KIND VALUE SUFFIX: one `unresolved ...` line, once per token.
+# An unresolved path from a Files entry also gets the suggested `(new)` mark.
 add_unresolved() {
-  local key="$1:$2"
+  local key="$1:$2" suffix="$3"
   case "$SEEN_UNRESOLVED" in *"|$key|"*) return 0 ;; esac
   SEEN_UNRESOLVED="$SEEN_UNRESOLVED$key|"
-  UNRESOLVED="${UNRESOLVED}unresolved $1: $2$3"$'\n'
+  if [ "$1" = path ] && [ "${CUR_SEC:-}" = files ] && [ "${CUR_FILES_ENTRY:-0}" = 1 ]; then
+    suffix="$suffix: add (new) to the line if this PR creates it"
+  fi
+  UNRESOLVED="${UNRESOLVED}unresolved $1: $2$suffix"$'\n'
 }
 
 SYMS=""

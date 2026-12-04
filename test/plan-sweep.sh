@@ -523,7 +523,7 @@ Base: $EDGEBASE
 EOF
 run --cwd "$R" --base "$EDGEBASE" --plan "$T/plan-q3b.md" --out "$T/pack-q3b.md"
 [ "$code" = 1 ] || fail "q3b: unresolved Files paths exit 1, got $code [$out]"
-want="$(printf 'unresolved path: ghost/support/mod.rs (line 5)\nunresolved path: ghost/y.rs (line 5)')"
+want="$(printf 'unresolved path: ghost/support/mod.rs (line 5): add (new) to the line if this PR creates it\nunresolved path: ghost/y.rs (line 5): add (new) to the line if this PR creates it')"
 [ "$out" = "$want" ] || fail "q3b: all Files paths are unresolved, got [$out]"
 
 # q4. a plan with no symbol tokens starts no batch and prints nothing
