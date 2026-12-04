@@ -318,27 +318,41 @@ else
   fail "split-parent-only-ticket-is-unchanged (rc=$box_rc scp=$box_scp output=$box_out)"
 fi
 
-# By default a ruling for the ticket reaches the parent and each live split.
-new_box_run all-lanes
+# By default a ruling is a steer for the parent alone, even with a live split
+# whose roster line is the ticket's last.
+new_box_run default-parent
 box_line 5202 fiber-5202-build-0123abcd
 box_line 5202 fiber-5202-ui-build-89abcdef
-run_box_case all-lanes 5202
-if [ "$box_rc" -eq 0 ] \
-    && [ "$box_scp" = "$(printf '%s\n%s' "$host:lane-inbox/5202/ruling-5202-all-lanes.md" \
-                          "$host:lane-inbox/5202-ui/ruling-5202-all-lanes.md")" ] \
-    && grep -q '^lane: 5202-ui (split)' <<<"$box_out" \
-    && grep -q "delivered: $host:lane-inbox/5202-ui/" <<<"$box_out"; then
-  echo "ok split-ruling-reaches-every-live-lane"
+run_box_case default-parent 5202
+if [ "$box_rc" -eq 0 ] && [ "$box_scp" = "$host:lane-inbox/5202/ruling-5202-default-parent.md" ] \
+    && ! grep -q '^lane: ' <<<"$box_out"; then
+  echo "ok split-default-reaches-the-parent-only"
 else
-  fail "split-ruling-reaches-every-live-lane (rc=$box_rc scp=$box_scp output=$box_out)"
+  fail "split-default-reaches-the-parent-only (rc=$box_rc scp=$box_scp output=$box_out)"
 fi
 
-# A split that roster-done has retired gets nothing; the parent still does.
+# --all-splits reaches the parent and each live split.
+new_box_run all-lanes
+box_line 5206 fiber-5206-build-0123abcd
+box_line 5206 fiber-5206-ui-build-89abcdef
+run_box_case all-lanes 5206 --all-splits
+if [ "$box_rc" -eq 0 ] \
+    && [ "$box_scp" = "$(printf '%s\n%s' "$host:lane-inbox/5206/ruling-5206-all-lanes.md" \
+                          "$host:lane-inbox/5206-ui/ruling-5206-all-lanes.md")" ] \
+    && grep -q '^lane: 5206-ui (split)' <<<"$box_out" \
+    && grep -q "delivered: $host:lane-inbox/5206-ui/" <<<"$box_out"; then
+  echo "ok split-all-splits-reaches-every-live-lane"
+else
+  fail "split-all-splits-reaches-every-live-lane (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# With --all-splits, a split that roster-done has retired gets nothing; the
+# parent still does.
 new_box_run retired-split
 box_line 5203 fiber-5203-build-0123abcd
 box_line 5203 fiber-5203-ui-build-89abcdef
 printf '2026-01-02T00:00:00Z\t5203\tfiber-5203-ui-build-89abcdef\n' >"$box_run/roster-done"
-run_box_case retired-split 5203
+run_box_case retired-split 5203 --all-splits
 if [ "$box_rc" -eq 0 ] && [ "$box_scp" = "$host:lane-inbox/5203/ruling-5203-retired-split.md" ]; then
   echo "ok split-retired-split-gets-no-ruling"
 else
@@ -372,6 +386,18 @@ if [ "$box_rc" -eq 2 ] && [ -z "$box_scp" ] && grep -q "SPLIT label 'plan'" <<<"
   echo "ok split-flag-refuses-a-bad-label"
 else
   fail "split-flag-refuses-a-bad-label (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# --split and --all-splits together are refused before anything is archived.
+new_box_run both-flags
+box_line 5207 fiber-5207-build-0123abcd
+box_line 5207 fiber-5207-ui-build-89abcdef
+run_box_case both-flags 5207 --split ui --all-splits
+if [ "$box_rc" -eq 2 ] && [ -z "$box_scp" ] && grep -q 'cannot be combined' <<<"$box_out" \
+    && [ -z "$(ls "$box_run/rulings")" ]; then
+  echo "ok split-flag-with-all-splits-is-refused"
+else
+  fail "split-flag-with-all-splits-is-refused (rc=$box_rc scp=$box_scp output=$box_out)"
 fi
 
 [ "$failures" -eq 0 ]

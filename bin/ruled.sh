@@ -16,16 +16,18 @@
 # with SendMessage — so this script archives the ruling and tells you that,
 # rather than writing a file nothing reads.
 #
-# Usage: bash bin/ruled.sh <ticket> <ruling-file> [--split <label>]
+# Usage: bash bin/ruled.sh <ticket> <ruling-file> [--split <label> | --all-splits]
 #   bash bin/ruled.sh 4029 /abs/path/ruling-4029-1.md
 # INBOX_HOST overrides the roster lookup.
 #
 # A ticket can run split sub-lanes beside its parent lane (SPLIT=<label>
 # boxlaunch.sh, #2348). Each has its own session fiber-<n>-<label>..., inbox
 # lane-inbox/<n>-<label> and report fiber-<n>-<label>-report.md, under the same
-# roster ticket. A ruling is for the ticket, so by default it goes to every live
-# lane of it: the parent and each split the roster has not retired. --split
-# <label> sends it to that one split only (#2355).
+# roster ticket. A ruling is a steer addressed to one lane, so by default it goes
+# to the parent lane only, as it did before splits existed. --split <label> sends
+# it to that one split. --all-splits sends it to every live lane of the ticket:
+# the parent and each split the roster has not retired. The two flags cannot be
+# combined (#2355).
 
 set -uo pipefail
 
@@ -41,9 +43,10 @@ R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
 archive="$R/rulings"
 . "$script_dir/lib/fw-lib.sh"
 
-usage="usage: bash bin/ruled.sh <ticket> <ruling-file> [--split <label>]"
+usage="usage: bash bin/ruled.sh <ticket> <ruling-file> [--split <label> | --all-splits]"
 split=""
 split_set=0
+all_splits=0
 args=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -51,6 +54,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
             split=$2; split_set=1; shift 2 ;;
         --split=*) split=${1#--split=}; split_set=1; shift ;;
+        --all-splits) all_splits=1; shift ;;
         *) args+=("$1"); shift ;;
     esac
 done
@@ -61,6 +65,11 @@ src="${args[1]:-}"
 case "$ticket" in
     ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;;
 esac
+if [ "$split_set" = 1 ] && [ "$all_splits" = 1 ]; then
+    echo "ruled.sh: --split and --all-splits cannot be combined" >&2
+    echo "$usage" >&2
+    exit 2
+fi
 if [ "$split_set" = 1 ]; then
     fw_split_label_check ruled.sh "$split" || exit 2
 fi
@@ -275,11 +284,13 @@ split_retired() {
         }
         END { exit !(cut != "" && ts <= cut) }' "$R/roster-done"
 }
-t_keys=(); t_lines=()
+t_keys=(); t_lines=(); live_splits=()
 if [ "$split_set" = 1 ]; then
     t_keys+=("$split"); t_lines+=("$(lane_last "$split")")
+elif [ "$all_splits" = 0 ]; then
+    # The default: the parent lane only, as before splits existed.
+    t_keys+=(""); t_lines+=("$(lane_last "")")
 else
-    live_splits=()
     for l_key in $(printf '%s' "$lane_lines" | awk -F'\t' '$1 != "" && !seen[$1]++ { print $1 }'); do
         l_line=$(lane_last "$l_key")
         split_retired "$(printf '%s' "$l_line" | cut -f2)" "$(printf '%s' "$l_line" | cut -f3)" \
@@ -340,9 +351,9 @@ fi
 #
 # A split's reports are its own: inbox-send names them <sender>-<stamp>-..., with
 # sender box-<n>-<label>, and its report file is fiber-<n>-<label>-report.md. A
-# ruling for one split answers only that split's newest report. A ruling for
-# every lane answers the ticket's newest, as before, and also sees each live
-# split's report file, which the ticket-wide pattern does not match.
+# ruling for one split answers only that split's newest report. Otherwise a
+# ruling answers the ticket's newest, as before; with --all-splits it also sees
+# each live split's report file, which the ticket-wide pattern does not match.
 if [ "$split_set" = 1 ]; then
     report_srcs=("$R"/inbox/*-"$ticket"-"$split"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
                  "$R"/inbox/read/*-"$ticket"-"$split"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
