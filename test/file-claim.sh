@@ -368,9 +368,9 @@ while IFS= read -r s || [ -n "$s" ]; do
 done <"$T/sleeps"
 grep -Eq '^(1|1\.0)$' "$T/sleeps" || fail "jitter never reaches 1.0"
 
-# a directory path is not a file on main, so it reports new.
+# a directory path is not a file on main, so it reports new; a bare one is stored as sub/.
 out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" $CLAIM sub 2>/dev/null)" || fail "dir claim exits 0"
-[ "$out" = "$(printf 'GRANT sub new\nfile-claim: 1 granted, 0 refused')" ] || fail "dir reports new: $out"
+[ "$out" = "$(printf 'GRANT sub/ new\nfile-claim: 1 granted, 0 refused')" ] || fail "dir reports new: $out"
 # The slash form is a tree on main too (git cat-file -t says tree), so also new.
 out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" $CLAIM sub/ 2>/dev/null)" || fail "dir/ claim exits 0"
 [ "$out" = "$(printf 'GRANT sub/ new\nfile-claim: 1 granted, 0 refused')" ] || fail "dir/ reports new: $out"
@@ -936,16 +936,33 @@ out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4234 --grant --workt
 [ "$out" = "$(printf 'OVERLAP edge-6.txt lane:fiber-6006\nREFUSE edge-6.txt cap\nfile-claim: no claims recorded; 1 refused, 0 unclaimed because the batch was refused')" ] || fail "one overlapping grant over cap: $out"
 [ "$(claims_blob "$R" | awk -F '\t' '$2=="fiber-4234" {n++} END {print n+0}')" = "5" ] || fail "one-over-cap claim writes no extra row"
 
-# FILE_CLAIM_MAX_GRANT raises the cap; a non-numeric value exits 2.
+# The cap is fixed: FILE_CLAIM_MAX_GRANT in the environment does not raise it.
 R="$(fresh)"
 i=1
-while [ "$i" -le 6 ]; do
-  FILE_CLAIM_MAX_GRANT=6 FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo "g$i" >/dev/null 2>&1 || fail "grant $i of 6 with FILE_CLAIM_MAX_GRANT=6 exits 0"
+while [ "$i" -le 5 ]; do
+  FILE_CLAIM_MAX_GRANT=40 FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo "g$i" >/dev/null 2>&1 || fail "grant $i of 5 with FILE_CLAIM_MAX_GRANT=40 exits 0"
   i=$((i + 1))
 done
-[ "$(claims_blob "$R" | grep -c '^')" = "6" ] || fail "FILE_CLAIM_MAX_GRANT=6: six grants stored"
-FILE_CLAIM_MAX_GRANT=abc FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo g7 >/dev/null 2>&1
-[ "$?" = "2" ] || fail "non-numeric FILE_CLAIM_MAX_GRANT exits 2"
+out="$(FILE_CLAIM_MAX_GRANT=40 FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo g6 2>/dev/null)" && fail "FILE_CLAIM_MAX_GRANT=40: 6th grant exits non-zero"
+[ "$?" = "1" ] || fail "FILE_CLAIM_MAX_GRANT=40: 6th grant exits 1"
+[ "$out" = "$(printf 'REFUSE g6 cap\nfile-claim: no claims recorded; 1 refused, 0 unclaimed because the batch was refused')" ] || fail "FILE_CLAIM_MAX_GRANT=40 does not raise the cap: $out"
+[ "$(claims_blob "$R" | grep -c '^')" = "5" ] || fail "FILE_CLAIM_MAX_GRANT=40: five grants stored"
+
+# A bare directory grant is stored as dir/; at the cap, a file under it is an own hold.
+R="$(fresh)"
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo sub 2>/dev/null)" || fail "bare directory grant exits 0"
+[ "$out" = "$(printf 'GRANT sub/ new\nfile-claim: 1 granted, 0 refused')" ] || fail "bare directory grant output: $out"
+[ "$(claims_blob "$R" | cut -f1)" = "sub/" ] || fail "bare directory grant stores sub/: $(claims_blob "$R")"
+FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo g2 g3 g4 g5 >/dev/null 2>&1 || fail "fill grant cap after directory grant"
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --worktree t:dG --repo test/repo sub/b.txt 2>/dev/null)" || fail "file under own directory row at cap exits 0"
+[ "$out" = "$(printf 'GRANT sub/b.txt exists\nfile-claim: 1 granted, 0 refused')" ] || fail "file under own directory row at cap: $out"
+[ "$(claims_blob "$R" | grep -c '^')" = "5" ] || fail "file under own directory row adds no row"
+
+# A --plan-file entry naming a directory without a slash is claimed as given.
+R="$(fresh)"
+PLAN_BARE="$(make_plan bare-dir.md sub)"
+out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4226 --plan-file "$PLAN_BARE" --worktree t:dG --repo test/repo 2>/dev/null)" || fail "plan-file bare directory exits 0"
+[ "$(claims_blob "$R" | cut -f1)" = "sub" ] || fail "plan-file bare directory is not normalized: $(claims_blob "$R")"
 
 # a call that would cross the cap refuses every new grant path in the call.
 R="$(fresh)"
@@ -955,7 +972,7 @@ out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4225 --grant --workt
 [ "$(claims_blob "$R" | grep -c '^')" = "3" ] || fail "over-cap call writes nothing"
 
 # --- refusal hints: stderr names the remedy; stdout REFUSE lines are unchanged --
-# A cap refusal hints at FILE_CLAIM_MAX_GRANT on stderr.
+# A cap refusal says the cap is fixed and points to --plan-file on stderr.
 R="$(fresh)"
 i=1
 while [ "$i" -le 5 ]; do
@@ -965,7 +982,9 @@ done
 out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane fiber-4226 --grant --worktree t:dH --repo test/repo h6 2>"$T/e-cap-hint")" && fail "cap-hint claim exits non-zero"
 [ "$?" = "1" ] || fail "cap-hint claim exits 1"
 [ "$out" = "$(printf 'REFUSE h6 cap\nfile-claim: no claims recorded; 1 refused, 0 unclaimed because the batch was refused')" ] || fail "cap-hint stdout unchanged: $out"
-grep -qF 'FILE_CLAIM_MAX_GRANT' "$T/e-cap-hint" || fail "cap hint names FILE_CLAIM_MAX_GRANT: $(cat "$T/e-cap-hint")"
+grep -qF 'fixed grant cap of 5' "$T/e-cap-hint" || fail "cap hint says the cap is fixed: $(cat "$T/e-cap-hint")"
+grep -qF -- '--plan-file' "$T/e-cap-hint" || fail "cap hint points to --plan-file: $(cat "$T/e-cap-hint")"
+! grep -qF 'FILE_CLAIM_MAX_GRANT' "$T/e-cap-hint" || fail "cap hint no longer names FILE_CLAIM_MAX_GRANT: $(cat "$T/e-cap-hint")"
 
 # Ordinary PR overlaps are reported but carry no self-PR refusal hint.
 R="$(fresh)"
@@ -983,10 +1002,11 @@ out="$(FILE_CLAIM_REMOTE="$R" bash "$FC" claim --lane sweep-4231 --grant --workt
 grep -qF -- '--self-pr 42' "$T/e-sweep-pr-hint" || fail "sweep PR refusal hints at --self-pr 42"
 export GH_PRS_JSON="$T/prs-empty.json"
 
-# usage names the grant-cap variable.
+# usage says the grant cap is fixed and no longer names an override variable.
 bash "$FC" claim --lane fiber-4222 --repo test/repo >/dev/null 2>"$T/e-usage-hint" && fail "usage exits non-zero"
 [ "$?" = "2" ] || fail "usage exits 2"
-grep -qF 'FILE_CLAIM_MAX_GRANT' "$T/e-usage-hint" || fail "usage names FILE_CLAIM_MAX_GRANT: $(cat "$T/e-usage-hint")"
+grep -qF 'grant cap is fixed at 5' "$T/e-usage-hint" || fail "usage says the grant cap is fixed: $(cat "$T/e-usage-hint")"
+! grep -qF 'FILE_CLAIM_MAX_GRANT' "$T/e-usage-hint" || fail "usage no longer names FILE_CLAIM_MAX_GRANT: $(cat "$T/e-usage-hint")"
 grep -qF 'file-claim prune --lane ID [--repo R]' "$T/e-usage-hint" || fail "usage documents prune --lane: $(cat "$T/e-usage-hint")"
 
 # --- --plan and --grant are exclusive --------------------------------------------
