@@ -19,7 +19,38 @@
 # origin's GitHub URL (no network call), then `gh repo view`. With none, exit 2.
 # GH_CI_INTERVAL the watch poll seconds (default 120). Under Claude Code
 # (CLAUDECODE set, any non-empty value), wait ignores --timeout below 600 and uses 7200.
+# Every gh call goes through gh_call (bin/lib/gh-call.sh): it is logged to
+# ~/.cache/agents/gh-calls.log (read it with gh-calls), and a call that hits a
+# GitHub rate limit sleeps until the reset plus a random 0-120 s jitter, then
+# retries once. A rate-limited read is never a red result. In wait, the
+# backoff counts against --timeout like the poll sleeps, and stops at it.
 set -euo pipefail
+self="$0"
+case "$self" in */*) ;; *) self="$(command -v "$self")" ;; esac
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(cd "$(dirname "$self")" && pwd)/$link" ;; esac
+done
+# shellcheck disable=SC1091
+. "$(cd "$(dirname "$self")" && pwd)/lib/gh-call.sh"
+# shellcheck disable=SC2034 # the GH_CALL_* settings are read by gh-call.sh
+GH_CALL_TOOL=gh-ci
+GH_CALL_SLEPT="$(mktemp "${TMPDIR:-/tmp}/gh-ci-slept.XXXXXX")"
+trap 'rm -f "$GH_CALL_SLEPT"' EXIT
+# the backoff's waiting line goes to the real stderr even where a call drops it
+exec 9>&2
+# shellcheck disable=SC2034
+GH_CALL_NOTE_FD=9
+
+# backoff_charge: inside a wait, add the seconds the rate-limit backoff slept
+# to the caller's $slept, and give the next gh calls what is left of $timeout
+# as their backoff budget.
+backoff_charge() {
+  slept=$((slept + $(gh_call_slept_take)))
+  # shellcheck disable=SC2034
+  if [ "$slept" -lt "$timeout" ]; then GH_CALL_BUDGET=$((timeout - slept)); else GH_CALL_BUDGET=0; fi
+}
+
 usage() {
   echo "usage: gh-ci snapshot <pr> | failures <run> | failures --pr <n> | watch-verified <run> --pr <n>" >&2
   echo "       gh-ci verdict <branch-or-sha> | resample <pr> \"<job name>\" --until <regex> [--max <n>]" >&2
@@ -43,7 +74,7 @@ SKIPPED_JOB_RC=5
 head_state() {
   local sha="" state="" out="" err="" rc=0 errf
   errf="$(mktemp)"
-  out=$(gh api "repos/$REPO/pulls/$1" --jq '"\(.head.sha) \(.mergeable_state // "unknown" | ascii_upcase)"' 2>"$errf") || rc=$?
+  out=$(gh_call api "repos/$REPO/pulls/$1" --jq '"\(.head.sha) \(.mergeable_state // "unknown" | ascii_upcase)"' 2>"$errf") || rc=$?
   err=$(cat "$errf"); rm -f "$errf"
   if [ "$rc" -ne 0 ] && grep -qE 'HTTP 404|Not Found' <<<"$err"; then
     echo "PR $1 not found in $REPO" >&2
@@ -77,11 +108,11 @@ pr_head() {
 # Two API calls total: one pr view, one pr checks; a third pr view for
 # mergeable and mergeStateStatus happens only with no checks on the head.
 cmd_snapshot() {
-  local pr="${1:?missing pr number}"
+  local pr="${1:?missing pr number}"; gh_call_ref "pr=$pr"
   local out head ci flake pending fails merge_json merge_pair mergeable mstate
   head=$(pr_head "$pr")
   echo "head: ${head:0:8}"
-  out=$(gh pr checks "$pr" --repo "$REPO" 2>&1 || true)
+  out=$(gh_call pr checks "$pr" --repo "$REPO" 2>&1 || true)
   ci=$(echo "$out" | awk -F'\t' 'tolower($1) == "ci" {print $2; exit}')
   flake=$(echo "$out" | awk -F'\t' '$1 ~ /^Flake watch/ {print $2; exit}')
   echo "CI: ${ci:-unknown}"
@@ -98,7 +129,7 @@ cmd_snapshot() {
     return 0
   fi
   merge_json=""
-  merge_json=$(gh pr view "$pr" --repo "$REPO" --json mergeable,mergeStateStatus 2>/dev/null) || merge_json=""
+  merge_json=$(gh_call pr view "$pr" --repo "$REPO" --json mergeable,mergeStateStatus 2>/dev/null) || merge_json=""
   merge_pair=""
   if [ -n "$merge_json" ]; then
     merge_pair=$(printf '%s' "$merge_json" | jq -r '"\(.mergeable // "") \(.mergeStateStatus // "")"' 2>/dev/null) || merge_pair=""
@@ -174,10 +205,10 @@ workflow_bounds() {
 # workflow_bounds table. Fails when the run, the file, or the parse fails.
 run_bounds() {
   local run="$1" info head_sha path raw
-  info=$(gh api "repos/$REPO/actions/runs/$run" --jq '"\(.head_sha) \(.path)"' 2>/dev/null) || return 1
+  info=$(gh_call api "repos/$REPO/actions/runs/$run" --jq '"\(.head_sha) \(.path)"' 2>/dev/null) || return 1
   read -r head_sha path <<<"$info"
   [ -n "${head_sha:-}" ] && [ -n "${path:-}" ] || return 1
-  raw=$(gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$path?ref=$head_sha" 2>/dev/null) || return 1
+  raw=$(gh_call api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$path?ref=$head_sha" 2>/dev/null) || return 1
   [ -n "$raw" ] || return 1
   printf '%s' "$raw" | workflow_bounds
 }
@@ -256,7 +287,7 @@ print_failing() {
     suffix=""
     if [ "$bucket" = "cancel" ] && [ -n "$run" ]; then
       table=$(run_bounds "$run" 2>/dev/null) || table=""
-      jobs_json=$(gh run view "$run" --repo "$REPO" --json jobs 2>/dev/null) || jobs_json=""
+      jobs_json=$(gh_call run view "$run" --repo "$REPO" --json jobs 2>/dev/null) || jobs_json=""
       if [ -n "$jobs_json" ]; then
         line=$(printf '%s' "$jobs_json" | jq -r --arg name "$jname" '.jobs[]? | select(.name == $name and .conclusion == "cancelled") | "\(.startedAt // .started_at // "")\t\(.completedAt // .completed_at // "")"' 2>/dev/null | head -n 1)
         if [ -n "$line" ]; then
@@ -283,11 +314,11 @@ red_commit_hint() {
   local run="$1" jname="$2" lower ticket labels
   lower=$(printf '%s' "$jname" | tr '[:upper:]' '[:lower:]')
   case "$lower" in *"red commit"*) ;; *) return 0;; esac
-  ticket=$(gh run view "$run" --repo "$REPO" --log 2>/dev/null \
+  ticket=$(gh_call run view "$run" --repo "$REPO" --log 2>/dev/null \
     | sed -nE 's/.*ticket: ([0-9]+); bug: true.*/\1/p') || return 0
   ticket="${ticket%%$'\n'*}" # first match; sed reads the whole log, so gh never sees SIGPIPE under pipefail
   [ -n "$ticket" ] || return 0
-  labels=$(gh issue view "$ticket" --repo "$REPO" --json labels -q '.labels[].name' 2>/dev/null) || return 0
+  labels=$(gh_call issue view "$ticket" --repo "$REPO" --json labels -q '.labels[].name' 2>/dev/null) || return 0
   case "$(printf '\n%s\n' "$labels")" in *$'\nbug\n'*) return 0;; esac
   echo "ticket #$ticket no longer has the bug label: rerun the whole run (gh run rerun $run, not --failed) or push"
 }
@@ -302,11 +333,11 @@ cmd_failures() {
   if [ "${1:-}" = "--pr" ]; then
     [ $# -eq 2 ] || usage
     case "${2:-}" in ''|*[!0-9]*) usage;; esac
-    pr="$2"
+    pr="$2"; gh_call_ref "pr=$pr"
     head=$(pr_head "$pr") || return 1
     short="${head:0:8}"
     local runs_json runs
-    runs_json=$(gh run list --repo "$REPO" --commit "$head" --limit 100 --json databaseId,name,event,conclusion,workflowName,status) \
+    runs_json=$(gh_call run list --repo "$REPO" --commit "$head" --limit 100 --json databaseId,name,event,conclusion,workflowName,status) \
       || { echo "could not list runs for PR $pr head $short" >&2; return 1; }
     runs=$(printf '%s' "$runs_json" | jq -r '([.[] | {k: "\(.workflowName // .name // "")\u001f\(.event // "")", id: .databaseId}] | group_by(.k) | map(max_by(.id).id)) as $newest | .[] | select((.status != null and .status != "completed") or .conclusion=="failure" or .conclusion=="cancelled") | select(.databaseId as $id | $newest | index($id)) | "\(.databaseId)\t\(.name)"') \
       || { echo "could not parse runs for PR $pr head $short" >&2; return 1; }
@@ -319,7 +350,7 @@ cmd_failures() {
     [ $# -eq 1 ] || usage
     case "${1:-}" in ''|*[!0-9]*) usage;; esac
     local run="$1" run_name
-    run_name=$(gh run view "$run" --repo "$REPO" --json name --jq .name 2>/dev/null) || run_name="$run"
+    run_name=$(gh_call run view "$run" --repo "$REPO" --json name --jq .name 2>/dev/null) || run_name="$run"
     runs_list=$(printf '%s\t%s' "$run" "$run_name")
     label="in run $run"
   fi
@@ -328,13 +359,13 @@ cmd_failures() {
     [ -n "${run_id:-}" ] || continue
     case "$run_name" in ''|null) run_name="$run_id";; esac
     local run_json run_status failures_so_far
-    run_json=$(gh run view "$run_id" --repo "$REPO" --json status 2>/dev/null) \
+    run_json=$(gh_call run view "$run_id" --repo "$REPO" --json status 2>/dev/null) \
       || { echo "could not read status for run $run_id" >&2; return 1; }
     run_status=$(printf '%s' "$run_json" | jq -r '.status // ""' 2>/dev/null) \
       || { echo "could not parse status for run $run_id" >&2; return 1; }
     [ -n "$run_status" ] || { echo "could not read status for run $run_id" >&2; return 1; }
     if [ "$run_status" != "completed" ]; then
-      jobs_json=$(gh run view "$run_id" --repo "$REPO" --json jobs) \
+      jobs_json=$(gh_call run view "$run_id" --repo "$REPO" --json jobs) \
         || { echo "could not read jobs for run $run_id" >&2; return 1; }
       failures_so_far=$(printf '%s' "$jobs_json" | jq -r '[.jobs[]? | select(.conclusion=="failure" or .conclusion=="cancelled")] | length') \
         || { echo "could not parse jobs for run $run_id" >&2; return 1; }
@@ -343,7 +374,7 @@ cmd_failures() {
       still_running=1
       continue
     fi
-    jobs_json=$(gh run view "$run_id" --repo "$REPO" --json jobs) \
+    jobs_json=$(gh_call run view "$run_id" --repo "$REPO" --json jobs) \
       || { echo "could not read jobs for run $run_id" >&2
            [ -n "$pr" ] || echo "if $run_id is a PR number, use: gh-ci failures --pr $run_id" >&2
            return 1; }
@@ -365,7 +396,7 @@ cmd_failures() {
           found=1
           local failed_log
           failed_log="$(mktemp "${TMPDIR:-/tmp}/gh-ci-failed-log.XXXXXX")"
-          gh run view "$run_id" --repo "$REPO" --job "$jid" --log-failed 2>&1 \
+          gh_call run view "$run_id" --repo "$REPO" --job "$jid" --log-failed 2>&1 \
             | sed "s/^[^${tab}]*${tab}[^${tab}]*${tab}//" \
             | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^[:space:]]*[[:space:]]+//' \
             | sed -E "s/(${esc}\[|\^\[\[)[0-9;]*[A-Za-z]//g" \
@@ -421,18 +452,19 @@ cmd_watch_verified() {
   local pr=""
   while [ $# -gt 0 ]; do case "$1" in --pr) pr="${2:?}"; shift 2;; *) usage;; esac; done
   [ -n "$pr" ] || usage
+  gh_call_ref "pr=$pr"
   local head run_sha
   head=$(pr_head "$pr")
-  run_sha=$(gh run view "$run" --repo "$REPO" --json headSha --jq .headSha)
+  run_sha=$(gh_call run view "$run" --repo "$REPO" --json headSha --jq .headSha)
   if [ "$run_sha" != "$head" ]; then
     echo "run $run is on ${run_sha:0:8}, PR head is ${head:0:8}: stale run" >&2
     return 1
   fi
   # gh run watch polls every 3s by default; several concurrent watchers
   # trip GitHub's secondary rate limit on the Actions API.
-  gh run watch "$run" --repo "$REPO" --exit-status --interval "${GH_CI_INTERVAL:-120}" >/dev/null || true
+  gh_call run watch "$run" --repo "$REPO" --exit-status --interval "${GH_CI_INTERVAL:-120}" >/dev/null || true
   local out ci pending
-  out=$(gh pr checks "$pr" --repo "$REPO" 2>&1 || true)
+  out=$(gh_call pr checks "$pr" --repo "$REPO" 2>&1 || true)
   ci=$(echo "$out" | awk -F'\t' 'tolower($1) == "ci" {print $2; exit}')
   pending=$(echo "$out" | awk -F'\t' '$2 == "pending" || $2 == "queued" {n++} END {print n+0}')
   echo "head: ${head:0:8} CI: ${ci:-unknown} pending: $pending"
@@ -448,6 +480,7 @@ cmd_watch_verified() {
 # refuses while the run is in progress.
 cmd_resample() {
   local pr="${1:?missing pr number}"; local job="${2:?missing job name}"; shift 2
+  gh_call_ref "pr=$pr"
   local until_re="" max=12
   while [ $# -gt 0 ]; do case "$1" in
     --until) until_re="${2:?}"; shift 2;;
@@ -456,22 +489,22 @@ cmd_resample() {
   [ -n "$until_re" ] || usage
   local out="${GH_CI_OUT:-/tmp/gh-ci-resample-$pr}"; mkdir -p "$out"
   local branch run
-  branch=$(gh pr view "$pr" --repo "$REPO" --json headRefName --jq .headRefName)
-  run=$(gh run list --repo "$REPO" --branch "$branch" --workflow ci.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+  branch=$(gh_call pr view "$pr" --repo "$REPO" --json headRefName --jq .headRefName)
+  run=$(gh_call run list --repo "$REPO" --branch "$branch" --workflow ci.yml --limit 1 --json databaseId --jq '.[0].databaseId')
   [ -n "$run" ] || { echo "no run on $branch (unmergeable PRs get none)" >&2; return 1; }
   echo "run: $run"
   local attempt jid concl log
   for attempt in $(seq 1 "$max"); do
-    while [ "$(gh run view "$run" --repo "$REPO" --json status --jq .status)" != "completed" ]; do
+    while [ "$(gh_call run view "$run" --repo "$REPO" --json status --jq .status)" != "completed" ]; do
       sleep "${GH_CI_INTERVAL:-120}"
     done
-    jid=$(gh run view "$run" --repo "$REPO" --json jobs --jq ".jobs[] | select(.name==\"$job\") | .databaseId" | tail -1)
-    concl=$(gh run view "$run" --repo "$REPO" --json jobs --jq ".jobs[] | select(.name==\"$job\") | .conclusion" | tail -1)
+    jid=$(gh_call run view "$run" --repo "$REPO" --json jobs --jq ".jobs[] | select(.name==\"$job\") | .databaseId" | tail -1)
+    concl=$(gh_call run view "$run" --repo "$REPO" --json jobs --jq ".jobs[] | select(.name==\"$job\") | .conclusion" | tail -1)
     log="$out/attempt-$attempt.log"
-    gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" > "$log" 2>&1 || true
+    gh_call api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" > "$log" 2>&1 || true
     echo "attempt: $attempt job: $jid conclusion: ${concl:-unknown} log: $log"
     if grep -aqE "$until_re" "$log"; then echo "caught: $log"; return 0; fi
-    gh run rerun "$run" --repo "$REPO" >/dev/null
+    gh_call run rerun "$run" --repo "$REPO" >/dev/null
     sleep 90
   done
   echo "no match in $max attempts"; return 1
@@ -481,9 +514,9 @@ cmd_resample() {
 # classic protection (a classic 404 means none), one per line.
 required_names_for_base() {
   local base="$1" rules classic
-  rules=$(gh api "repos/$REPO/rules/branches/$base" \
+  rules=$(gh_call api "repos/$REPO/rules/branches/$base" \
     --jq '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[]?.context') || return 1
-  if ! classic=$(gh api "repos/$REPO/branches/$base/protection/required_status_checks" --jq '.contexts[]?' 2>&1); then
+  if ! classic=$(gh_call api "repos/$REPO/branches/$base/protection/required_status_checks" --jq '.contexts[]?' 2>&1); then
     case "$classic" in *"HTTP 404"*) classic="" ;; *) return 1 ;; esac
   fi
   printf '%s\n' "$rules" "$classic" | grep -v '^$' | sort -u || true
@@ -492,7 +525,7 @@ required_names_for_base() {
 # required_names <pr>: the required check names on the PR's base branch.
 required_names() {
   local base
-  base=$(gh api "repos/$REPO/pulls/$1" --jq .base.ref) && [ -n "$base" ] || return 1
+  base=$(gh_call api "repos/$REPO/pulls/$1" --jq .base.ref) && [ -n "$base" ] || return 1
   required_names_for_base "$base"
 }
 
@@ -516,9 +549,9 @@ required_names() {
 # timeout-minutes. Fails when a call fails.
 head_checks() {
   local sha="$1" runs payload
-  runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" \
+  runs=$(gh_call api --paginate "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" \
     | jq -cs '[.[].workflow_runs[]? | {key: (.id | tostring), value: {workflow: (.name // ""), event: (.event // ""), status: (.status // "completed"), attempt: (.run_attempt // 1)}}] | from_entries') || return 1
-  payload=$(gh api --paginate "repos/$REPO/commits/$sha/check-runs?per_page=100&filter=latest" \
+  payload=$(gh_call api --paginate "repos/$REPO/commits/$sha/check-runs?per_page=100&filter=latest" \
     | jq -cs --argjson runs "$runs" '
       [.[].check_runs[]? | (.details_url // .html_url // "") as $link
         | {name: .name,
@@ -568,11 +601,11 @@ report_dropped() {
 # nothing. This helper runs only when a required check reaches the no-start bound.
 jobless_runs() {
   local sha="$1" runs_json run_ids run_id jobs_json
-  runs_json=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" 2>/dev/null) || return 0
+  runs_json=$(gh_call api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" 2>/dev/null) || return 0
   run_ids=$(printf '%s' "$runs_json" | jq -r '.workflow_runs[]?.id | select(type == "number" or type == "string")' 2>/dev/null) || return 0
   while IFS= read -r run_id || [ -n "$run_id" ]; do
     [ -n "$run_id" ] || continue
-    jobs_json=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=1" 2>/dev/null) || continue
+    jobs_json=$(gh_call api "repos/$REPO/actions/runs/$run_id/jobs?per_page=1" 2>/dev/null) || continue
     if jq -e 'type == "object" and .total_count == 0' <<<"$jobs_json" >/dev/null 2>&1; then
       printf '%s\n' "$run_id"
     fi
@@ -591,7 +624,7 @@ cmd_verdict() {
   [[ ! "$ref" =~ [[:space:]] ]] || usage
 
   errf="$(mktemp)"
-  sha=$(gh api "repos/$REPO/commits/$ref" --jq .sha 2>"$errf") || rc=$?
+  sha=$(gh_call api "repos/$REPO/commits/$ref" --jq .sha 2>"$errf") || rc=$?
   err=$(cat "$errf"); rm -f "$errf"
   if [ "$rc" -ne 0 ]; then
     case "$err" in
@@ -609,7 +642,7 @@ cmd_verdict() {
     return 1
   fi
 
-  base=$(gh api "repos/$REPO" --jq .default_branch) \
+  base=$(gh_call api "repos/$REPO" --jq .default_branch) \
     || { echo "gh-ci: cannot read default branch for $REPO" >&2; return 1; }
   if [ -z "$base" ]; then
     echo "gh-ci: cannot read default branch for $REPO" >&2
@@ -730,9 +763,10 @@ wait_run() {
   local head="" run_sha slept=0 run_json status concl jobs_json jobs_lines
   local table jname jconcl started completed suffix tab
   tab=$(printf '\t')
+  backoff_charge
   if [ -n "$pr" ]; then
     head=$(pr_head "$pr") || return $?
-    run_sha=$(gh run view "$run" --repo "$REPO" --json headSha --jq .headSha) \
+    run_sha=$(gh_call run view "$run" --repo "$REPO" --json headSha --jq .headSha) \
       || { echo "could not read run $run" >&2; return 1; }
     if [ "$run_sha" != "$head" ]; then
       echo "run $run is on ${run_sha:0:8}, PR head is ${head:0:8}: stale run" >&2
@@ -740,7 +774,8 @@ wait_run() {
     fi
   fi
   while true; do
-    run_json=$(gh run view "$run" --repo "$REPO" --json status,conclusion 2>/dev/null) || run_json=""
+    run_json=$(gh_call run view "$run" --repo "$REPO" --json status,conclusion 2>/dev/null) || run_json=""
+    backoff_charge
     status=$(printf '%s' "$run_json" | jq -r '.status // ""' 2>/dev/null) || status=""
     concl=$(printf '%s' "$run_json" | jq -r '.conclusion // ""' 2>/dev/null) || concl=""
     if [ "$status" != "completed" ]; then
@@ -769,7 +804,7 @@ wait_run() {
     else
       echo "run: $run fail"
     fi
-    jobs_json=$(gh run view "$run" --repo "$REPO" --json jobs 2>/dev/null) || jobs_json=""
+    jobs_json=$(gh_call run view "$run" --repo "$REPO" --json jobs 2>/dev/null) || jobs_json=""
     jobs_lines=$(printf '%s' "$jobs_json" | jq -r '.jobs[]? | select(.conclusion=="failure" or .conclusion=="cancelled") | "\(.name)\t\(.conclusion)\t\(.startedAt // .started_at // "")\t\(.completedAt // .completed_at // "")"' 2>/dev/null) || jobs_lines=""
     table=""
     if grep -q "${tab}cancelled$tab" <<<"$jobs_lines"; then table=$(run_bounds "$run" 2>/dev/null) || table=""; fi
@@ -819,6 +854,7 @@ cmd_wait() {
     echo "gh-ci: --timeout $timeout ignored under Claude Code (waits run in the background); using 7200" >&2
     timeout=7200
   fi
+  [ -z "${pr_opt:-$pr}" ] || gh_call_ref "pr=${pr_opt:-$pr}"
   local interval="${GH_CI_INTERVAL:-120}"
   if [ -n "$run" ]; then
     wait_run "${pr_opt:-$pr}" "$run" "$timeout" "$interval"
@@ -826,8 +862,9 @@ cmd_wait() {
   fi
   local slept=0 head head2 state state2 checks_json payload reported=" " max_src max_map filtered padded verdict hs hs_rc missing_count missing_name run_id
   local dirty_head="" dirty_for=0 draft=false progress p_pend p_pass p_fail
+  backoff_charge
   if [ -z "$job" ]; then
-    if [ "$(gh api "repos/$REPO/pulls/$pr" --jq .draft 2>/dev/null)" = "true" ]; then
+    if [ "$(gh_call api "repos/$REPO/pulls/$pr" --jq .draft 2>/dev/null)" = "true" ]; then
       draft=true
     fi
     if [ "$draft" = true ]; then
@@ -841,6 +878,7 @@ cmd_wait() {
   fi
   while true; do
     hs_rc=0; hs=$(head_state "$pr") || hs_rc=$?
+    backoff_charge
     [ "$hs_rc" -ne 4 ] || return 1
     if [ "$hs_rc" -ne 0 ]; then
       [ "$slept" -lt "$timeout" ] || { echo "head: unreadable timeout after ${timeout}s"; return 124; }
@@ -902,6 +940,7 @@ cmd_wait() {
           || checks_json='{}'
       fi
     fi
+    backoff_charge
     progress=$(printf '%s' "$checks_json" | jq -r --arg job "$job" 'if type != "array" then empty else
       "\([.[] | select(.bucket != "pass" and .bucket != "skipping" and .bucket != "fail" and .bucket != "cancel")] | length) \([.[] | select(.bucket == "pass" or (.bucket == "skipping" and $job == ""))] | length) \([.[] | select(.bucket == "fail" or .bucket == "cancel")] | length)" end' 2>/dev/null) || progress=""
     if [ -n "$progress" ] && [ "$progress" != "$last_progress" ]; then
@@ -942,6 +981,7 @@ cmd_wait() {
       continue
     fi
     hs_rc=0; hs=$(head_state "$pr") || hs_rc=$?
+    backoff_charge
     [ "$hs_rc" -ne 4 ] || return 1
     if [ "$hs_rc" -ne 0 ]; then
       [ "$slept" -lt "$timeout" ] || { echo "head: unreadable timeout after ${timeout}s"; return 124; }
@@ -1009,7 +1049,7 @@ else
     REPO="${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}"
   else
     REPO=""
-    if out="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>&1)"; then
+    if out="$(gh_call repo view --json nameWithOwner --jq .nameWithOwner 2>&1)"; then
       REPO="$out"
     else
       last="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 || true)"

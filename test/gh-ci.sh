@@ -66,6 +66,17 @@ gh() (
     echo "fake gh: gh pr $1 is refused: gh-ci wait reads REST (repos/O/N/pulls, commits/SHA/check-runs)" >&2
     exit 9
   fi
+  # each rate-limited line makes one api call (but rate_limit) fail with that
+  # stderr line, consumed as it is served; rate-reset is the epoch rate_limit reports as core.reset
+  if [ "$1" = "api" ] && [ "${2:-}" = rate_limit ]; then
+    jq -n --argjson r "$(cat "$T/state/rate-reset")" "{resources: {core: {remaining: 0, reset: \$r}, graphql: {remaining: 0, reset: \$r}}}" | jq -r "$4"
+    exit 0
+  fi
+  if [ "$1" = "api" ] && [ -s "$T/state/rate-limited" ]; then
+    head -1 "$T/state/rate-limited" >&2
+    tail -n +2 "$T/state/rate-limited" >"$T/state/rate-limited.tmp"; mv "$T/state/rate-limited.tmp" "$T/state/rate-limited"
+    exit 1
+  fi
   if [ "$1" = "api" ]; then
     shift
     path=""; jq=""
@@ -220,6 +231,7 @@ reset_state() {
   rm -f "$T/state"/issue-*-labels.txt "$T/state"/runlog-*.txt
   rm -f "$T/state"/run-info-*.json "$T/state/contents.txt" "$T/state/contents-fail"
   rm -f "$T/state/pr-checks.txt" "$T/state/pr-checks-rc" "$T/state/pr-view.json" "$T/state/pr-view-fail"
+  rm -f "$T/state/rate-limited" "$T/state/rate-reset" "$HOME/.cache/agents/gh-calls.log" "$HOME/.cache/agents/gh-calls.log.1"
   : >"$T/state/gh-args.txt"
 }
 
@@ -2161,6 +2173,125 @@ run_failures 123
 [ "$CODE" = "0" ] || fail "agreeing bounds digest exits 0 (got $CODE): [$OUT]"
 grep -Fq "=== wf-123 / Tests (ubuntu-24.04): cancelled (elapsed 40:00, timeout-minutes 35: TIMEOUT)" <<<"$OUT" \
   || fail "agreeing bounds keep the timeout label: [$OUT]"
+
+# --- cases: rate limits. A call that fails on a rate limit sleeps until the
+# --- reset (read from the free rate_limit endpoint) plus 0-120 s of jitter,
+# --- then retries once; the wait never reads that as red.
+export GH_CI_INTERVAL=7
+unset GH_CALL_TEST_JITTER
+RL_PRIMARY="gh: API rate limit exceeded for user ID 1. (HTTP 403)"
+for i in 1 2 3; do
+  reset_state
+  set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+  reset_at=$(( $(date +%s) + 300 ))
+  echo "$reset_at" >"$T/state/rate-reset"
+  echo "$RL_PRIMARY" >"$T/state/rate-limited"
+  t0=$(date +%s); run_wait 7; t1=$(date +%s)
+  [ "$CODE" = "0" ] || fail "rate-limited read then green exits 0, not red (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
+  [ "$(wc -l <"$T/state/sleeps.txt" | tr -d ' ')" = 1 ] || fail "primary limit sleeps once: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
+  d=$(cat "$T/state/sleeps.txt")
+  if [ "$((t1 + d))" -lt "$reset_at" ] || [ "$((t0 + d))" -gt "$((reset_at + 120))" ]; then
+    fail "primary backoff ends in [reset, reset+120]: slept $d, reset in $((reset_at - t0))s"
+  fi
+  grep -q '^gh api rate_limit' "$T/state/gh-args.txt" || fail "primary backoff reads rate_limit: [$(cat "$T/state/gh-args.txt")]"
+  grep -q 'gh-ci: GitHub API rate limit (core limit resets at [0-9:]*Z); waiting [0-9]*s for the reset' "$T/stderr.txt" \
+    || fail "primary backoff says it waits for the reset: [$(cat "$T/stderr.txt")]"
+done
+
+# the jitter hook: 0 sleeps to the reset exactly, a large value clamps to 120
+for j in 0 999; do
+  reset_state
+  set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+  reset_at=$(( $(date +%s) + 300 ))
+  echo "$reset_at" >"$T/state/rate-reset"
+  echo "$RL_PRIMARY" >"$T/state/rate-limited"
+  export GH_CALL_TEST_JITTER=$j
+  t0=$(date +%s); run_wait 7; t1=$(date +%s)
+  unset GH_CALL_TEST_JITTER
+  [ "$CODE" = "0" ] || fail "jitter $j: exits 0 (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
+  d=$(cat "$T/state/sleeps.txt")
+  add=$j; [ "$add" -le 120 ] || add=120
+  if [ "$((t1 + d))" -lt "$((reset_at + add))" ] || [ "$((t0 + d))" -gt "$((reset_at + add))" ]; then
+    fail "jitter $j: sleeps to reset+$add: slept $d, reset in $((reset_at - t0))s"
+  fi
+done
+
+# a secondary limit honours Retry-After, else waits 60 s; both plus the jitter
+reset_state
+set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+echo "gh: You have exceeded a secondary rate limit. Retry-After: 45 (HTTP 403)" >"$T/state/rate-limited"
+export GH_CALL_TEST_JITTER=7; run_wait 7; unset GH_CALL_TEST_JITTER
+[ "$CODE" = "0" ] || fail "secondary limit then green exits 0 (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
+[ "$(cat "$T/state/sleeps.txt")" = 52 ] || fail "secondary limit sleeps Retry-After plus jitter: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
+! grep -q '^gh api rate_limit' "$T/state/gh-args.txt" || fail "secondary limit reads no rate_limit"
+reset_state
+set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+echo "gh: You have exceeded a secondary rate limit. (HTTP 403)" >"$T/state/rate-limited"
+export GH_CALL_TEST_JITTER=0; run_wait 7; unset GH_CALL_TEST_JITTER
+[ "$(cat "$T/state/sleeps.txt")" = 60 ] || fail "secondary limit without Retry-After sleeps 60: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
+
+# the backoff counts against --timeout: a reset an hour away with a 100 s
+# timeout sleeps 100 s in all, then times out with 124 (never red)
+reset_state
+set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+echo "$(( $(date +%s) + 3600 ))" >"$T/state/rate-reset"
+for i in $(seq 1 20); do echo "$RL_PRIMARY"; done >"$T/state/rate-limited"
+run_wait 7 --timeout 100
+[ "$CODE" = "124" ] || fail "backoff past the timeout exits 124 (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
+total=$(awk '{s += $1} END {print s + 0}' "$T/state/sleeps.txt")
+[ "$total" = 100 ] || fail "backoff and polls sleep the 100 s timeout in all: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
+grep -q 'cut short by the timeout' "$T/stderr.txt" || fail "a cut-short backoff says so: [$(cat "$T/stderr.txt")]"
+
+# the same in a --run wait
+reset_state
+set_run 55 "$A" '{"status":"in_progress","conclusion":""}'
+echo "$(( $(date +%s) + 3600 ))" >"$T/state/rate-reset"
+rm -f "$T/state/rate-limited"
+gh_rl_run() { # a run view that is rate-limited every time
+  if [ "$1" = run ] && [ "${2:-}" = view ]; then echo "$RL_PRIMARY" >&2; exit 1; fi
+  if [ "$1" = api ] && [ "${2:-}" = rate_limit ]; then cat "$T/state/rate-reset"; exit 0; fi
+  exit 2
+}
+# shellcheck disable=SC2329 # gh is exported to gh-ci
+OUT="$(gh() { gh_rl_run "$@"; }; export -f gh gh_rl_run; export RL_PRIMARY; bash "$GHCI" wait --run 55 --timeout 50 2>"$T/stderr.txt")"; CODE=$?
+[ "$CODE" = "124" ] || fail "--run backoff past the timeout exits 124 (got $CODE): [$OUT] [$(cat "$T/stderr.txt")]"
+[ "$(cat "$T/state/sleeps.txt")" = 50 ] || fail "--run backoff sleeps the 50 s timeout: [$(tr '\n' ' ' <"$T/state/sleeps.txt")]"
+
+# an error that is no rate limit never backs off (covered too by the failed
+# head read case above: it sleeps the interval once)
+reset_state
+set_heads FAIL "$A"; set_checks '[{"bucket":"pass","name":"ci"}]'
+run_wait 7
+! grep -q 'rate limit' "$T/stderr.txt" || fail "a network error is no rate limit: [$(cat "$T/stderr.txt")]"
+! grep -q 'rate_limit' "$T/state/gh-args.txt" || fail "a network error reads no rate_limit"
+
+# --- cases: the gh call log. One line per call: UTC time, tool, PR, and the
+# --- subcommand with its endpoint (no query string, no flag values).
+reset_state
+set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+run_wait 7
+LOG="$HOME/.cache/agents/gh-calls.log"
+[ -s "$LOG" ] || fail "wait writes the call log"
+[ "$(wc -l <"$LOG" | tr -d ' ')" = "$(grep -c '^gh ' "$T/state/gh-args.txt")" ] \
+  || fail "one log line per gh call: [$(cat "$LOG")] [$(cat "$T/state/gh-args.txt")]"
+grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z	gh-ci	pr=7	api repos/O/N/pulls/7' "$LOG" \
+  || fail "log line format: [$(cat "$LOG")]"
+grep -qxE '.*	gh-ci	pr=7	api repos/O/N/commits/'"$A"'/check-runs' "$LOG" || fail "log drops the query string: [$(cat "$LOG")]"
+! grep -qE 'jq|head\.sha|per_page|\?' "$LOG" || fail "log holds no flag values: [$(cat "$LOG")]"
+awk -F'\t' 'NF != 4 {exit 1}' "$LOG" || fail "every log line has four tab fields: [$(cat "$LOG")]"
+
+# the log rotates at 5 MB to one .1 file
+reset_state
+set_heads "$A"; set_checks "$PASS"; echo "$RULES_CI" >"$T/state/rules"
+mkdir -p "$HOME/.cache/agents"
+head -c 5242880 /dev/zero | tr '\0' 'x' >"$LOG"
+echo old >"$LOG.1"
+run_wait 7
+[ "$(wc -c <"$LOG.1" | tr -d ' ')" = 5242880 ] || fail "a full log moves to .1, replacing the old one"
+[ "$(wc -c <"$LOG" | tr -d ' ')" -lt 4096 ] || fail "the log starts over after rotating"
+[ ! -e "$LOG.2" ] || fail "only one rotated file is kept"
+rm -f "$LOG" "$LOG.1"
+
 
 export GH_CI_INTERVAL=7
 unset GH_CI_NO_JOBS_AFTER
