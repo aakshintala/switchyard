@@ -3,7 +3,7 @@ name: ci-triage
 description: "Classify a failed CI run before any retry or fix: real failure, flake, stale base, merge conflict or infrastructure. Use when CI fails on a PR, or before rerunning any CI job."
 ---
 
-Failed CI is evidence. Classify it before touching code or rerunning anything. The tool is `~/.agents/bin/gh-ci` (`snapshot`, `wait`, `verdict`, `failures`, `watch-verified`, `resample`; usage at the top of the script).
+Failed CI is evidence. Classify it before touching code or rerunning anything. The tool is `~/.agents/bin/gh-ci` (`snapshot`, `wait`, `verdict`, `failures`, `watch-verified`, `resample`; usage at the top of the script). Exit 6 from any `gh-ci` subcommand except `wait` is a GitHub API rate limit, not red CI: its `gh-ci:` stderr line prints the reset time in UTC; wait until then and rerun the same command. `wait` sleeps through a rate limit by itself, within its `--timeout`.
 
 ### 1. Read
 
