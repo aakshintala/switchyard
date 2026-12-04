@@ -452,9 +452,19 @@ fi
 if [ "$grant_accepted" -eq 1 ]; then
   record_round_grant "$grant_id" "$grant_url" "$grant_round" t
 fi
-if [ "$has_p_lines" -eq 1 ] && [ "$round" -ge 2 ] && [ "$grant_accepted" -ne 1 ]; then
+# Archived refute-only rulings at the newest recorded verify head re-score it without counting a round.
+refute_only_rescore=0
+if [ "$reverify" -eq 0 ] && [ "$grant_comment_count" -eq 0 ] && [ "${#ruling_refute_ids[@]}" -gt 0 ] \
+  && [ -n "$last_recorded_verify_head" ] && [ "$head" = "$last_recorded_verify_head" ]; then
+  refute_only_rescore=1
+  for ruling_id in "${ruling_ids[@]}"; do
+    ruling_comment_archived "$ruling_id" || refute_only_rescore=0
+  done
+fi
+if [ "$has_p_lines" -eq 1 ] && [ "$round" -ge 2 ] && [ "$grant_accepted" -ne 1 ] && [ "$refute_only_rescore" -ne 1 ]; then
   emit "ROUND-LIMIT" 1 "round=$round; otherwise post an owner ruling with a column-0 grants: round $((round + 1)) line and retry with --ruling <comment id>; send the open findings to triage"
 fi
+[ "$refute_only_rescore" -ne 1 ] || t journal "tkt-verify refute-only re-score head=$head round=$round uncounted"
 verify_findings="$findings_for_review"
 if [ "${#ruling_refute_ids[@]}" -gt 0 ]; then
   verify_findings="$tmp/findings.md"
@@ -519,7 +529,7 @@ record_verify_metadata() {
 }
 
 advance_round() {
-  if [ "$has_p_lines" -eq 1 ]; then
+  if [ "$has_p_lines" -eq 1 ] && [ "$refute_only_rescore" -ne 1 ]; then
     round=$((round + 1))
     t set round "$round"
     stamp_verdict_at t
