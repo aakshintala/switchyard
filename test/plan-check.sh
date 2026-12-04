@@ -430,6 +430,9 @@ expect_problems "task gate with a literal /tmp path is refused" \
 expect_problems "fenced script with a literal /tmp path is refused" \
   "$(mkplan tmp_script '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Sweep `src/lib.rs`:\n```bash\nmkdir -p /tmp/sweep\n```\n')" \
   'script (line 10): names a literal /tmp path; use $TMPDIR instead: mkdir -p /tmp/sweep'
+expect_problems "a Fix gate with a literal /tmp path is refused" \
+  "$(mkplan tmp_fixgate '## Files\n- `src/lib.rs`\n\n## Fix gate\n`bash test/run --out /tmp/x`\n')" \
+  'Fix gate (line 8): names a literal /tmp path; use $TMPDIR instead: `bash test/run --out /tmp/x`'
 expect_problems "a /tmp fallback in a TMPDIR expansion is refused" \
   "$(mkplan tmp_fallback '## Files\n- `src/lib.rs`\n\n## Tasks\n1. Sweep `src/lib.rs`:\n```bash\nmkdir -p ${TMPDIR:-/tmp}/y\n```\n')" \
   'script (line 10): names a literal /tmp path; use $TMPDIR instead: mkdir -p ${TMPDIR:-/tmp}/y'
