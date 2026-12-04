@@ -66,18 +66,9 @@ sync_roster() {
 lane=$n
 b=$run/fiber-$n-orchestrator-brief.md
 if [ -n "${SPLIT+x}" ]; then
-  # tkt-start's label rule, plus one of this launcher's: session names append
-  # a phase and an 8-hex launch id, and the stop and retire matches below read
-  # those suffixes. A label part that looks like one (plan, build, ship, or 8
-  # hex digits) would let the parent's or another split's launch match this
-  # split's session, or this one match theirs.
-  case "$SPLIT" in
-    ""|*[[:space:]]*) echo "boxlaunch: SPLIT needs a non-blank label with no whitespace or newline" >&2; exit 2 ;;
-  esac
-  if printf '%s\n' "$SPLIT" | tr '-' '\n' | grep -Eqx 'plan|build|ship|[0-9a-f]{8}'; then
-    echo "boxlaunch: SPLIT label '$SPLIT' has a part (plan, build, ship or 8 hex digits) that session names use as a suffix; pick another label" >&2
-    exit 2
-  fi
+  # The shared rule (fw-lib.sh) mkbrief.sh applies too; it keeps the stop and
+  # retire matches below from matching the parent's or another split's session.
+  fw_split_label_check boxlaunch "$SPLIT" || exit 2
   lane=$n-$SPLIT
   b=$run/fiber-${TAG:-$n}-$SPLIT-orchestrator-brief.md
 fi

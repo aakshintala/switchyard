@@ -39,10 +39,13 @@ cp "$parent_brief" "$T/parent.before"
 if mk bash "$bin/mkbrief.sh" 5398 feat/5398-red-first >/dev/null 2>&1; then
   fail "a second worktree without SPLIT is refused"
 fi
-for bad in '' 'red first'; do
-  if mk SPLIT="$bad" bash "$bin/mkbrief.sh" 5398 feat/5398-red-first >/dev/null 2>&1; then
+# The shared label rule (fw_split_label_check) refuses at build time what
+# boxlaunch.sh would refuse at launch; test/boxlaunch-reuse.sh runs the same list.
+for bad in '' 'red first' 'red;x' -red red/x plan red-build 0123abcd red-0123abcd; do
+  if mk SPLIT="$bad" bash "$bin/mkbrief.sh" 5398 feat/5398-red-first >/dev/null 2>"$T/bad.err"; then
     fail "SPLIT='$bad' is refused"
   fi
+  grep -Fq "mkbrief: SPLIT label '$bad'" "$T/bad.err" || fail "SPLIT='$bad' is refused by the label rule: $(cat "$T/bad.err")"
 done
 
 mk SPLIT=red-first bash "$bin/mkbrief.sh" 5398 feat/5398-red-first >/dev/null || fail "split brief builds beside the parent's worktree"
@@ -104,8 +107,16 @@ assert mod.launch_run(parent_run, os.path.join(parent_run, "fiber-5398.state")) 
 PY
 
 # A second worktree for the same split is refused.
-git -C "$T/repo" worktree add -q -b feat/5398-red-first-old "$WT/feat/5398-red-first-old"
+mkdir -p "$WT/fix"
+git -C "$T/repo" worktree add -q -b fix/5398-red-first "$WT/fix/5398-red-first"
 if mk SPLIT=red-first bash "$bin/mkbrief.sh" 5398 feat/5398-red-first >/dev/null 2>&1; then
   fail "a second worktree for the same split is refused"
+fi
+# The label matches whole, at its -<label> boundary: red is allowed beside a
+# red-first worktree, and refused beside another red worktree.
+mk SPLIT=red bash "$bin/mkbrief.sh" 5398 feat/5398-red >/dev/null 2>&1 || fail "SPLIT=red is allowed beside a red-first worktree"
+git -C "$T/repo" worktree add -q -b fix/5398-red "$WT/fix/5398-red"
+if mk SPLIT=red bash "$bin/mkbrief.sh" 5398 feat/5398-red >/dev/null 2>&1; then
+  fail "a second worktree for split red is refused"
 fi
 printf 'ok mkbrief-split\n'

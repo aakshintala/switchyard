@@ -548,3 +548,33 @@ print(",".join(w)); print(",".join(r)); print(",".join(rg))') || return 1
   set -f
   [ "$found" -eq 1 ] || { echo "$who: fence-grant ran but wrote no grant file in $grant_run" >&2; return 1; }
 }
+
+# fw_split_label_check WHO LABEL: return 0 when LABEL can name a split sub-lane,
+# else print why to stderr (prefixed WHO) and return 1. mkbrief.sh and
+# boxlaunch.sh both call it, so no brief is built for a split that can't launch
+# (#2348). The label goes into paths, session names and box shell commands, so
+# it is letters, digits, '.', '_' and '-', starting with a letter or digit. Session
+# names append a phase and an 8-hex launch id, and boxlaunch's stop and retire
+# matches read those suffixes, so no dash-separated part is plan, build, ship or
+# 8 hex digits: one would let the parent's or another split's launch match it.
+fw_split_label_check() {
+  local who=$1 label=$2 reason="" part
+  local form="a split label is letters, digits, '.', '_' and '-', starts with a letter or digit, and has no dash-separated part that is plan, build, ship or 8 hex digits"
+  case "$label" in
+    "") reason="is empty" ;;
+    [!A-Za-z0-9]*) reason="must start with a letter or digit" ;;
+    *[!A-Za-z0-9._-]*) reason="has a character other than letters, digits, '.', '_' and '-'" ;;
+    *)
+      for part in $(printf '%s\n' "$label" | tr '-' ' '); do
+        case "$part" in
+          plan|build|ship) reason="has the part '$part', a phase suffix of session names"; break ;;
+        esac
+        if printf '%s\n' "$part" | grep -Eqx '[0-9a-fA-F]{8}'; then
+          reason="has the part '$part', which looks like an 8-hex launch id suffix"; break
+        fi
+      done ;;
+  esac
+  [ -z "$reason" ] && return 0
+  printf "%s: SPLIT label '%s' %s; %s\n" "$who" "$label" "$reason" "$form" >&2
+  return 1
+}

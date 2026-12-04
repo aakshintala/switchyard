@@ -16,12 +16,6 @@ done
 script_dir=$(cd "$(dirname "$script_path")" && pwd)
 T=${TPL_DIR:-$script_dir}; n=$1; br=$2
 R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
-# The same label rule as tkt-start --split.
-if [ -n "${SPLIT+x}" ]; then
-  case "$SPLIT" in
-    ""|*[[:space:]]*) echo "SPLIT needs a non-blank label with no whitespace or newline" >&2; exit 2 ;;
-  esac
-fi
 out=$R/fiber-${TAG:-$n}${SPLIT:+-$SPLIT}-orchestrator-brief.md
 FW_REPO_VALUE=${FW_REPO:-aakshintala/fiber}
 REPO=$FW_REPO_VALUE
@@ -42,6 +36,8 @@ esac
 WORKTREES=${FW_WORKTREE_ROOT:-$HOME/work/fiber-worktrees}
 L=${FW_LIB:-$script_dir/lib/fw-lib.sh}
 . "$L"
+# The same label rule boxlaunch.sh applies at launch, so every split brief can launch.
+if [ -n "${SPLIT+x}" ]; then fw_split_label_check mkbrief "$SPLIT" || exit 2; fi
 # The model pool, from bin/lib/pool.md and nowhere else (switchyard #1065). Every
 # template carries `__POOL__` instead of its own wording, so a pool swap is one
 # edit. Refusing on a missing or empty file rather than falling back to a baked
@@ -71,8 +67,9 @@ if git -C "$CHECKOUT" cat-file -e "origin/main:$br" 2>/dev/null; then
 fi
 other=$(git -C "$CHECKOUT" worktree list --porcelain | awk '/^worktree /{print $2}' | grep -E "/$n-[^/]*$" | grep -vx "$WORKTREES/$br" || true)
 # A split runs beside its parent's worktree; only another worktree whose name
-# carries the same label is a second worktree for this split.
-[ -n "${SPLIT:-}" ] && other=$(printf '%s\n' "$other" | awk -F/ -v s="$SPLIT" 'NF && index($NF, s)' || true)
+# is the label or ends in -<label> is a second worktree for this split, so
+# SPLIT=red is not blocked by a red-first split's worktree.
+[ -n "${SPLIT:-}" ] && other=$(printf '%s\n' "$other" | awk -F/ -v s="$SPLIT" 'NF && ($NF == s || substr($NF, length($NF) - length(s)) == "-" s)' || true)
 [ -z "${TAG:-}" ] && [ -n "$other" ] && { echo "#$n already has a worktree at $other; pass its branch, or remove it first" >&2; exit 2; }
 # Every path the notes name must exist on origin/main unless its line says it is new (SKIP_PATHS=1 skips; tests).
 # Two greps, not one: the first takes a path with its WHOLE extension, the

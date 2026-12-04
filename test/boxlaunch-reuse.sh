@@ -539,10 +539,11 @@ if [ "$split_rc" = 0 ] && [ -s "$BOX_LAUNCH_RECORD" ] \
 else
   fail "split-launch-keys-names-on-split-and-spares-parent (rc=$split_rc session=$split_session stops=$(cat "$STOP_LOG"); $(cat "$T/split-launch.out"))"
 fi
-for bad in '' 'red first' plan red-build 0123abcd red-0123abcd; do
+for bad in '' 'red first' 'red;x' -red red/x plan red-build 0123abcd red-0123abcd; do
   : >"$LAUNCH_LOG"
-  if SPLIT="$bad" BOX_SPLIT=red-first launch_box phase-plan >"$T/split-bad.out" 2>&1 || [ -s "$LAUNCH_LOG" ]; then
-    fail "split-label-refused ('$bad')"
+  if SPLIT="$bad" BOX_SPLIT=red-first launch_box phase-plan >"$T/split-bad.out" 2>&1 || [ -s "$LAUNCH_LOG" ] \
+      || ! grep -Fq "boxlaunch: SPLIT label '$bad'" "$T/split-bad.out"; then
+    fail "split-label-refused ('$bad': $(cat "$T/split-bad.out"))"
   fi
 done
 ok split-labels-that-collide-with-session-suffixes-refused
