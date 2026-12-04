@@ -14,13 +14,13 @@
 # or before that ticket's latest done stamp. Rows claimed after done (for example,
 # fix-round re-claims while the PR is open) stay held; sweep rows always stay held.
 # Without --lane, list adds one row per open-PR path: <path> pr#N pr - - N.
-# FILE_CLAIM_MAX_GRANT=N sets the grant cap (default 5); N must be a positive integer.
+# The grant cap is fixed at 5 rows per lane; plan claims (--plan-file) do not count.
 # FILE_CLAIM_READ_WAIT=N sets the retry wait in whole seconds (default 1).
 # FILE_CLAIM_PUSH_WAIT=N sets the commit_refs retry wait in whole seconds (default 1).
 set -euo pipefail
 REPO_DEFAULT="${FW_REPO:-aakshintala/fiber}"
 REF="refs/claims/live"
-MAX_GRANT="${FILE_CLAIM_MAX_GRANT:-5}"
+MAX_GRANT=5
 READ_TRIES=3
 READ_WAIT="${FILE_CLAIM_READ_WAIT:-1}"
 PUSH_TRIES=3
@@ -38,12 +38,10 @@ usage() {
   echo "       file-claim prune --lane ID [--repo R]  (release all rows for the lane)" >&2
   echo "       file-claim list [--lane ID] [--repo R]  (no --lane adds one row per open-PR path)" >&2
   echo "       file-claim reap [--repo R]  (drop closed-ticket/PR claims, and retired-lane claims claimed at or before the latest done stamp)" >&2
-  echo "       FILE_CLAIM_MAX_GRANT=N sets the grant cap (default 5)" >&2
+  echo "       the grant cap is fixed at $MAX_GRANT rows per lane; --plan-file claims do not count" >&2
   exit 2
 }
 die() { local c="$1"; shift; echo "file-claim: $*" >&2; exit "$c"; }
-case "$MAX_GRANT" in ''|*[!0-9]*) die 2 "FILE_CLAIM_MAX_GRANT must be a positive integer" ;; esac
-[ "$MAX_GRANT" -gt 0 ] || die 2 "FILE_CLAIM_MAX_GRANT must be a positive integer"
 case "$READ_WAIT" in ''|*[!0-9]*) die 2 "FILE_CLAIM_READ_WAIT must be a whole number of seconds" ;; esac
 case "$PUSH_WAIT" in ''|*[!0-9]*) die 2 "FILE_CLAIM_PUSH_WAIT must be a whole number of seconds" ;; esac
 # plan_files_pathspecs: the plan's Files entries, the same reader tkt-gate uses.
@@ -521,6 +519,17 @@ cmd_claim() {
   # Fetch both tips here so reap can reuse this workdir and the same snapshots.
   if ! main_tip="$(fetch_main_tip "$remote")"; then die 2 "cannot reap claims before claim"; fi
   if ! tip="$(fetch_claim_tip "$remote")"; then die 2 "cannot reap claims before claim"; fi
+  # A bare path naming a directory on main is stored as dir/, so it covers its files.
+  if [ "${#requested_paths[@]}" -gt 0 ]; then
+    git -C "$W" ls-tree -r -d -z --name-only "$main_tip" >"$W/main-dirs" 2>"$W/ls-tree.err" \
+      || die 2 "cannot list main at $main_tip: $(cat "$W/ls-tree.err")"
+    printf '%s\n' "${requested_paths[@]}" >"$W/requested-paths"
+    tr '\0' '\n' <"$W/main-dirs" | awk -v req="$W/requested-paths" '
+      { dir[$0] = 1 }
+      END { while ((getline p < req) > 0) print ((p in dir) ? p "/" : p) }' >"$W/requested-norm"
+    requested_paths=()
+    while IFS= read -r p; do requested_paths+=("$p"); done <"$W/requested-norm"
+  fi
   skip_reap=0
   if [ "$refresh" != 1 ] && claim_can_skip_reap "$lane" "$repo" "$tip" "${requested_paths[@]}"; then
     skip_reap=1
@@ -570,19 +579,16 @@ cmd_claim() {
     out=(); new_lines=(); granted=0; refused=0; saw_cap=0; saw_prs=""
     existing="$(awk -F'\t' -v l="$lane" '$2==l&&$3=="grant"{n++}END{print n+0}' "$claims")"
     # One pass each, not one process per path or per path and row: the blobs on
-    # main, the open PRs per path, the paths this lane does not hold exactly,
-    # and the claim holders per path, sorted as `sort -n` and `sort -u` did.
+    # main, the open PRs per path, and the claim holders per path, sorted as
+    # `sort -n` and `sort -u` did.
     git -C "$W" ls-tree -r -z "$main_tip" >"$W/main-tree" 2>"$W/ls-tree.err" \
       || die 2 "cannot list main at $main_tip: $(cat "$W/ls-tree.err")"
-    tr '\0' '\n' <"$W/main-tree" | awk -F'\t' -v lane="$lane" -v exempt=",$exempt_pr," \
-      -v paths_file="$W/claim-paths" -v bases_file="$W/claim-bases" -v prmap="$prmap" -v claims="$claims" \
-      -v exists_out="$W/scan-exists" -v prs_out="$W/scan-prs" -v unheld_out="$W/scan-unheld" '
+    tr '\0' '\n' <"$W/main-tree" | awk -F'\t' -v exempt=",$exempt_pr," \
+      -v bases_file="$W/claim-bases" -v prmap="$prmap" \
+      -v exists_out="$W/scan-exists" -v prs_out="$W/scan-prs" '
       { tab = index($0, "\t"); split(substr($0, 1, tab), meta, " "); if (tab && meta[2] == "blob") blob[substr($0, tab + 1)] = 1 }
       END {
-        printf "" >exists_out; printf "" >prs_out; printf "" >unheld_out
-        while ((getline line < claims) > 0) { split(line, f, "\t"); if (f[2] == lane) own[f[1]] = 1 }
-        while ((getline line < paths_file) > 0) { n++; if (!(line in own)) print n >unheld_out }
-        n = 0
+        printf "" >exists_out; printf "" >prs_out
         while ((getline line < bases_file) > 0) { n++; at[line] = at[line] " " n; if (line in blob) print n >exists_out }
         while ((getline line < prmap) > 0) {
           split(line, f, "\t")
@@ -599,7 +605,10 @@ cmd_claim() {
     while IFS="$TAB" read -r i pr; do prs_at[i]="${prs_at[i]:+${prs_at[i]}$'\n'}$pr"; done <"$W/scan-prs"
     while IFS="$TAB" read -r i holder; do holders_at[i]="${holders_at[i]:+${holders_at[i]}$'\n'}$holder"; done <"$W/scan-holders"
     new_grants=0
-    if [ "$kind" = grant ]; then new_grants="$(awk 'END { print NR }' "$W/scan-unheld")"; fi
+    # Only a path the lane holds no row over (own_hold below) adds a row.
+    if [ "$kind" = grant ]; then
+      new_grants="$(awk -F'\t' -v l="$lane" -v n="${#paths[@]}" '$2 == l { own[$1] = 1 } END { for (i = 1; i <= n; i++) if (!(i in own)) c++; print c + 0 }' "$W/scan-holders")"
+    fi
     if [ "$((existing + new_grants))" -gt "$MAX_GRANT" ]; then cap_hit=1; else cap_hit=0; fi
     for ((i = 1; i <= ${#paths[@]}; i++)); do
       p="${paths[i - 1]}"
@@ -649,7 +658,7 @@ cmd_claim() {
         esac
       done
       printf '%s\n' "${final_out[@]}" "file-claim: no claims recorded; $refused refused, $unclaimed unclaimed because the batch was refused"
-      if [ "$saw_cap" = "1" ]; then printf 'hint: grant cap of %s reached (FILE_CLAIM_MAX_GRANT=%s); this is a cap, not a collision with another holder\n' "$MAX_GRANT" "$MAX_GRANT" >&2; fi
+      if [ "$saw_cap" = "1" ]; then printf 'hint: fixed grant cap of %s reached; this is a cap, not a collision with another holder. Claim planned files with --plan-file, which the cap does not count\n' "$MAX_GRANT" >&2; fi
       for hpr in $saw_prs; do printf "hint: if PR %s is this lane's own PR, rerun with --self-pr %s\n" "$hpr" "$hpr" >&2; done
       exit 1
     fi
