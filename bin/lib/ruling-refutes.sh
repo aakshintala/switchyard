@@ -7,14 +7,18 @@
 # Keep refusal/emit mapping in each caller, since their emit contracts differ;
 # only the candidate-row printer is shared.
 
-ruling_match_begin() {
+ruling_match_reset() {
   ruling_match_seen=()
   ruling_match_keys=()
   ruling_match_count=0
   ruling_match_base=""
+  ruling_match_matched=()
+}
+
+ruling_match_begin() {
+  ruling_match_reset
   # Entries are "<source><TAB><base>", in first-seen order.
   ruling_match_candidates=()
-  ruling_match_matched=()
 }
 
 # Succeed when the first argument is a line of the newline-joined second one.
@@ -135,11 +139,7 @@ ruling_match_sources() {
 
   # Keep the candidates from the first pass for useful no-match diagnostics,
   # but discard its empty result before matching all sources by path.
-  ruling_match_seen=()
-  ruling_match_keys=()
-  ruling_match_count=0
-  ruling_match_base=""
-  ruling_match_matched=()
+  ruling_match_reset
   for ((source_index = 0; source_index < ${#sources[@]}; source_index += 2)); do
     ruling_match_file "$fallback_prefix" \
       "${sources[$((source_index + 1))]}" \
@@ -216,7 +216,7 @@ ruling_refutes_validate_file() {
     if [ "$ruling_match_count" -eq 0 ]; then
       ruling_refutes_failure=no-match
       ruling_refutes_failure_prefix="$ruling_prefix"
-      ruling_refutes_hint='Use a column-0 `refutes: <row prefix>` line; the prefix starts with `P<n> `, ends where the row has a space, a `:`, or a `,`, `.` or `;` followed by a space or the row'"'"'s end, and matches exactly one open row. Put any reason on the next line.'
+      ruling_refutes_hint='Use a column-0 `refutes: <row prefix>` line; the prefix starts with `P<n> `, ends where the row has a space, a `:`, or a `,`, `.` or `;` followed by a space or the row'"'"'s end, and matches exactly one open row. Put any reason on the next line. Omit `:<line>` from the prefix to avoid line drift.'
       return 1
     fi
     if [ "$ruling_match_count" -ne 1 ]; then

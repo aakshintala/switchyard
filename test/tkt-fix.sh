@@ -864,6 +864,7 @@ expect_ruling_refused() {
   grep -Fq "TKT tkt-fix RULING-REFUSED reason=$reason comment=$id" <<<"$out" || fail "$name refusal is missing: $out"
   ! grep -q '^job|' "$T/calls.log" || fail "$name dispatched a fix job: $(cat "$T/calls.log")"
   [ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.start 2>/dev/null || true)" ] || fail "$name wrote fix_round.1.start"
+  refused_out="$out"
 }
 
 expect_findings_empty_refusal() {
@@ -1080,7 +1081,7 @@ write_ruling_comment 99 'refutes: P1 fix.txt:1 — a because the concern is unfo
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 2 ] || fail "ruling-trailing-prose exited $run_rc, want refusal: $out $(cat "$T/stderr")"
 grep -Fq 'TKT tkt-fix RULING-REFUSED reason=no-match comment=99' <<<"$out" || fail "ruling-trailing-prose had wrong refusal: $out"
-grep -Fq "Use a column-0 \`refutes: <row prefix>\` line; the prefix starts with \`P<n> \`, ends where the row has a space, a \`:\`, or a \`,\`, \`.\` or \`;\` followed by a space or the row's end, and matches exactly one open row. Put any reason on the next line." <<<"$out" || fail "ruling-trailing-prose form hint is missing: $out"
+grep -Fq "Use a column-0 \`refutes: <row prefix>\` line; the prefix starts with \`P<n> \`, ends where the row has a space, a \`:\`, or a \`,\`, \`.\` or \`;\` followed by a space or the row's end, and matches exactly one open row. Put any reason on the next line. Omit \`:<line>\` from the prefix to avoid line drift." <<<"$out" || fail "ruling-trailing-prose form hint is missing: $out"
 ! grep -q '^job|' "$T/calls.log" || fail "ruling-trailing-prose dispatched a fix job: $(cat "$T/calls.log")"
 fi
 
@@ -1124,17 +1125,10 @@ if want ruling-range-prefix-shorter; then
   printf 'P2 fix.txt:2-4 — b\n' >"$CDIR/findings.md"
   bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
   write_ruling_comment 99 'refutes: P2 fix.txt:2'
-  run_rc=0
-  out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
-  [ "$run_rc" = 2 ] || fail "ruling-range-prefix-shorter exited $run_rc, want 2: $out $(cat "$T/stderr")"
-  grep -Fq 'TKT tkt-fix RULING-REFUSED reason=all-refuted comment=99' <<<"$out" \
-    || fail "ruling-range-prefix-shorter did not refuse as all-refuted: $out"
+  expect_ruling_refused ruling-range-prefix-shorter all-refuted 99
   expected_hint="tkt-verify $(printf '%q' "$S") --findings $(printf '%q' "$CDIR/findings.md") --ruling 99"
-  grep -Fxq "$expected_hint" <<<"$out" \
-    || fail "ruling-range-prefix-shorter did not direct the closed finding to tkt-verify: $out"
-  ! grep -q '^job|' "$T/calls.log" || fail "ruling-range-prefix-shorter dispatched a fix job"
-  [ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.start 2>/dev/null || true)" ] \
-    || fail "ruling-range-prefix-shorter wrote fix_round.1.start"
+  grep -Fxq "$expected_hint" <<<"$refused_out" \
+    || fail "ruling-range-prefix-shorter did not direct the closed finding to tkt-verify: $refused_out"
 fi
 
 if want ruling-ambiguous-prefix; then
