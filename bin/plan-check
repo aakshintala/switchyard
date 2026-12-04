@@ -441,7 +441,7 @@ check_task_gates() {
 # TMPDIR is unset. /tmp is a shared per-user tmpfs quota.
 TMP_RE='(^|[^[:alnum:]_./}$])/tmp([^[:alnum:]_]|$)'
 
-# check_tmp_paths: refuse a literal /tmp path in the `## Gate` section, a task
+# check_tmp_paths: refuse a literal /tmp path in the `## Gate` or `## Fix gate` section, a task
 # gate, or a fenced shell script (no info string, or sh, bash, shell or zsh).
 check_tmp_paths() {
   local task_no line task_command kind text
@@ -466,9 +466,14 @@ check_tmp_paths() {
       } else if (marker == fence_marker) in_fence = 0
       next
     }
-    !in_fence && /^## / { in_gate = ($0 ~ /^## Gate([[:space:]]|$)/); next }
+    !in_fence && /^## / {
+      in_gate = ""
+      if ($0 ~ /^## Gate([[:space:]]|$)/) in_gate = "Gate"
+      else if ($0 ~ /^## Fix gate([[:space:]]|$)/) in_gate = "Fix gate"
+      next
+    }
     $0 !~ re { next }
-    in_gate { print "Gate\t" NR "\t" $0; next }
+    in_gate != "" { print in_gate "\t" NR "\t" $0; next }
     in_fence && script { print "script\t" NR "\t" $0 }
   ' "$plan")
 }
