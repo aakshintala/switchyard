@@ -3,6 +3,9 @@
 # Usage: ship-pr <pr> --repo OWNER/NAME --reviewed <sha> --worktree <path> [--ticket-state <file>] [--merge-check '<cmd>'] [--gate '<cmd>' (ignored)] [--timeout <s>] [--body-has <prefix>]... [--body-ends <text>] [--outside-plan <path>]... [--unverified-fixes <findings file>] [--allow-commit-closes] [--keep-branch] [--no-mutants-label <reason>] [--mutants-gate]
 # --gate is retired by #2204: accepted with its value, warned about and ignored;
 #        CI on the exact head plus the review verdict gates the merge.
+#        When the PR touches skills/, brief, tkt-* or gh-ci paths, a body with no
+#        `## For running work` heading warns `WARN running-work: none` (never refuses);
+#        a present section is printed under `running-work:` after `merged <sha>`.
 #        Run it after review-loop has a verdict on <sha>. In order: check the PR is
 #        open and its head branch is checked out clean in --worktree, waiting up to
 #        60 s for GitHub's head to match the local HEAD; require a matching
@@ -545,6 +548,8 @@ fi
 # Generated PR-body prose is not substituted into ticket closing state.
 closes_json="$(gh pr view "$pr" --repo "$repo" --json number,title,commits,body,closingIssuesReferences)" \
   || die 2 "cannot read PR $pr closure metadata"
+# The For running work section is read best-effort for a non-blocking note (#2042: a body never blocks).
+running_body="$(jq -r 'if (.body | type) == "string" then .body else "" end' <<<"$closes_json" 2>/dev/null | tr -d '\r')" || running_body=""
 if [ -z "$ticket_state" ]; then
   pr_body="$(jq -er 'if .body == null then "" elif (.body | type) == "string" then .body else error("PR body is not a string") end' <<<"$closes_json")" \
     || die 2 "cannot read PR $pr body"
@@ -636,6 +641,24 @@ yard_off="$(yard_off_state "$repo")" || die 2 "cannot read the yard-off marker f
 if [ "$yard_off" = off ]; then
   refuse YARD-OFF "$repo carries the yard-off label; yard owns its tickets"
 fi
+
+# The `## For running work` note (#2042: never a refusal, only a warning or a print).
+# running_work_match <pin>: the first changed path that changes what briefs or jobs see.
+running_work_checked="" running_work_path=""
+running_work_match() {
+  local p
+  while IFS= read -r p; do
+    case "$p" in
+      skills/*|bin/lib/*brief*|bin/fill-brief|bin/brief-lint|bin/mkbrief.sh|bin/boxlaunch.sh|bin/ruled.sh|bin/tkt-*|bin/lib/pool.md|bin/gh-ci)
+        printf '%s\n' "$p"; return 0 ;;
+    esac
+  done < <(git -C "$worktree" diff --name-only --no-renames "origin/main...$1" 2>/dev/null || true)
+}
+has_running_work_heading() { grep -Eq '^## For running work[[:space:]]*$' <<<"$running_body"; }
+# The section's text, up to the next `## ` heading.
+running_work_section() {
+  awk '/^## For running work[[:space:]]*$/ { on = 1; next } on && /^## / { exit } on' <<<"$running_body"
+}
 
 # Posts the unverified-fixes comment (step 5). Nothing is pushed if it fails.
 post_unverified() {
@@ -1296,6 +1319,14 @@ while :; do
     p3_issues_filed=1
   fi
 
+  if [ -z "$running_work_checked" ]; then
+    running_work_checked=1
+    running_work_path="$(running_work_match "$pin")"
+    if [ -n "$running_work_path" ] && ! has_running_work_heading; then
+      say "WARN running-work: none (PR touches $running_work_path)"
+    fi
+  fi
+
   # Step 8: merge pinned to the checked head, then wait for GitHub to say MERGED.
   say "merging PR $pr at ${pin:0:8}"
   merge_attempted=1
@@ -1432,4 +1463,8 @@ if [ -n "$landed_without_record" ]; then
   echo "merged $sha (PR record not updated by GitHub)"
 else
   echo "merged $sha"
+fi
+if [ -n "$running_work_path" ] && has_running_work_heading; then
+  echo "running-work:"
+  running_work_section || true
 fi

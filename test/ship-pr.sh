@@ -2587,4 +2587,35 @@ grep -Fq 'failing: lint' <<<"$OUT" || fail "ship-pr prints the failing required 
 ! grep -q 'gh run rerun' "$ST/gh.log" || fail "never-started check is not rerun: [$(cat "$ST/gh.log")]"
 [ "$(grep -c 'check-runs' "$ST/gh.log")" = "10" ] || fail "one-minute bound is reached after ten polls at seven-second intervals: [$(cat "$ST/gh.log")]"
 
+# ===== `## For running work` (#2042): a missing section only warns; a present one prints after merge.
+setup
+mkdir -p "$WT/skills/x"; echo skill >"$WT/skills/x/SKILL.md"
+push_test_change skills/x/SKILL.md 'touch a skill'
+ship
+expect 0 "skills PR with no running-work section still merges"
+grep -Fxq 'ship-pr: WARN running-work: none (PR touches skills/x/SKILL.md)' <<<"$ERR" \
+  || fail "skills PR with no section warns: [$ERR]"
+grep -q '^gh pr merge' "$ST/gh.log" || fail "skills PR with no section merges"
+! grep -q '^running-work:' <<<"$OUT" || fail "no section prints no running-work: [$OUT]"
+
+setup
+mkdir -p "$WT/skills/x"; echo skill >"$WT/skills/x/SKILL.md"
+push_test_change skills/x/SKILL.md 'touch a skill'
+printf 'Resolves #97\r\n\r\n## For running work\r\n\r\nBriefs now say X.\r\nrefutes: lines unchanged.\r\n\r\n## Notes\r\nnot this\r\n' >"$ST/body"
+ship
+expect 0 "skills PR with a running-work section merges"
+! grep -q 'WARN running-work' <<<"$ERR" || fail "section present: no warning: [$ERR]"
+want="$(printf 'merged %s\nrunning-work:\n\nBriefs now say X.\nrefutes: lines unchanged.\n' "$MERGE_SHA")"
+[ "$OUT" = "$want" ] || fail "running-work section printed after merge: [$OUT]"
+
+setup
+echo readme >"$WT/README.md"
+push_test_change README.md 'touch the readme'
+ship
+expect 0 "README-only PR merges"
+! grep -q 'running-work' <<<"$ERR$OUT" || fail "README-only PR prints no running-work note: out=[$OUT] err=[$ERR]"
+printf 'Resolves #97\n\n## For running work\n\nNone.\n' >"$ST/body"
+ship
+! grep -q 'running-work' <<<"$ERR$OUT" || fail "README-only PR with a section prints nothing: out=[$OUT] err=[$ERR]"
+
 echo "ship-pr: all cases passed"
