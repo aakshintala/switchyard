@@ -350,6 +350,7 @@ fn start(args: &[String], json_mode: bool) -> Result<i32> {
     }
     crate::cli::validate_model_ruling(model_ruling).map_err(usage)?;
     let deps = crate::config::build_deps().map_err(|error| failed(error.to_string()))?;
+    crate::cli::check_fiber_allowed(model, &deps.config).map_err(|error| usage(error.0))?;
     let resolved =
         crate::cli::check_resolved_model(&deps.config, model).map_err(|error| usage(error.0))?;
     crate::cli::check_model_allowed(&deps.config, &resolved, model_ruling).map_err(usage)?;

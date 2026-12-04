@@ -89,7 +89,7 @@ A RUNNING record's `progress.lastEventAgeMs` is the ms since the last event the 
 
 ## Host profile
 
-Optional JSON at `~/.config/delegate/host-profile.json` (or `$XDG_CONFIG_HOME/delegate/host-profile.json`). Override the path with `DELEGATE_HOST_PROFILE`. Keys can set `default`, `models`, `gate`, `idleMs`, `toolIdleMs`, and `museSandbox`. A host-profile model row can override model settings, but its `allowed` value is ignored; bundled pool membership is authoritative. Missing file is fine; defaults are built in.
+Optional JSON at `~/.config/delegate/host-profile.json` (or `$XDG_CONFIG_HOME/delegate/host-profile.json`). Override the path with `DELEGATE_HOST_PROFILE`. Keys can set `default`, `models`, `gate`, `idleMs`, `toolIdleMs`, `museSandbox`, and `noFiber`. `noFiber: true` refuses `fiber/*` models, as `DELEGATE_NO_FIBER=1` does (#2332). A host-profile model row can override model settings, but its `allowed` value is ignored; bundled pool membership is authoritative. Missing file is fine; defaults are built in.
 
 ## Replay
 
