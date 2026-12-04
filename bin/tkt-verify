@@ -367,7 +367,7 @@ fi
 if [ "$head_is_reviewed" -ne 1 ] || [ "$reviewed_all_refuted" -ne 1 ]; then
   for grant_id in "${ruling_grant_ids[@]+${ruling_grant_ids[@]}}"; do
     ruling_json="$tmp/ruling-$grant_id.json"
-    if ! check_round_grant "$ruling_json" "$grant_id" "$round" t; then
+    if ! check_round_grant "$ruling_json" "$grant_id" "$round" t verify; then
       ruling_refuse "$ruling_comment_failure" "$grant_id" "$ruling_comment_hint"
     fi
     grant_accepted=1

@@ -1,6 +1,8 @@
 # Fetch and issue-check a GitHub issue comment used as a recorded ruling.
 # Callers provide repo and issue. check_round_grant also reads state, pr,
 # grant_comment_count and round_grant_limited; it sets grant_round and grant_url.
+# The optional mode is "verify": that caller may accept a grant already
+# recorded for the current round, while "fix" requires a fresh next-round grant.
 # Failures are reported through ruling_comment_failure as fetch, issue or author.
 fetch_issue_comment() {
   local comment_id="$1" comment_json="$2" comment_error="$3" alternate_issue="${4:-}"
@@ -47,6 +49,7 @@ fetch_issue_comment() {
 check_round_grant() {
   local comment_json="$1" comment_id="$2" round="$3" state_fn="$4"
   local comment_error="${comment_json%.json}.err" next_round grant_value grant_id key_round
+  local grant_mode="${5:-fix}" grant_round_expected allow_current=0 current_round_grant
   local created_at verdict_at journal_path journal_line journal_stamp journal_stamp_candidate journal_event
   local grant_count grant_number body_row
   grant_round=""
@@ -62,11 +65,22 @@ check_round_grant() {
     fi
   fi
   next_round=$((round + 1))
+  grant_round_expected="$next_round"
+  if [ "$grant_mode" = verify ] && [ "$round" -gt 0 ]; then
+    current_round_grant="$("$state_fn" get "grant.$round" 2>/dev/null || true)"
+    if [ "${current_round_grant%% *}" = "$comment_id" ]; then
+      # tkt-fix already consumed this grant to dispatch the round now being
+      # verified. It is valid here, but only for this exact recorded round.
+      grant_round_expected="$round"
+      allow_current=1
+    fi
+  fi
   key_round=1
   while [ "$key_round" -le "$round" ]; do
     grant_value="$("$state_fn" get "grant.$key_round" 2>/dev/null || true)"
     grant_id="${grant_value%% *}"
-    if [ -n "$grant_value" ] && [ "$grant_id" = "$comment_id" ]; then
+    if [ -n "$grant_value" ] && [ "$grant_id" = "$comment_id" ] \
+      && { [ "$allow_current" -ne 1 ] || [ "$key_round" -ne "$round" ]; }; then
       ruling_comment_failure=reused
       ruling_comment_hint="grant comment $comment_id has already been consumed; post a new ruling comment with \`grants: round $next_round\` and retry with --ruling <comment id>"
       return 1
@@ -105,12 +119,12 @@ check_round_grant() {
   if [[ ! "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
     || [[ ! "$verdict_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     ruling_comment_failure=stale
-    ruling_comment_hint="grant comment is stale for the current round; post a new ruling comment with \`grants: round $next_round\` and pass its id with --ruling"
+    ruling_comment_hint="grant comment is stale for the current round; post a new ruling comment with \`grants: round $grant_round_expected\` and pass its id with --ruling"
     return 1
   fi
   if ! (LC_ALL=C; [[ "$created_at" > "$verdict_at" ]]); then
     ruling_comment_failure=stale
-    ruling_comment_hint="grant comment is stale for the current round; post a new ruling comment with \`grants: round $next_round\` and pass its id with --ruling"
+    ruling_comment_hint="grant comment is stale for the current round; post a new ruling comment with \`grants: round $grant_round_expected\` and pass its id with --ruling"
     return 1
   fi
 
@@ -129,13 +143,13 @@ check_round_grant() {
         ;;
     esac
   done < <(jq -r '.body' "$comment_json")
-  if [ "$grant_count" -ne 1 ] || [ "$grant_number" != "$next_round" ] \
+  if [ "$grant_count" -ne 1 ] || [ "$grant_number" != "$grant_round_expected" ] \
     || [ "${grant_comment_count:-1}" -gt 1 ]; then
     ruling_comment_failure=bad-grant
     if [ "${grant_comment_count:-1}" -gt 1 ]; then
-      ruling_comment_hint="state round=$round; only one grants-bearing ruling per run; use one --ruling comment with \`grants: round $next_round\` (other --ruling comments may carry refutes:)"
+      ruling_comment_hint="state round=$round; only one grants-bearing ruling per run; use one --ruling comment with \`grants: round $grant_round_expected\` (other --ruling comments may carry refutes:)"
     else
-      ruling_comment_hint="state round=$round; this grant must read \`grants: round $next_round\` on a single line"
+      ruling_comment_hint="state round=$round; this grant must read \`grants: round $grant_round_expected\` on a single line"
     fi
     return 1
   fi
@@ -143,7 +157,7 @@ check_round_grant() {
     ruling_comment_failure=not-limited
     return 1
   fi
-  grant_round="$next_round"
+  grant_round="$grant_round_expected"
   grant_url="$(jq -r '.html_url // ""' "$comment_json" 2>/dev/null || true)"
   return 0
 }
