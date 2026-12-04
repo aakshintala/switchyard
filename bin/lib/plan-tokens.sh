@@ -104,9 +104,15 @@ _plan_new_word='(^|[^a-z0-9_])new(-confirmed)?([^a-z0-9_]|$)'
 
 # plan_records PLAN [files-entry-flag]: one record per backticked token outside
 # fenced blocks and `## Gate`: section, line, new mark, read mark, token. The
-# optional flag adds a Files-entry flag before the token.
+# optional flag identifies the first token and every path-shaped token on a Files entry.
 plan_records() {
   awk -v mark_files_entry="${2:-0}" '
+    function files_path(t, p) {
+      if (t ~ /[ <>]/) return 0
+      p = t
+      sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
+      return (p ~ /\// || p ~ /\.(rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap)(::.*)?$/)
+    }
     /^[[:space:]]*```/ { infence = !infence; next }
     infence { next }
     /^## / {
@@ -132,7 +138,7 @@ plan_records() {
       for (i = 2; i <= n; i += 2)
         if (parts[i] != "") {
           if (mark_files_entry == "1")
-            printf "%s\t%d\t%d\t%d\t%d\t%s\n", cur, NR, newmark, isread, (file_entry_line && i == 2), parts[i]
+            printf "%s\t%d\t%d\t%d\t%d\t%s\n", cur, NR, newmark, isread, (file_entry_line && (i == 2 || files_path(parts[i]))), parts[i]
           else
             printf "%s\t%d\t%d\t%d\t%s\n", cur, NR, newmark, isread, parts[i]
         }
@@ -237,32 +243,41 @@ covered() {
 }
 
 # _plan_files_awk MODE: the `## Files` entry reader. A Files entry is a list item
-# or table row whose first backticked token follows its marker directly; prose
-# lines and prose before the token contribute nothing. An entry is a read when
-# its line holds the shared "(read)" mark after the token, or when it sits
-# under a Reads sub-heading of Files; anything else is a write, so a line
-# that cannot be classified is claimed. MODE "lines" prints
-# "N<TAB>token" (N the plan line), "entries" prints "token<TAB>read|write",
-# "writes" skips read-marked entries, and other modes print every token.
+# or table row whose first backticked token follows its marker directly; its
+# later path-shaped tokens are also paths. Prose lines and prose before the token
+# contribute nothing. An entry is a read when its line holds the shared "(read)"
+# mark after the token, or when it sits under a Reads sub-heading of Files;
+# anything else is a write, so a line that cannot be classified is claimed. MODE
+# "lines" prints "N<TAB>token" (N the plan line), "entries" prints
+# "token<TAB>read|write", "writes" skips read-marked paths, and other modes
+# print every path.
 _plan_files_awk='
+  function files_path(t, p) {
+    if (t ~ /[ <>]/) return 0
+    p = t
+    sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
+    return (p ~ /\// || p ~ /\.(rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap)(::.*)?$/)
+  }
   /^## Files([[:space:]]|$)/ { f = 1; readsec = 0; next }
   f && /^## / { exit }
   f && tolower($0) ~ /^#+[[:space:]]*reads?([-[:space:]:()]|$)/ { readsec = 1; next }
   f && /^#+[[:space:]]/ { readsec = 0; next }
   f && match($0, /^[[:space:]]*([-*]|\|)[[:space:]]+`[^`]*`/) {
-    t = substr($0, RSTART, RLENGTH); sub(/^[^`]*`/, "", t); sub(/`$/, "", t)
-    if (t == "") next
     rest = substr($0, RSTART + RLENGTH)
     read = (readsec || tolower(rest) ~ /'"$_plan_read_mark"'/)
     lower = tolower($0); gsub(/`[^`]*`/, "", lower)
     newmark = (lower ~ /'"$_plan_new_word"'/)
-    if (mode == "entries") print t "\t" (read ? "read" : "write")
-    else if (mode == "lines") print NR "\t" t
-    else if (mode == "new-conflicts" && read && newmark) print t
-    else if (mode == "new" && newmark && !read) print t
-    else if (mode == "new" || mode == "new-conflicts") next
-    else if (mode == "writes" && read) next
-    else print t
+    n = split($0, parts, "`")
+    for (i = 2; i <= n; i += 2) {
+      t = parts[i]
+      if (t == "" || (i != 2 && !files_path(t))) continue
+      if (mode == "entries") print t "\t" (read ? "read" : "write")
+      else if (mode == "lines") print NR "\t" t
+      else if (mode == "new-conflicts") { if (read && newmark) print t; continue }
+      else if (mode == "new") { if (newmark && !read) print t; continue }
+      else if (mode == "writes" && read) continue
+      else print t
+    }
   }'
 
 # plan_files_pathspecs PLAN [all|writes|new|lines|new-conflicts]: one path per line

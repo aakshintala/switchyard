@@ -512,6 +512,20 @@ run --cwd "$R" --base "$EDGEBASE" --plan "$T/plan-q3.md" --out "$T/pack-q3.md"
 want="$(printf 'unresolved path: src/nosuch1.rs (line 8)\nunresolved path: src/nosuch2.rs (line 11)')"
 [ "$out" = "$want" ] || fail "q3: plan-line order, got [$out]"
 
+# q3b. Files list entries check every token, even when the missing path's
+# top-level directory is absent at the base.
+cat >"$T/plan-q3b.md" <<EOF
+# Plan
+Base: $EDGEBASE
+
+## Files
+- \`src/lib.rs\`, \`ghost/support/mod.rs\` and \`ghost/y.rs\`: edit
+EOF
+run --cwd "$R" --base "$EDGEBASE" --plan "$T/plan-q3b.md" --out "$T/pack-q3b.md"
+[ "$code" = 1 ] || fail "q3b: unresolved Files paths exit 1, got $code [$out]"
+want="$(printf 'unresolved path: ghost/support/mod.rs (line 5)\nunresolved path: ghost/y.rs (line 5)')"
+[ "$out" = "$want" ] || fail "q3b: all Files paths are unresolved, got [$out]"
+
 # q4. a plan with no symbol tokens starts no batch and prints nothing
 cat >"$T/plan-q4.md" <<EOF
 # Plan

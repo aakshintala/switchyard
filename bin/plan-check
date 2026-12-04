@@ -25,9 +25,10 @@
 #        1. A path (a `/` or a source or doc extension) resolves at REV: by full
 #           path, a directory by its trailing `/`, or by a suffix that names exactly
 #           one file. A suffix naming two or more files resolves but is left out of
-#           check 2. The first token in a Files list or table entry is a path
-#           regardless of its shape; if it matches nothing, it is reported even
-#           when its first segment is not a top-level entry. Other missing paths
+#           check 2. The first token in each Files list or table entry is a path
+#           regardless of its shape; later backticked tokens that look like
+#           paths are also Files paths. Missing Files paths are reported even
+#           when their first segment is not a top-level entry. Other missing paths
 #           are reported only under a top-level entry. A path on a line with the
 #           word `new`, `removed`, `remove`, `deleted` or `delete` is exempt from
 #           that missing report; check 2 still applies to it. A marked Files
