@@ -130,6 +130,8 @@ The record is `DELEGATE_JOBS_DIR/<id>.json` when that override is set, else `<ca
 
 After acting on a job's report, run `delegate ack <id>` so lanestat stops showing it as DONE-UNREAD. The cwd and caller-label check guards against misattribution, not access: acking from `$HOME` or `/` can pass every record. Records from before this check have no `callerCwd`; only the orchestrator uses `--any` for those. A lane reports such a record and does not use `--any` itself. Wait on and ack only the job ids your own run printed or your state file names; never act on a job found by browsing the delegate cache.
 
+A caller that needs to find its jobs later sets `DELEGATE_TAG`: `delegate run` records it on the job as `tag`, and `delegate resume` copies the old job's tag, ignoring the resumer's `DELEGATE_TAG`. `delegate list --tag <t> [--running]` prints the matching job ids, one per line, from the same directories `status` searches; `--running` keeps only RUNNING jobs.
+
 The locator finds jobs started under another `TMPDIR` when both processes use the same cache root. For older records without a locator that are outside the legacy directories, set `DELEGATE_JOBS_DIR=<that dir>/delegate-jobs`. The unknown-job error lists the searched directories, including the locator directory and a stale target's parent. See [delegate job records](../../docs/delegate-jobs.md) for the locator format and lookup details. The record shape is unchanged:
 
 ```json

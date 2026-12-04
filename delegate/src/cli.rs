@@ -11,9 +11,9 @@ use crate::job::{JobDeps, JobHandle};
 use crate::models::{allowed_pool, base_model_id, resolve_model};
 use crate::prompt::status_block;
 use crate::status_record::{
-    CliRecordWriter, find_record_path, job_record_path, locator_path, locator_record_path,
-    read_marker_path, record_path, search_dirs, valid_job_id, write_atomic, write_cancelled,
-    write_locator, write_supervisor_died,
+    CliRecordWriter, all_job_ids, find_record_path, job_record_path, locator_path,
+    locator_record_path, read_marker_path, record_path, search_dirs, valid_job_id, write_atomic,
+    write_cancelled, write_locator, write_supervisor_died,
 };
 use crate::types::{Config, JobSpec, ResolvedModel, ResumeContext};
 use crate::util::{captured_command, json_compact, random_uuid, resolve_path};
@@ -33,6 +33,7 @@ pub(crate) const USAGE: &str =
        delegate watch <jobId>... [--timeout S]  (exit 1: timed out; jobs still RUNNING; exit 2: refusing to watch a job this process runs inside)
        delegate status <jobId>  (print state and finished job result summary without waiting)
        delegate ack <jobId>... [--any]  (mark one or more job reports as read)
+       delegate list --tag T [--running]  (print the ids of jobs run with DELEGATE_TAG=T; --running: only RUNNING jobs)
        delegate models
        delegate doctor
        delegate version
@@ -90,6 +91,7 @@ pub fn main() -> i32 {
         Some("watch") => watch(&args[1..]),
         Some("status") => status(&args[1..]),
         Some("ack") => ack(&args[1..]),
+        Some("list") => list(&args[1..]),
         Some("models") => crate::cli_info::models().map_err(Usage),
         Some("doctor") => crate::cli_info::doctor().map_err(Usage),
         Some("version") => Ok(crate::cli_info::version()),
@@ -292,6 +294,8 @@ struct LaunchParams<'a> {
     add_dirs: &'a [String],
     session: Option<&'a str>,
     resumed_from: Option<&'a str>,
+    /// `DELEGATE_TAG` for `run`; the old record's tag for `resume`.
+    tag: Option<&'a str>,
 }
 
 struct CallerInfo {
@@ -464,6 +468,10 @@ fn launch(p: LaunchParams<'_>) -> Result<String, LaunchErr> {
         supervise_args.push("--resumed-from".into());
         supervise_args.push(r.to_string());
     }
+    if let Some(tag) = p.tag {
+        supervise_args.push("--tag".into());
+        supervise_args.push(tag.to_string());
+    }
     supervise_args.push("--caller".into());
     supervise_args.push(caller.caller.clone());
     supervise_args.push("--caller-pid".into());
@@ -627,6 +635,9 @@ fn run(args: &[String]) -> Result<i32, Usage> {
     let add_dirs = add_directories(&kv, &resolved.backend)?;
     let prompt = read_prompt(&kv)?;
     let cwd = resolve_cwd(flag(&kv, "--cwd")).map_err(Usage)?;
+    let tag = std::env::var("DELEGATE_TAG")
+        .ok()
+        .filter(|tag| !tag.is_empty());
 
     match launch(LaunchParams {
         prompt: &prompt,
@@ -640,6 +651,7 @@ fn run(args: &[String]) -> Result<i32, Usage> {
         add_dirs: &add_dirs,
         session: None,
         resumed_from: None,
+        tag: tag.as_deref(),
     }) {
         Ok(id) => {
             println!("{id}");
@@ -797,6 +809,8 @@ fn resume(args: &[String]) -> Result<i32, Usage> {
         add_dirs: &add_dirs,
         session: session.as_deref(),
         resumed_from: Some(old_id),
+        // The new job keeps the old job's tag; the resumer's DELEGATE_TAG is ignored.
+        tag: old["tag"].as_str(),
     }) {
         Ok(id) => id,
         Err(LaunchErr::Usage(m)) => return Err(Usage(m)),
@@ -970,6 +984,7 @@ fn supervise(args: &[String]) -> i32 {
             "--add-dir",
             "--session",
             "--resumed-from",
+            "--tag",
             "--caller",
             "--caller-pid",
             "--caller-command",
@@ -1023,6 +1038,7 @@ fn supervise(args: &[String]) -> i32 {
     let prompt = format!("{prompt}\n\n---\n\n{}", status_block()).replace('\0', "");
     let session = flag(&kv, "--session").map(str::to_string);
     let resumed_from = flag(&kv, "--resumed-from").map(str::to_string);
+    let tag = flag(&kv, "--tag").map(str::to_string);
     let Some(caller) = flag(&kv, "--caller").map(str::to_string) else {
         return fail("missing caller metadata".into());
     };
@@ -1119,6 +1135,7 @@ fn supervise(args: &[String]) -> i32 {
         wall_ms,
         add_dirs,
         resumed_from: resumed_from.clone(),
+        tag,
     });
     let registry = JobHandle::new(rd);
     let cancel_fd = install_cancel_handler();
@@ -1348,6 +1365,39 @@ fn status(args: &[String]) -> Result<i32, Usage> {
     let rec: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| Usage(format!("cannot read job {id}: {e}")))?;
     println!("{}", status_line(id, &rec));
+    Ok(0)
+}
+
+/// `list --tag T [--running]` prints the id of every job whose record has tag `T`, one
+/// per line, from the directories `status` searches. `--running` keeps only RUNNING
+/// records, after settling a dead supervisor as `status` does.
+fn list(args: &[String]) -> Result<i32, Usage> {
+    let running = args.iter().any(|arg| arg == "--running");
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--running")
+        .cloned()
+        .collect();
+    let (kv, pos) = parse(&rest, &["--tag"])?;
+    let Some(tag) = flag(&kv, "--tag").filter(|tag| !tag.is_empty()) else {
+        return usage(format!("delegate list: --tag is required\n{USAGE}"));
+    };
+    if !pos.is_empty() {
+        return usage(USAGE);
+    }
+    for id in all_job_ids() {
+        if running {
+            settle_dead_supervisor(&id);
+        }
+        let Some(rec) =
+            read_record(&id).and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        else {
+            continue;
+        };
+        if rec["tag"].as_str() == Some(tag) && (!running || rec["status"] == "RUNNING") {
+            println!("{id}");
+        }
+    }
     Ok(0)
 }
 

@@ -24,6 +24,7 @@ You need Rust (`cargo`), and `cursor-agent` on PATH with `cursor-agent login` be
 | `delegate watch <jobId>...` | Block until each job is terminal (optional `--timeout` seconds). |
 | `delegate status <jobId>` | Print the job's state without waiting; show its caller and add a short same-line summary of available result text and changes for finished jobs. |
 | `delegate ack <jobId>... [--any]` | Mark one or more job reports as read; the cwd and caller-label checks prevent misattribution, not access (`$HOME` or `/` can pass every record); `--any` skips the checks and is for the orchestrator only. |
+| `delegate list --tag <t> [--running]` | Print the ids of jobs whose record has tag `<t>`, one per line, from the directories `status` searches; `--running` keeps only RUNNING jobs. |
 | `delegate models` | List configured model ids, labels, backends, prices, tiers, and allowed-pool membership. Rows are sorted by backend, then by id; `*` marks the default and `yes` marks an allowed row. |
 | `delegate doctor` | Check configured backend binaries, login state, the Fiber hub socket, model menu drift and whether this binary is stale against `~/.agents`. |
 | `delegate version` | Print the package version, embedded build commit and delegate checkout freshness. |
@@ -79,9 +80,11 @@ A raw record's `status` is settled only when a delegate command reads it. Tools 
 
 Each job writes `DELEGATE_JOBS_DIR/<jobId>.json` when that override is set, resolved as below. Otherwise it writes to `<cache-root>/delegate/jobs/<jobId>.json`, where `<cache-root>` is absolute `XDG_CACHE_HOME` or `$HOME/.cache`. Prompt text is stored alongside as `<jobId>.prompt` until the supervisor starts.
 
-`cancel`, `status`, `watch`, `resume` and `ack` search the override or cache directory, the caller's legacy `$TMPDIR/delegate-jobs`, `/tmp/delegate-jobs`, then the per-user locator at `<cache-root>/delegate/locators/<jobId>`. `bin/job-record` uses the same order. The locator fills misses only, so old records need no migration.
+`cancel`, `status`, `watch`, `resume`, `ack` and `list` search the override or cache directory, the caller's legacy `$TMPDIR/delegate-jobs`, `/tmp/delegate-jobs`, then the per-user locator at `<cache-root>/delegate/locators/<jobId>`. `bin/job-record` uses the same order. The locator fills misses only, so old records need no migration.
 
 A new job publishes its locator atomically before dispatch. Readers under another `TMPDIR` find it automatically. They write updates to the record they found, and resume links the new record to the old one. Every record has `startedAtMs`; terminal records set `endedAtMs` and set `result.durationMs` to the elapsed milliseconds between those timestamps. Set `DELEGATE_JOBS_DIR` when an older record has no locator and is outside the cache and legacy temp directories. Also set it when processes use different cache roots. `unknown job` lists the search directories, including the parent of a stale locator target.
+
+`delegate run` records the caller's `DELEGATE_TAG` as the record's `tag`; the field is absent when the variable is unset or empty. `delegate resume` copies `tag` from the old record and ignores the resumer's `DELEGATE_TAG`. The tag is an opaque label: `delegate list --tag <t>` finds a caller's jobs by it.
 
 A gate writes its full ANSI-stripped output to `<jobId>-gate.log` beside the record; later gate runs for the same job use numbered names. `result.gateResult.outputPath` names the file, and `outputTail` remains the last 2048 bytes. A gate that exits 75 (`EX_TEMPFAIL`) is marked `refused: true` and `passed: false`: it refused to test anything, so it is neither a pass nor a test failure. `delegate status` and the `tkt-job` digest say `gate refused, nothing tested`. When the supervisor resumed a session past a transient provider error (a 5xx, or a first 401), `result.retries` lists each failed attempt; it is absent when there were none.
 
