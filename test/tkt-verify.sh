@@ -338,6 +338,43 @@ run_ruling_refutes_reviewed_all() {
   grep -F 'P3 src/old.sh:3 — posted finding [tkt-history: raised=review round 0; status=open; unverified=' "$history" | grep -Fq 'fix round 1]' || fail "ruling-refutes-reviewed-all did not label its unverified round: $(cat "$history")"
 }
 
+run_ruling_refutes_line_drift() {
+  local journal
+  setup_case ruling-refutes-line-drift
+  set_state reviewed "$HEAD"
+  printf 'P2 src/main.sh:55 — moved finding\n' >"$F"
+  set_state findings "$F"
+  write_ruling_comment 942 'refutes: P2 src/main.sh:56'
+
+  run_verify_ruling 942
+  [ "$RC" = 0 ] || fail "ruling-refutes-line-drift exited $RC, want 0: $OUT $(cat "$T/stderr")"
+  assert_first_verdict 'RULED unverified' 'ruling-refutes-line-drift'
+  [ "$(read_state unverified)" = "$F" ] || fail "ruling-refutes-line-drift did not set unverified to findings"
+  journal="${S%.state}.journal"
+  grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-942 refutes P2 src/main.sh:56' "$journal" \
+    || fail "ruling-refutes-line-drift did not journal the original prefix"
+  assert_no_review 'ruling-refutes-line-drift'
+}
+
+run_ruling_refutes_line_drift_ambiguous() {
+  setup_case ruling-refutes-line-drift-ambiguous
+  set_state reviewed "$HEAD"
+  printf 'P2 src/main.sh:55 — first moved finding\nP2 src/main.sh:57 — second moved finding\n' >"$F"
+  set_state findings "$F"
+  write_ruling_comment 943 'refutes: P2 src/main.sh:56'
+
+  run_verify_ruling 943
+  [ "$RC" = 2 ] || fail "ruling-refutes-line-drift-ambiguous exited $RC, want 2: $OUT $(cat "$T/stderr")"
+  grep -Fq 'TKT tkt-verify RULING-REFUSED reason=ambiguous comment=943' <<<"$OUT" \
+    || fail "ruling-refutes-line-drift-ambiguous did not refuse as ambiguous: $OUT"
+  grep -Fq 'open candidate [findings file]: P2 src/main.sh:55' "$T/stderr" \
+    || fail "ruling-refutes-line-drift-ambiguous omitted the first candidate: $(cat "$T/stderr")"
+  grep -Fq 'open candidate [findings file]: P2 src/main.sh:57' "$T/stderr" \
+    || fail "ruling-refutes-line-drift-ambiguous omitted the second candidate: $(cat "$T/stderr")"
+  assert_no_review 'ruling-refutes-line-drift-ambiguous'
+  assert_no_slot 'ruling-refutes-line-drift-ambiguous'
+}
+
 run_ruling_refutes_reviewed_partial() {
   setup_case ruling-refutes-reviewed-partial
   set_state reviewed "$HEAD"
@@ -416,6 +453,8 @@ run_ruling_refutes_reviewed_spent_grant() {
 if [ -n "${CASE:-}" ]; then
   case "$CASE" in
     ruling-refutes-reviewed-all) run_ruling_refutes_reviewed_all; exit 0 ;;
+    ruling-refutes-line-drift) run_ruling_refutes_line_drift; exit 0 ;;
+    ruling-refutes-line-drift-ambiguous) run_ruling_refutes_line_drift_ambiguous; exit 0 ;;
     ruling-refutes-reviewed-partial) run_ruling_refutes_reviewed_partial; exit 0 ;;
     ruling-refutes-reviewed-narrowed) run_ruling_refutes_reviewed_narrowed; exit 0 ;;
     ruling-refutes-reviewed-spent-grant) run_ruling_refutes_reviewed_spent_grant; exit 0 ;;
@@ -857,6 +896,8 @@ assert_no_slot NOTHING-TO-VERIFY
 
 if [ -z "${CASE:-}" ]; then
   run_ruling_refutes_reviewed_all
+  run_ruling_refutes_line_drift
+  run_ruling_refutes_line_drift_ambiguous
   run_ruling_refutes_reviewed_partial
   run_ruling_refutes_reviewed_narrowed
   run_ruling_refutes_reviewed_spent_grant

@@ -7,14 +7,18 @@
 # Keep refusal/emit mapping in each caller, since their emit contracts differ;
 # only the candidate-row printer is shared.
 
-ruling_match_begin() {
+ruling_match_reset() {
   ruling_match_seen=()
   ruling_match_keys=()
   ruling_match_count=0
   ruling_match_base=""
+  ruling_match_matched=()
+}
+
+ruling_match_begin() {
+  ruling_match_reset
   # Entries are "<source><TAB><base>", in first-seen order.
   ruling_match_candidates=()
-  ruling_match_matched=()
 }
 
 # Succeed when the first argument is a line of the newline-joined second one.
@@ -117,6 +121,32 @@ ruling_match_file() {
   done <"$path"
 }
 
+# Match across every source before considering a line-drift fallback. If the
+# line-numbered prefix misses everywhere, retry with severity and path only;
+# the ordinary row-key count then preserves ambiguity for multiple lines.
+ruling_match_sources() {
+  local prefix="$1" source_index fallback_prefix
+  local -a sources=("${@:2}")
+  prefix="$(normalize_finding_line "$prefix")"
+  for ((source_index = 0; source_index < ${#sources[@]}; source_index += 2)); do
+    ruling_match_file "$prefix" \
+      "${sources[$((source_index + 1))]}" \
+      "${sources[$source_index]}"
+  done
+  [ "$ruling_match_count" -eq 0 ] || return 0
+  [[ "$prefix" =~ ^(P[123] [^[:space:]]+):[0-9]+$ ]] || return 0
+  fallback_prefix="${BASH_REMATCH[1]}"
+
+  # Keep the candidates from the first pass for useful no-match diagnostics,
+  # but discard its empty result before matching all sources by path.
+  ruling_match_reset
+  for ((source_index = 0; source_index < ${#sources[@]}; source_index += 2)); do
+    ruling_match_file "$fallback_prefix" \
+      "${sources[$((source_index + 1))]}" \
+      "${sources[$source_index]}"
+  done
+}
+
 # After a no-match or ambiguous ruling_refutes_validate_file failure, print the
 # open rows it saw (no-match) or the rows the prefix matched (ambiguous) to
 # stderr: at most 20, each cut to 100 characters, labelled by source. A row
@@ -163,7 +193,7 @@ ruling_refutes_print_candidates() {
 # appends the validated rows to the caller's ruling_refute_* arrays.
 ruling_refutes_validate_file() {
   local comment_id="$1" comment_url="$2" refutes_file="$3"
-  local ruling_line ruling_prefix source_index
+  local ruling_line ruling_prefix
   local -a match_sources=("${@:4}")
   local ruling_refutes_pattern='^P[123] ([^[:space:]]|[^[:space:]].*[^[:space:]])$'
   ruling_refutes_failure=""
@@ -182,15 +212,11 @@ ruling_refutes_validate_file() {
       return 1
     fi
     ruling_match_begin
-    for ((source_index = 0; source_index < ${#match_sources[@]}; source_index += 2)); do
-      ruling_match_file "$ruling_prefix" \
-        "${match_sources[$((source_index + 1))]}" \
-        "${match_sources[$source_index]}"
-    done
+    ruling_match_sources "$ruling_prefix" "${match_sources[@]}"
     if [ "$ruling_match_count" -eq 0 ]; then
       ruling_refutes_failure=no-match
       ruling_refutes_failure_prefix="$ruling_prefix"
-      ruling_refutes_hint='Use a column-0 `refutes: <row prefix>` line; the prefix starts with `P<n> `, ends where the row has a space, a `:`, or a `,`, `.` or `;` followed by a space or the row'"'"'s end, and matches exactly one open row. Put any reason on the next line.'
+      ruling_refutes_hint='Use a column-0 `refutes: <row prefix>` line; the prefix starts with `P<n> `, ends where the row has a space, a `:`, or a `,`, `.` or `;` followed by a space or the row'"'"'s end, and matches exactly one open row. Put any reason on the next line. Omit `:<line>` from the prefix to avoid line drift.'
       return 1
     fi
     if [ "$ruling_match_count" -ne 1 ]; then
@@ -237,7 +263,7 @@ ruling_refutes_mark_rows() {
   ruling_refutes_drift_prefix=""
   for ruling_index in "${!ruling_refute_ids[@]}"; do
     ruling_match_begin
-    ruling_match_file "${ruling_refute_prefixes[$ruling_index]}" "$source_file" history
+    ruling_match_sources "${ruling_refute_prefixes[$ruling_index]}" history "$source_file"
     row_status=0
     for row_base in ${ruling_match_seen[@]+"${ruling_match_seen[@]}"}; do
       ruling_bases_have "$row_base" "${ruling_refute_bases[$ruling_index]}" || row_status=1
