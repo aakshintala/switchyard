@@ -945,6 +945,7 @@ grep -Fq 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomme
 grep -Fq 'Recorded round grant: https://github.com/switchyard/switchyard/issues/1756#issuecomment-900 (round 3)' <<<"$OUT" || fail "grant output omitted the state-backed round grant"
 ! grep -Fq 'add this line to the PR body' <<<"$OUT" || fail "grant output still asks for a PR-body edit"
 : >"$T/calls.log"
+set_state round 4
 run_verify_ruling 900
 [ "$RC" = 2 ] || fail "reuse exited $RC, want 2: $OUT"
 grep -Fq 'RULING-REFUSED reason=reused comment=900' <<<"$OUT" || fail "reuse was not refused as reused: $OUT"
@@ -954,8 +955,48 @@ assert_no_review reuse
 run_verify
 [ "$RC" = 1 ] || fail "next round without a grant exited $RC, want ROUND-LIMIT: $OUT"
 assert_first_verdict ROUND-LIMIT 'next round without grant'
-grep -Fq 'round=3' <<<"$OUT" || fail "next round hint omitted the current round: $OUT"
+grep -Fq 'round=4' <<<"$OUT" || fail "next round hint omitted the current round: $OUT"
 assert_no_review 'next round without grant'
+fi
+
+# A grant recorded by tkt-fix covers verification of the same round.
+if [ -z "${CASE:-}" ] || [ "$CASE" = grant-fix-then-verify ]; then
+setup_case grant-fix-then-verify
+set_state round 3
+set_state fixslot 1
+set_state fix_round.1.start "$OLD"
+set_state fix_round.1.head "$HEAD"
+set_state fix_round.1.findings "$F"
+set_state fix_round.1.grant 902
+set_state grant.3 '902 https://github.com/switchyard/switchyard/issues/1756#issuecomment-902'
+write_ruling_comment 902 'grants: round 3'
+printf 'incomplete\n' >"$T/vermode"
+run_verify_ruling 902
+[ "$RC" = 1 ] || fail "grant-fix-then-verify exited $RC, want FIX-INCOMPLETE: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-INCOMPLETE 'grant-fix-then-verify'
+[ "$(read_state round)" = 4 ] || fail "grant-fix-then-verify did not count round 4"
+[ "$(read_state grant.3)" = '902 https://github.com/switchyard/switchyard/issues/1756#issuecomment-902' ] \
+  || fail "grant-fix-then-verify changed the consumed grant"
+grep -Fq 'Recorded round grant: https://github.com/switchyard/switchyard/issues/1756#issuecomment-902 (round 3)' <<<"$OUT" \
+  || fail "grant-fix-then-verify did not acknowledge the round-3 grant"
+fi
+
+# A spent grant remains refused once verification has moved into a later round.
+if [ -z "${CASE:-}" ] || [ "$CASE" = grant-next-round-reuse ]; then
+setup_case grant-next-round-reuse
+set_state round 4
+set_state grant.3 '903 https://github.com/switchyard/switchyard/issues/1756#issuecomment-903'
+write_ruling_comment 903 'grants: round 3'
+run_verify_ruling 903
+[ "$RC" = 2 ] || fail "grant-next-round-reuse exited $RC, want 2: $OUT"
+grep -Fq 'TKT tkt-verify RULING-REFUSED reason=reused comment=903' <<<"$OUT" \
+  || fail "grant-next-round-reuse was not refused as reused: $OUT"
+grep -Fq 'grant comment 903 has already been consumed; post a new ruling comment' <<<"$OUT" \
+  || fail "grant-next-round-reuse did not explain the refusal: $OUT"
+[ "$(read_state round)" = 4 ] || fail "grant-next-round-reuse changed the round"
+[ "$(read_state grant.3)" = '903 https://github.com/switchyard/switchyard/issues/1756#issuecomment-903' ] \
+  || fail "grant-next-round-reuse changed the recorded grant"
+assert_no_review 'grant-next-round-reuse'
 fi
 
 # A separate refutes comment is staged with a valid round grant and marks only
