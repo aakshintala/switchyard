@@ -1086,8 +1086,8 @@ run_build
 [ "$RC" -eq 0 ] || fail "stale-read exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "stale-read"
 
-# --- only a Files line's first backticked token is a pathspec: a later
-# non-path token (/reload) must not fail git, and the changed path still counts ---
+# --- all path-shaped tokens on a Files entry are pathspecs: a later
+# slash command (`/reload`) is not a path and must not fail git; changed paths still count ---
 setup_case files-column
 mkdir -p "$CDIR/seed/src"
 printf 'main change\n' >"$CDIR/seed/src/a.txt"
@@ -1104,7 +1104,7 @@ run_build
 [ "$RC" -eq 1 ] || fail "files-column exits 1 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-build STALE n=1 base=* log=*" "files-column"
 
-# --- a later backticked token that changes on main is not a stale path ---
+# --- a later relative path on a Files entry also counts for stale detection ---
 setup_case files-second
 mkdir -p "$CDIR/seed/src"
 printf 'main change\n' >"$CDIR/seed/src/b.txt"
@@ -1114,11 +1114,12 @@ git -C "$CDIR/seed" push -q origin main
 git -C "$WT" fetch -q origin
 {
   printf 'Base: %s\n' "$(cat "$CDIR/main0")"
-  printf '\n## Files\n\n- `src/a.txt` reads `src/b.txt`\n\n## Gate\n\n`true`\n'
+  printf '\n## Files\n\n- `src/a.txt`, `src/b.txt`\n\n## Gate\n\n`true`\n'
 } >"$CDIR/plan.md"
 bash "$TKT_STATE" "$S" set plan_verdict_base "$(cat "$CDIR/main0")" || fail "files-second: seed matching verdict base"
 run_build
-case "$(first_line)" in "TKT tkt-build STALE"*) fail "files-second: a later token is not a pathspec: $(first_line)";; esac
+[ "$RC" -eq 1 ] || fail "files-second exits 1 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-build STALE n=1 base=* log=*" "files-second"
 
 # --- a plan without Files skips the stale check ---
 setup_case nofiles

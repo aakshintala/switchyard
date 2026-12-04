@@ -519,7 +519,7 @@ cat >"$T/plan-q3b.md" <<EOF
 Base: $EDGEBASE
 
 ## Files
-- \`src/lib.rs\`, \`ghost/support/mod.rs\` and \`ghost/y.rs\`: edit
+- \`src/lib.rs\`, \`ghost/support/mod.rs\` and \`ghost/y.rs\` \`/reload\`: edit
 EOF
 run --cwd "$R" --base "$EDGEBASE" --plan "$T/plan-q3b.md" --out "$T/pack-q3b.md"
 [ "$code" = 1 ] || fail "q3b: unresolved Files paths exit 1, got $code [$out]"

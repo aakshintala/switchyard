@@ -88,7 +88,7 @@ expect_clean "clean plan" "$clean"
 # Every path in a Files list entry is checked even when its top-level segment
 # does not exist at the base. The line has three paths; the latter two must not
 # inherit the first token's exemption from the top-level check only.
-expect_problems "three-path Files entry checks every path" "$(mkplan three_files_paths '## Files\n- `src/lib.rs`, `ghost/support/mod.rs` and `ghost/y.rs`: edit\n')" \
+expect_problems "three-path Files entry checks every path" "$(mkplan three_files_paths '## Files\n- `src/lib.rs`, `ghost/support/mod.rs` and `ghost/y.rs` `/reload`: edit\n')" \
   'missing path: ghost/support/mod.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it\nmissing path: ghost/y.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it: add (new) to the line if this PR creates it'
 
 # Tasks with a command but no resolvable path warn without changing the exit status.

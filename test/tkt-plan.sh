@@ -51,13 +51,15 @@ prose_entries="$(awk -v mode=entries "$_plan_files_awk" "$prose_plan")"
 [ "$(plan_records "$prose_plan" | awk -F '\t' '$5 == "r9.rs" { print $4 }')" = "1" ] || fail "plan_records marks the prose-suffixed form as a read"
 [ "$(plan_records "$prose_plan" | awk -F '\t' '$5 == "w2.txt" { print $4 }')" = "0" ] || fail "plan_records leaves the plain write unread"
 
-# Every backticked path in one Files list entry keeps the line's shared mark.
+# Every backticked path in one Files list entry keeps the shared mark;
+# the slash command `/reload` is not another path.
 list_paths_plan="$T/files-list-paths.md"
-printf '## Files\n- `crates/a/x.rs`, `crates/a/support/mod.rs` and `crates/a/y.rs`: edit\n- `read.rs`, `read_support/mod.rs` and `read_y.rs` (read)\n- `new/a.rs`, `new/b.rs` and `new/c.rs` (new)\n' >"$list_paths_plan"
+printf '## Files\n- `crates/a/x.rs`, `crates/a/support/mod.rs` and `crates/a/y.rs`: edit `/reload`\n- `read.rs`, `read_support/mod.rs` and `read_y.rs` (read)\n- `new/a.rs`, `new/b.rs` and `new/c.rs` (new)\n' >"$list_paths_plan"
 [ "$(plan_files_pathspecs "$list_paths_plan")" = "$(printf 'crates/a/x.rs\ncrates/a/support/mod.rs\ncrates/a/y.rs\nread.rs\nread_support/mod.rs\nread_y.rs\nnew/a.rs\nnew/b.rs\nnew/c.rs')" ] || fail "all Files paths from a list entry"
 [ "$(plan_files_pathspecs "$list_paths_plan" writes)" = "$(printf 'crates/a/x.rs\ncrates/a/support/mod.rs\ncrates/a/y.rs\nnew/a.rs\nnew/b.rs\nnew/c.rs')" ] || fail "a Files list read mark applies to every path"
 [ "$(plan_files_pathspecs "$list_paths_plan" new)" = "$(printf 'new/a.rs\nnew/b.rs\nnew/c.rs')" ] || fail "a Files list new mark applies to every path"
 [ "$(plan_files_pathspecs "$list_paths_plan" lines)" = "$(printf '2\tcrates/a/x.rs\n2\tcrates/a/support/mod.rs\n2\tcrates/a/y.rs\n3\tread.rs\n3\tread_support/mod.rs\n3\tread_y.rs\n4\tnew/a.rs\n4\tnew/b.rs\n4\tnew/c.rs')" ] || fail "Files list paths preserve their source line"
+[ "$(plan_records "$list_paths_plan" 1 | awk -F '\t' '$6 == "/reload" { print $5 }')" = 0 ] || fail "slash command is not a Files path"
 
 [ -x "$REAL_BIN/plan-gate" ] || fail "real plan-gate missing"
 ln -s "$REAL_BIN/plan-gate" "$T/bin/plan-gate" || fail "symlink plan-gate"

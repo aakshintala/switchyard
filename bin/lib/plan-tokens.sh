@@ -102,17 +102,22 @@ _plan_read_mark='\(read\)'
 # outside backticks. plan_records and the Files reader share it.
 _plan_new_word='(^|[^a-z0-9_])new(-confirmed)?([^a-z0-9_]|$)'
 
+# AWK helper shared by plan_records and the Files pathspec reader. The first
+# token of an entry is unconditional; later tokens must look like relative paths.
+_plan_files_path_awk='
+  function files_path(t, p) {
+    if (t ~ /^\// || t ~ /[ <>]/) return 0
+    p = t
+    sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
+    return (p ~ /\// || p ~ /\.(rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap)(::.*)?$/)
+  }
+'
+
 # plan_records PLAN [files-entry-flag]: one record per backticked token outside
 # fenced blocks and `## Gate`: section, line, new mark, read mark, token. The
 # optional flag identifies the first token and every path-shaped token on a Files entry.
 plan_records() {
-  awk -v mark_files_entry="${2:-0}" '
-    function files_path(t, p) {
-      if (t ~ /[ <>]/) return 0
-      p = t
-      sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
-      return (p ~ /\// || p ~ /\.(rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap)(::.*)?$/)
-    }
+  awk -v mark_files_entry="${2:-0}" "$_plan_files_path_awk"'
     /^[[:space:]]*```/ { infence = !infence; next }
     infence { next }
     /^## / {
@@ -150,6 +155,9 @@ plan_records() {
 _plan_plain() {
   local p="$1" fn="$2"
   if [[ $p =~ $portre ]]; then p="${p%"${BASH_REMATCH[0]}"}"; fi
+  if [ "$CUR_SEC" = files ] && [ "${CUR_FILES_ENTRY:-0}" != 1 ]; then
+    case "$p" in /*) return 0 ;; esac
+  fi
   case "$p" in
     *.rs::*|*.md::*|*.toml::*|*.lua::*|*.json::*|*.sh::*|*.yml::*|*.yaml::*|*.lock::*|*.txt::*|*.snap::*)
       "$fn" path "${p%%::*}"
@@ -251,13 +259,7 @@ covered() {
 # "lines" prints "N<TAB>token" (N the plan line), "entries" prints
 # "token<TAB>read|write", "writes" skips read-marked paths, and other modes
 # print every path.
-_plan_files_awk='
-  function files_path(t, p) {
-    if (t ~ /[ <>]/) return 0
-    p = t
-    sub(/:[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/, "", p)
-    return (p ~ /\// || p ~ /\.(rs|md|toml|lua|json|sh|yml|yaml|lock|txt|snap)(::.*)?$/)
-  }
+_plan_files_awk="$_plan_files_path_awk"'
   /^## Files([[:space:]]|$)/ { f = 1; readsec = 0; next }
   f && /^## / { exit }
   f && tolower($0) ~ /^#+[[:space:]]*reads?([-[:space:]:()]|$)/ { readsec = 1; next }
