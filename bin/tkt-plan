@@ -3,9 +3,15 @@
 set -euo pipefail
 # A verify after a recorded stale-plan revision is exempt from the round
 # limit; the exemption is derived from recorded state below.
+# An open question holding `Parked for: surveyor` or `Parked for: flywheel` is
+# parked (#2385): verify and post go on and print a PARKED line for it, and
+# tkt-build refuses until a role records the ruling with park-ok. park-ok
+# checks the URL is a member's comment on the ticket's issue or PR and stores
+# state key park_ok.<n> = "<URL> <sha256 of the question line>". Lanes are
+# refused park-ok by lane-allow.
 
 usage() {
-  printf 'usage: tkt-plan <state> verify [--check] [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n' >&2
+  printf 'usage: tkt-plan <state> verify [--check] [--extra <file>] [--model <id>]\n       tkt-plan <state> confirm --edits <file>\n       tkt-plan <state> post [--part <label>] [--no-verifier]\n       tkt-plan <state> set <plan file> [--no-verifier]\n       tkt-plan <state> replan\n       tkt-plan <state> park-ok <n> <ruling comment URL>\n' >&2
   exit 2
 }
 
@@ -72,8 +78,12 @@ if stored="$(t get head 2>/dev/null)"; then actual="$(git -C "$worktree" rev-par
 tmp="$(mktemp "${TMPDIR:-/tmp}/tkt-plan.XXXXXX")"
 trap 'rm -f "$tmp" "$tmp".*' EXIT
 
+# parked_digest, once verify or post has read the plan, holds its PARKED
+# lines; emit prints them after the other lines.
+parked_digest=""
 emit() {
   verdict="$1"; ec="$2"; shift 2
+  [ -z "$parked_digest" ] || set -- "$@" "$parked_digest"
   logpath="$run/$namebase-tkt-plan-$(git -C "$worktree" rev-parse --short=12 HEAD 2>/dev/null || printf 'nohead')-$(date +%H%M%S).log"
   if [ "$check_mode" -eq 1 ]; then
     { printf 'TKT tkt-plan %s log=%s\n' "$verdict" "$logpath"; [ $# -eq 0 ] || printf '%s\n' "$@"; }
@@ -95,26 +105,6 @@ load_plan() {
   t require plan; plan="$(t get plan)"
   [ -r "$plan" ] || { echo "tkt-plan: cannot read plan file: $plan" >&2; exit 2; }
   base="$(base_of "$plan")"
-}
-
-plan_open_questions() {
-  awk '
-    /^## Open questions[[:space:]]*$/ { in_questions=1; next }
-    /^## / && in_questions { in_questions=0 }
-    in_questions {
-      line=$0
-      sub(/^[[:space:]]+/, "", line)
-      sub(/[[:space:]]+$/, "", line)
-      answer=line
-      sub(/^([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)/, "", answer)
-      sub(/^[[:space:]]+/, "", answer)
-      sub(/[[:space:]]+$/, "", answer)
-      sub(/[.]+$/, "", answer)
-      sub(/[[:space:]]+$/, "", answer)
-      answer=tolower(answer)
-      if (answer != "" && answer !~ /^(nothing|none|n\/a|no|-)$/) print line
-    }
-  ' "$1"
 }
 
 # gate.script, when set, is the gate script every Gate line must run; plan-gate gets it as --script.
@@ -631,14 +621,17 @@ do_verify() {
       fi
     fi
   fi
+  # Parked questions alone do not stop verify (#2385); any unparked one stops
+  # it at QUESTIONS, which lists every open question as before.
   questions="$(plan_open_questions "$plan")"
-  if [ -n "$questions" ]; then
-    printf -v questions_route 'resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun tkt-plan %q verify; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor' "$state"
+  if [ -n "$(plan_unparked_questions "$plan")" ]; then
+    printf -v questions_route 'resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun tkt-plan %q verify; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor; to post the plan for a role to rule on instead, put Parked for: surveyor or Parked for: flywheel on the question line and rerun verify' "$state"
     if [ "$check_mode" -eq 1 ]; then emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"; fi
     clear_verdict
     plan_verdict_write "$tkt_state" "$state" questions "$base" "$plan" "$worktree"
     emit "QUESTIONS" 1 "$questions_route" "## Open questions" "$questions"
   fi
+  parked_digest="$(plan_parked_digest "$plan")"
   round="$(ronum)"
   classify_reanchor
   if [ "$mechanical_reanchor" -eq 1 ]; then
@@ -870,6 +863,9 @@ do_post() {
     --no-verifier) shift;;
     *) usage;; esac; done
   load_plan
+  # A parked plan posts: the plan comment carries each parked question line,
+  # and the PARKED lines name them for the role that rules (#2385).
+  parked_digest="$(plan_parked_digest "$plan")"
   # Default the label from the state. An unlabelled post reuses this script's
   # own unlabelled comments oldest-first and deletes each leftover, so running
   # `post` on a part-2 state without --part overwrites part 1's posted plan in
@@ -988,5 +984,43 @@ do_replan() {
   emit "REPLAN cleared=round,job.lane,job.fix1,job.fix2,job.fix3,job.preflight,findings,reviewed,review_status" 0
 }
 
+# park-ok N URL: record a role's ruling on parked question N (#2385). The URL
+# must be a member's comment on this ticket's issue or PR, checked as
+# tkt-gate stop-ok checks its ruling. The ruling is pinned to the question's
+# text, so an edited question needs a new ruling.
+park_ok_refuse() {
+  echo "tkt-plan: park-ok refused: $*" >&2
+  exit 2
+}
+do_park_ok() {
+  [ $# -eq 2 ] && [ -n "$1" ] && [ -n "$2" ] || usage
+  local n="$1" url="$2" row role question pr comment_id ptmp
+  case "$n" in ''|*[!0-9]*) park_ok_refuse "question number must be a positive integer: $n" ;; esac
+  load_plan
+  row="$(plan_parked_questions "$plan" | awk -F '\t' -v n="$n" '$1 == n { print }')"
+  [ -n "$row" ] || park_ok_refuse "plan $plan has no parked question $n"
+  IFS=$'\t' read -r _ role question <<<"$row"
+  pr="$(t get pr 2>/dev/null || true)"
+  if [[ ! "$url" =~ ^https://github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)#issuecomment-([0-9]+)$ ]] \
+    || [ "${BASH_REMATCH[1]}" != "$repo" ] \
+    || { [ "${BASH_REMATCH[3]}" != "$issue" ] && [ "${BASH_REMATCH[3]}" != "$pr" ]; }; then
+    park_ok_refuse "not an issue comment URL on $repo#$issue${pr:+ or PR $pr}: $url"
+  fi
+  comment_id="${BASH_REMATCH[4]}"
+  ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
+  [ -r "$ruling_comment_lib" ] || park_ok_refuse "cannot read shared lib: $ruling_comment_lib"
+  # shellcheck disable=SC1090
+  . "$ruling_comment_lib"
+  ruling_comment_failure=""
+  ptmp="$(mktemp -d "${TMPDIR:-/tmp}/tkt-plan-park-ok.XXXXXX")"
+  if ! fetch_issue_comment "$comment_id" "$ptmp/comment.json" "$ptmp/comment.err" "$pr"; then
+    rm -rf "$ptmp"
+    park_ok_refuse "$(ruling_comment_fetch_detail "ruling comment check failed ($ruling_comment_failure): $url")"
+  fi
+  rm -rf "$ptmp"
+  t set "park_ok.$n" "$url $(plan_question_hash "$question")"
+  emit "PARK-OK n=$n for=$role" 0 "ruling=$url" "question=$question"
+}
+
 case "$sub" in
-  verify) do_verify "$@";; confirm) do_confirm "$@";; post) do_post "$@";; set) do_set "$@";; replan) do_replan "$@";; *) usage;; esac
+  verify) do_verify "$@";; confirm) do_confirm "$@";; post) do_post "$@";; set) do_set "$@";; replan) do_replan "$@";; park-ok) do_park_ok "$@";; *) usage;; esac

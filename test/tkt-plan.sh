@@ -193,11 +193,12 @@ esac
 EOF
 chmod +x "$T/bin/tkt-job"
 
-# Stub post-plan: two comment URLs on stdout.
+# Stub post-plan: two comment URLs on stdout; the posted plan is copied to $T/posted.md.
 cat >"$T/bin/post-plan" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
 printf 'post|%s\n' "\$*" >>"$T/stub.log"
+cp "\$2" "$T/posted.md"
 printf 'https://github.com/o/r/issues/1#issuecomment-11\nhttps://github.com/o/r/issues/1#issuecomment-12\n'
 EOF
 chmod +x "$T/bin/post-plan"
@@ -239,6 +240,9 @@ printf 'gh|%s\n' "\$*" >>"$T/gh.log"
 if [ "\${1:-}" = api ]; then
   case "\${2:-}" in
    repos/*/labels/yard-off) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+   repos/*/issues/comments/*)
+     if [ -f "$T/comment.json" ]; then cat "$T/comment.json"; exit 0; fi
+     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
    *) echo "gh stub: unexpected API endpoint \${2:-}" >&2; exit 2 ;;
   esac
 fi
@@ -451,6 +455,103 @@ run_plan verify
 [ "$RC" -eq 0 ] || fail "empty question markers continue verify (rc=$RC)"
 expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "empty question markers"
 [ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 1 ] || fail "empty question markers start Verifier"
+: >"$T/stub.log"
+
+# --- #2385: a question parked for surveyor or flywheel does not stop verify ---
+setup_case parked-only
+rebase_plan
+cat >>"$CDIR/plan.md" <<'EOF'
+
+## Open questions
+
+1. Which route does the fallback take? Parked for: surveyor
+- Does the retry share the slot? `Parked for: flywheel`
+EOF
+: >"$T/stub.log"
+run_plan verify
+[ "$RC" -eq 0 ] || fail "parked-only questions continue verify (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "parked-only verify"
+[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 1 ] || fail "parked-only verify runs the Verifier round"
+expect_plan_verdict ok "$(cat "$CDIR/base")" "parked-only verify"
+grep -Fxq 'PARKED n=1 for=surveyor question=1. Which route does the fallback take? Parked for: surveyor' <<<"$OUT" || fail "parked verify names the surveyor question: $OUT"
+grep -Fxq 'PARKED n=2 for=flywheel question=- Does the retry share the slot? `Parked for: flywheel`' <<<"$OUT" || fail "parked verify names the flywheel question: $OUT"
+run_plan post
+[ "$RC" -eq 0 ] || fail "parked plan posts (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan POSTED urls=* log=*" "parked plan post"
+grep -Fxq 'PARKED n=1 for=surveyor question=1. Which route does the fallback take? Parked for: surveyor' <<<"$OUT" || fail "parked post names the question and role: $OUT"
+grep -Fxq '1. Which route does the fallback take? Parked for: surveyor' "$T/posted.md" || fail "posted plan comment names the surveyor question and role"
+grep -Fxq -- '- Does the retry share the slot? `Parked for: flywheel`' "$T/posted.md" || fail "posted plan comment names the flywheel question and role"
+: >"$T/stub.log"
+
+# A parked question next to an unparked one stops at QUESTIONS, as today.
+setup_case parked-mixed
+rebase_plan
+cat >>"$CDIR/plan.md" <<'EOF'
+
+## Open questions
+
+1. Which route does the fallback take? Parked for: surveyor
+2. Which fallback applies when the primary path is missing?
+EOF
+: >"$T/stub.log"
+run_plan verify
+[ "$RC" -eq 1 ] || fail "mixed parked and open questions stop verify (rc=$RC)"
+expect_verdict "TKT tkt-plan QUESTIONS log=*" "mixed parked and open questions"
+grep -Fq 'Which fallback applies when the primary path is missing?' <<<"$OUT" || fail "mixed QUESTIONS prints the open question"
+grep -Fq 'Parked for: surveyor' <<<"$OUT" || fail "mixed QUESTIONS prints the parked question"
+grep -Fq 'Parked for: surveyor or Parked for: flywheel' <<<"$OUT" || fail "QUESTIONS route names the parked marker: $OUT"
+expect_plan_verdict questions "$(cat "$CDIR/base")" "mixed parked and open questions"
+[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 0 ] || fail "mixed QUESTIONS starts no Verifier"
+run_plan post
+[ "$RC" -eq 1 ] || fail "mixed questions post refuses (rc=$RC)"
+expect_verdict "TKT tkt-plan POST-FAIL reason=verdict verdict=questions log=*" "mixed questions post"
+
+# Any other role, or another case of a known one, leaves the question unparked.
+setup_case parked-unknown-role
+rebase_plan
+cat >>"$CDIR/plan.md" <<'EOF'
+
+## Open questions
+
+1. Which route does the fallback take? Parked for: owner
+2. Which slot? Parked for: Surveyor
+3. Which fence? Parked for: surveyors
+EOF
+: >"$T/stub.log"
+run_plan verify
+[ "$RC" -eq 1 ] || fail "unknown parked role stops verify (rc=$RC)"
+expect_verdict "TKT tkt-plan QUESTIONS log=*" "unknown parked role"
+grep -q '^PARKED ' <<<"$OUT" && fail "an unknown role is not reported as parked: $OUT"
+[ "$(grep -c '^job|slot=verifier-' "$T/stub.log" || true)" = 0 ] || fail "unknown parked role starts no Verifier"
+
+# park-ok records a member's ruling comment for one parked question, pinned to its text.
+setup_case park-ok
+rebase_plan
+bash "$TKT_STATE" "$S" set repo o/r || fail "seed park-ok repo"
+cat >>"$CDIR/plan.md" <<'EOF'
+
+## Open questions
+
+1. Which route does the fallback take? Parked for: surveyor
+EOF
+printf '{"body":"route A","issue_url":"https://api.github.com/repos/o/r/issues/518","author_association":"MEMBER","html_url":"https://github.com/o/r/issues/518#issuecomment-77"}\n' >"$T/comment.json"
+run_plan park-ok 1 https://github.com/o/s/issues/518#issuecomment-77
+[ "$RC" -eq 2 ] || fail "park-ok refuses a comment URL on another repo (rc=$RC)"
+grep -Fq 'not an issue comment URL' "$CDIR/stderr.txt" || fail "park-ok names the bad URL: $(cat "$CDIR/stderr.txt")"
+run_plan park-ok 2 https://github.com/o/r/issues/518#issuecomment-77
+[ "$RC" -eq 2 ] || fail "park-ok refuses a question number the plan lacks (rc=$RC)"
+printf '{"body":"route A","issue_url":"https://api.github.com/repos/o/r/issues/518","author_association":"NONE"}\n' >"$T/comment.json"
+run_plan park-ok 1 https://github.com/o/r/issues/518#issuecomment-77
+[ "$RC" -eq 2 ] || fail "park-ok refuses a non-member comment (rc=$RC)"
+grep -Fq '(author)' "$CDIR/stderr.txt" || fail "park-ok names the author refusal: $(cat "$CDIR/stderr.txt")"
+[ -z "$(state_get park_ok.1)" ] || fail "a refused park-ok records nothing"
+printf '{"body":"route A","issue_url":"https://api.github.com/repos/o/r/issues/518","author_association":"MEMBER"}\n' >"$T/comment.json"
+run_plan park-ok 1 https://github.com/o/r/issues/518#issuecomment-77
+[ "$RC" -eq 0 ] || fail "park-ok records a member ruling (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan PARK-OK n=1 for=surveyor log=*" "park-ok"
+park_hash="$(printf '%s\n' '1. Which route does the fallback take? Parked for: surveyor' | shasum -a 256 | awk '{print $1}')"
+[ "$(state_get park_ok.1)" = "https://github.com/o/r/issues/518#issuecomment-77 $park_hash" ] || fail "park-ok stores the URL and question hash: [$(state_get park_ok.1)]"
+rm -f "$T/comment.json"
 : >"$T/stub.log"
 
 # --- a stale plan stops before plan-check ---
