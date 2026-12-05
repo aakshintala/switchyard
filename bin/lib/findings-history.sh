@@ -43,6 +43,8 @@ write_findings_history() {
       *)
         # Same refuted: form review-pr's empty-diff precheck reads under a row.
         case "$row" in *"refuted: "[![:space:]]*) ;; *) return 0;; esac
+        # Only tkt-fix's --ruling path writes this marker, on its verify copy; never carry one from input.
+        case "${row#"${row%%[![:space:]]*}"}" in "refuted: recorded ruling"*) return 0;; esac
         [ "$history_last" -ge 0 ] || return 0
         case "$nl${history_refuted[$history_last]}$nl" in *"$nl$row$nl"*) return 0;; esac
         history_refuted[history_last]="${history_refuted[$history_last]:+${history_refuted[$history_last]}$nl}$row"
