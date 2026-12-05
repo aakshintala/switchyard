@@ -44,6 +44,7 @@ Base: <full SHA of the base the plan was read against>
 ## Review Focus         where reviewers look: input classes and failure modes the tests may not cover
 ## Rung                 the lane's rung (per the `delegate` skill) and the reason
 ## Size                 estimated lines of code and lines of tests, separately; the split, if any
+## Open questions       last; each design or acceptance choice left open, or `none`. A question parked for a role's ruling ends with the literal `Parked for: surveyor` or `Parked for: flywheel` (role in lower case; any other role leaves it an ordinary question)
 ```
 
 A plan whose ticket ends in measurements rather than a PR declares `Outcome: measurement` on the line after `Base:`; without that line the outcome is `pr`.
@@ -74,6 +75,8 @@ Run this step only when the ticket has the `needs-plan` label. Otherwise, set th
 
 A plan with open design questions still stops at `QUESTIONS`; resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun `tkt-plan <state> verify`; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor. This is separate from the advisory Verifier result.
 
+A plan meant to stop for a role's ruling parks the question instead: its line carries `Parked for: surveyor` or `Parked for: flywheel`. When every open question is parked, `verify` goes on to plan-check and the Verifier round, and prints `PARKED n=<n> for=<role> question=<line>` for each; `post` posts the plan with the same lines, so the plan comment is where the role rules. `tkt-build` then refuses with `PARKED` until the role records each ruling with `tkt-plan <state> park-ok <n> <issue comment URL>`: a member's comment on the ticket's issue or PR, pinned to the question's text. Only a role runs `park-ok`; lane-allow refuses it to lanes.
+
 For a `needs-plan` ticket, run `tkt-plan <state> verify` once after the plan is written. It checks the base and `plan-check`, then runs one advisory Verifier round and saves its report. `PLAN-OK` and `LINES` are both recorded; `LINES` does not block setting or posting the plan or dispatching the lane. Missing, stale or unconfirmed Verifier results do not lock `set` or `post`. Do not require a confirm round or run another Verifier round in this path. When the lane finds an open design choice, it adds `needs-plan` with a one-line reason and stops.
 
 Before returning, the planner runs `~/.agents/bin/plan-check <plan file> --base <BASE> --cwd <worktree>` and clears every line by adding its path to Files, correcting it or marking it `new`/`new-confirmed`/`removed`/`reads`, returning only with a clean check or named lines it cannot mark without a ruling; `tkt-plan verify` resumes a recorded `job.planner` once with failing lines and reruns the check before spending a Verifier round, reports when no planner job is recorded, and stops with `PLAN-CHECK` when no job is recorded or the recheck still fails.
@@ -89,7 +92,8 @@ Read advisory `LINES` findings and record any useful correction or ruling in the
 | --- | --- | --- |
 | `tkt-build ROUND-LIMIT` | `tkt-build` is the wrong phase after round one, not a spent review budget | continue with `tkt-fix <state> --verify` or `tkt-ship <state>` |
 | `tkt-fix ROUND-LIMIT` | the round limit is reached; a fresh fix or any resume except a NEEDS_CONTEXT job needs a grant | resume a NEEDS_CONTEXT job without a grant; otherwise pass a ruling with `grants: round <next round>` through `--ruling` before another fix round |
-| `tkt-plan verify QUESTIONS` | the plan lists unanswered design or acceptance choices | resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun `tkt-plan <state> verify`; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor |
+| `tkt-plan verify QUESTIONS` | the plan lists unanswered design or acceptance choices | resolve each from the ticket, a flywheel answer on it for a slot or fence question, or a surveyor answer on it for any other, then rerun `tkt-plan <state> verify`; for a question none of these settles, report BLOCKED with the question for flywheel or surveyor; or park it for a role's ruling with `Parked for: surveyor` or `Parked for: flywheel` |
+| `tkt-build PARKED` | a parked question has no recorded ruling | the role it is parked for rules on the plan comment and runs `tkt-plan <state> park-ok <n> <issue comment URL>`; a lane waits |
 
 
 Done when the plan passes `plan-check` and `plan-gate`, and, on a `needs-plan` ticket, the one advisory Verifier round has returned `PLAN-OK` or `LINES`.

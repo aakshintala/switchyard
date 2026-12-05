@@ -425,6 +425,17 @@ if ! plan_verdict_check build "$tkt_state" "$state" "$no_verifier" "$plan" "$bas
   fi
   emit "VERDICT-REFUSED verdict=$verdict_refusal" 1 "$verdict_digest"
 fi
+# A question the plan parks for a role's ruling blocks the build until that
+# role records the ruling with tkt-plan park-ok (#2385).
+parked_unruled="$(plan_parked_unruled "$tkt_state" "$state" "$plan")"
+if [ -n "$parked_unruled" ]; then
+  parked_lines=()
+  while IFS=$'\t' read -r parked_n parked_role parked_question; do
+    parked_lines+=("question $parked_n parked for $parked_role has no ruling: $parked_question")
+    parked_lines+=("Repair command (the $parked_role role, never a lane): tkt-plan $state park-ok $parked_n <issue comment URL>")
+  done <<<"$parked_unruled"
+  emit "PARKED n=$(grep -c . <<<"$parked_unruled")" 1 "${parked_lines[@]}"
+fi
 if [ "${#stale_files[@]}" -gt 0 ]; then
   stat_out="$(git -C "$worktree" diff --stat "$base...origin/main" -- "${stale_files[@]}" 2>"$tmpd/git-err")" || emit "PRECONDITION git=failed" 2 "$(cat "$tmpd/git-err")"
   if [ -n "$stat_out" ]; then
