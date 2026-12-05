@@ -1961,11 +1961,15 @@ write_plan
 mkdir -p "$WT/docs"
 commit_file docs/x.md "ruled docs"
 push_branch
+committed_sha="$(shasum -a 256 <"$WT/docs/x.md" | awk '{print $1}')"
+# An uncommitted edit is not what the gate judges: the ruling pins HEAD's blob.
+printf 'uncommitted edit\n' >"$WT/docs/x.md"
 run_stop_ok docs/x.md "$RULING_URL"
+git -C "$WT" checkout -q -- docs/x.md
 [ "$RC" -eq 0 ] || fail "stop-ok records a docs ruling (rc=$RC): $(cat "$CDIR/stderr.txt")"
 value="$(bash "$TKT_STATE" "$S" get stop_ok.docs/x.md)" || fail "stop-ok writes stop_ok.docs/x.md"
-[ "${value##* }" = "$(shasum -a 256 <"$WT/docs/x.md" | awk '{print $1}')" ] \
-  || fail "docs stop_ok hash covers the file bytes: [$value]"
+[ "${value##* }" = "$committed_sha" ] \
+  || fail "docs stop_ok hash covers the committed HEAD bytes, not an uncommitted edit: [$value]"
 run_gate
 [ "$RC" -eq 0 ] || fail "ruled docs passes (rc=$RC): $OUT"
 expect_verdict "TKT tkt-gate PASS head=* log=*" "ruled docs"

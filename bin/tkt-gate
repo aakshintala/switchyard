@@ -337,13 +337,14 @@ cargo_dependency_names() {
     }
   ' "$@"
 }
-# stop_ok_hash PATH: the sha256 a stop_ok.<path> ruling is pinned to; fails
-# when the worktree has no such file.
+# stop_ok_hash PATH: the sha256 a stop_ok.<path> ruling is pinned to, taken
+# from the committed HEAD blob (the content the gate judges, not an
+# uncommitted edit); fails when HEAD has no such file.
 stop_ok_hash() {
-  [ -f "$worktree/$1" ] || return 1
+  git -C "$worktree" cat-file -e "HEAD:$1" 2>/dev/null || return 1
   case "$1" in
-    Cargo.toml|*/Cargo.toml) cargo_dependency_names "$worktree/$1" | LC_ALL=C sort | shasum -a 256 ;;
-    *) shasum -a 256 <"$worktree/$1" ;;
+    Cargo.toml|*/Cargo.toml) git -C "$worktree" show "HEAD:$1" | cargo_dependency_names | LC_ALL=C sort | shasum -a 256 ;;
+    *) git -C "$worktree" show "HEAD:$1" | shasum -a 256 ;;
   esac | awk '{print $1}'
 }
 
