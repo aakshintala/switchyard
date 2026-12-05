@@ -157,6 +157,10 @@ if [ ! -r "$stop_report_lib" ]; then echo "tkt-job: cannot read shared lib: $sto
 . "$stop_report_lib"
 bin_dir="${TKT_BIN:-$HOME/.agents/bin}"
 if [ -n "${TKT_BIN:-}" ]; then delegate="$TKT_BIN/delegate"; else delegate=delegate; fi
+# CARGO_SLOT_MAX_WAIT bounds a cargo slot wait inside a run or resumed job to
+# 540 s, under the harness's 600 s command limit. A caller's value wins, even an
+# empty one.
+cargo_slot_max_wait="${CARGO_SLOT_MAX_WAIT-540}"
 fillbrief="$bin_dir/fill-brief"
 plangate="$bin_dir/plan-gate"
 # TKT_IDLE_MS overrides the 30 min --idle-ms every delegate run gets; set but empty is refused.
@@ -637,7 +641,7 @@ if [ -n "$resume" ]; then
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
   prompt_hash="$(shasum -a 256 <"$prompt" | awk '{print $1}')"
-  jobid="$("$delegate" resume "$resume" --prompt-file "$prompt" ${model_args[@]+"${model_args[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} ${gate_args[@]+"${gate_args[@]}"} | head -n 1)"
+  jobid="$(CARGO_SLOT_MAX_WAIT="$cargo_slot_max_wait" "$delegate" resume "$resume" --prompt-file "$prompt" ${model_args[@]+"${model_args[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} ${gate_args[@]+"${gate_args[@]}"} | head -n 1)"
   tkt set "job.$slot" "$jobid"
   # A resume continues the slot's job, so it keeps the slot's prompt identity:
   # the brief the slot was dispatched from still matches on the next call.
@@ -686,7 +690,7 @@ else
   model_ruling="$(tkt get "ruling.$slot" 2>/dev/null || true)"
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
-  jobid="$("$delegate" run --model "$model" --cwd "$worktree" ${gate_args[@]+"${gate_args[@]}"} ${tool_idle[@]+"${tool_idle[@]}"} ${wall[@]+"${wall[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} --prompt-file "$brief" | head -n 1)"
+  jobid="$(CARGO_SLOT_MAX_WAIT="$cargo_slot_max_wait" "$delegate" run --model "$model" --cwd "$worktree" ${gate_args[@]+"${gate_args[@]}"} ${tool_idle[@]+"${tool_idle[@]}"} ${wall[@]+"${wall[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} --prompt-file "$brief" | head -n 1)"
   tkt set "job.$slot" "$jobid"
   tkt set "job.$slot.prompt" "$prompt_hash"
   tkt journal "tkt-job dispatch slot=$slot id=$jobid"
@@ -903,9 +907,11 @@ $(tail -n 10 <<<"$gate_tail")"
     digest="$digest
 gateRetry=pending reason=$retry_gate_reason"
   elif [ "$retry_gate_attempted" -eq 1 ]; then
-    # A STOP-LIST red is not the lane's round; tkt-fix counts only exit=<n>.
+    # A STOP-LIST red or a RETRY (exit 75, nothing tested) is not the lane's
+    # round; tkt-fix counts only exit=<n>.
     case "$(head -n 1 "$retry_gate_output" 2>/dev/null)" in
       "TKT tkt-gate STOP-LIST "*) retry_gate_word=stop-list ;;
+      "TKT tkt-gate RETRY "*) retry_gate_word=retry ;;
       *) retry_gate_word="exit=$retry_gate_rc" ;;
     esac
     digest="$digest

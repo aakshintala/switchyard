@@ -676,6 +676,15 @@ run_ship
 expect_line1 "PRECONDITION missing=reviewed" missingreviewed-gatefailed
 case "$OUT" in *"tkt-build $S --from gate"*) ;; *) fail "missingreviewed-gatefailed: refusal names the gate repair command: [$OUT]" ;; esac
 
+# A gate that exited 75 (gate-retry) names the same gate repair.
+reset_stub; setup_case missingreviewed-gateretry
+grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+printf 'review_status=gate-retry\n' >>"$S"
+run_ship
+[ "$RC" -eq 2 ] || fail "missingreviewed-gateretry: exit $RC"
+expect_line1 "PRECONDITION missing=reviewed" missingreviewed-gateretry
+case "$OUT" in *"review_status=gate-retry"*"tkt-build $S --from gate"*) ;; *) fail "missingreviewed-gateretry: refusal names the gate repair command: [$OUT]" ;; esac
+
 # A deliberately skipped review is distinct from work blocked by the gate.
 reset_stub; setup_case missingreviewed-skipped
 grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"

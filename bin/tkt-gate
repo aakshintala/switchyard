@@ -19,6 +19,8 @@
 # Every state read and write goes through tkt-state. The Files cover rule is
 # covered() from lib/plan-tokens.sh; the gate script writer is
 # write_gate_script() from lib/gate-script.sh. Neither is copied here.
+# A gate that exits 75 tested nothing (a cargo-slot wait limit): tkt-gate prints
+# RETRY rc=75 with the command to rerun and exits 75, not FAIL.
 # Usage: tkt-gate <state> [--expect-head <sha>] [--checks-only | --from-job <job id>]
 # Tools: TKT_BIN holds plan-gate (default ~/.agents/bin); tkt-state and lib/
 # sit next to this script. The gate runs with the worktree as its directory.
@@ -620,6 +622,16 @@ if [ "$checks_only" -eq 0 ]; then
   (cd "$worktree" && bash "$script") >/dev/null 2>&1 || rc=$?
   if [ "$rc" -eq 0 ]; then
     gate_word="PASS"
+  elif [ "$rc" -eq 75 ]; then
+    # 75 means nothing was tested, such as a cargo-slot wait limit: no FAIL,
+    # and the state is left as it was for the rerun.
+    rerun="tkt-gate $(printf '%q' "$state")"
+    [ -z "$expect_head" ] || rerun="$rerun --expect-head $expect_head"
+    digest="commits=$commits merges=$merges
+gatelog=$gatelog
+rerun: $rerun
+$(tail -n 20 "$gatelog")"
+    emit "RETRY rc=75" 75
   else
     digest="commits=$commits merges=$merges
 gatelog=$gatelog

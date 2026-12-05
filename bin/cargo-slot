@@ -8,6 +8,9 @@
 # subcommand run from that checkout is refused. CARGO_SLOT_WORKTREE_ROOT adds a
 # scratch-worktree hint to that refusal.
 # CARGO_SLOT_NOTICE_SECS sets the waiting-notice interval in seconds (default 60).
+# CARGO_SLOT_MAX_WAIT sets a whole-number limit in seconds on the slot wait; unset
+# or empty means no limit. Past it, the shim exits 75 without running cargo and
+# names the cargo command to rerun.
 # `cargo mutants` is banned for lanes and refused up front; mutants run in CI.
 import errno
 import fcntl
@@ -79,6 +82,17 @@ def slot_count():
         return 0
     if not re.fullmatch(r"[0-9]+", value):
         fail(2, "CARGO_SLOTS must be a positive integer, got '%s'" % value)
+    return int(value)
+
+
+def max_wait():
+    # Unset and empty mean no limit; anything but a positive whole number is a
+    # usage error, as for CARGO_SLOTS.
+    value = os.environ.get("CARGO_SLOT_MAX_WAIT", "")
+    if value == "":
+        return None
+    if not re.fullmatch(r"[0-9]+", value) or int(value) == 0:
+        fail(2, "CARGO_SLOT_MAX_WAIT must be a positive integer, got '%s'" % value)
     return int(value)
 
 
@@ -164,7 +178,7 @@ def recheck_wait(pid):
         cmd.readline()
 
 
-def acquire_slot(directory, n):
+def acquire_slot(directory, n, limit, args):
     # One LOCK_NB try per slot file per pass; a full pass that finds none
     # free prints the waiting line once, then sleeps 0.1 s and rescans.
     # Only BlockingIOError means contention; any other error fails closed.
@@ -238,6 +252,8 @@ def acquire_slot(directory, n):
                     notices_enabled = False
                     sys.stderr = open(os.devnull, "w")
                 last_n = n_elapsed
+            if limit is not None and elapsed >= limit:
+                fail(75, "no slot within %d s; rerun: %s" % (limit, shlex.join(["cargo"] + args)))
     except KeyboardInterrupt:
         sys.exit(130)
 
@@ -380,9 +396,10 @@ def main():
             }.get(subcommand(args))
             if thread_var and not os.environ.get(thread_var):
                 os.environ[thread_var] = str(test_threads(n))
+            limit = max_wait()
             if not held():
                 # Python opens fds close-on-exec; the shim holds this lock across cargo.
-                fd = acquire_slot(slot_dir(), n)
+                fd = acquire_slot(slot_dir(), n, limit, args)
                 write_holder(fd, args)
                 os.environ["CARGO_SLOT_HELD"] = "1"
                 try:

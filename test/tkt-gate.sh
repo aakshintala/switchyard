@@ -639,6 +639,26 @@ expect_verdict "TKT tkt-gate FAIL rc=4 log=*" "quiet FAIL"
 grep -qx "commits=1 merges=0" <<<"$OUT" || fail "quiet FAIL digest counts the history"
 grep -q "^gatelog=" <<<"$OUT" || fail "quiet FAIL digest names the gate log"
 
+# --- RETRY: a gate that exits 75 tested nothing; no FAIL, the earlier PASS stands ---
+setup_case retry-75
+write_plan
+commit_file base.txt "base changed"
+push_branch
+H="$(git -C "$WT" rev-parse HEAD)"
+run_gate --expect-head "$H"
+[ "$RC" -eq 0 ] || fail "retry-75 setup PASS exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+printf "echo 'cargo-slot: no slot within 540 s; rerun: cargo test'; exit 75\n" >"$T/gate-cmd"
+run_gate --expect-head "$H"
+[ "$RC" -eq 75 ] || fail "RETRY exits 75 (rc=$RC)"
+expect_verdict "TKT tkt-gate RETRY rc=75 log=*" "RETRY"
+grep -Fqx "rerun: tkt-gate $S --expect-head $H" <<<"$OUT" || fail "RETRY names the tkt-gate rerun: [$OUT]"
+grep -Fqx "cargo-slot: no slot within 540 s; rerun: cargo test" <<<"$OUT" || fail "RETRY digest holds the gate tail"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$H" ] || fail "RETRY keeps the state head"
+grep -q "tkt-gate FAIL" "$CDIR/tkt.journal" && fail "RETRY journals no FAIL"
+grep -q "tkt-gate RETRY rc=75$" "$CDIR/tkt.journal" || fail "RETRY journals its verdict"
+grep -Eq "tkt-gate PASS head=$H tip=pushed$" "$CDIR/tkt.journal" || fail "RETRY keeps the earlier PASS"
+printf 'gate-ok\n' >"$T/gate-cmd"
+
 # --- FAIL with a nextest block: the digest carries the failing test's block ---
 setup_case fail-nextest
 write_plan

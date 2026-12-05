@@ -175,7 +175,7 @@ ship_repair_hint() {
     reviewed)
       status="$(tkt get review_status 2>/dev/null || true)"
       case "$status" in
-        gate-failed) printf 'review_status=gate-failed\nRepair command: tkt-build %s --from gate\n' "$state" ;;
+        gate-failed|gate-retry) printf 'review_status=%s\nRepair command: tkt-build %s --from gate\n' "$status" "$state" ;;
         ready|done|skipped) printf 'review_status=%s\nRepair command: tkt-build %s --from review (run or reconstruct the PR review before shipping)\n' "$status" "$state" ;;
         *) printf 'review_status=%s\nRepair command: tkt-build %s --from gate (finish the gate and PR review before shipping)\n' "${status:-missing}" "$state" ;;
       esac ;;
