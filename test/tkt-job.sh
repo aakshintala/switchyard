@@ -84,6 +84,10 @@ case "\$cmd" in
     if [ -n "\$idle" ]; then printf 'idle=%s\n' "\$idle" >>"\$log"; fi
     if [ -n "\$idle_ms" ]; then printf 'idleMs=%s\n' "\$idle_ms" >>"\$log"; fi
     if [ -n "\$wall_ms" ]; then printf 'wallMs=%s\n' "\$wall_ms" >>"\$log"; fi
+    if [ -n "\${STUB_LOCK_ON_DISPATCH:-}" ]; then
+      mkdir "\$STUB_LOCK_ON_DISPATCH.lock"
+      printf 'testhost 424242\n' >"\$STUB_LOCK_ON_DISPATCH.lock/pid"
+    fi
     printf 'stub-%s\n' "\$n"
     ;;
   resume)
@@ -110,6 +114,10 @@ case "\$cmd" in
     if [ -n "\$gate" ]; then printf 'resumegate=%s\n' "\$gate" >>"\$log"; fi
     if [ -n "\$rmodel" ]; then printf 'resumemodel=%s\n' "\$rmodel" >>"\$log"; fi
     if [ -n "\$model_ruling" ]; then printf 'resumemodelruling=%s\n' "\$model_ruling" >>"\$log"; fi
+    if [ -n "\${STUB_LOCK_ON_DISPATCH:-}" ]; then
+      mkdir "\$STUB_LOCK_ON_DISPATCH.lock"
+      printf 'testhost 424242\n' >"\$STUB_LOCK_ON_DISPATCH.lock/pid"
+    fi
     printf 'stub-%s\n' "\$n"
     ;;
   watch)
@@ -402,6 +410,27 @@ rm -rf "$S.lock"
 [ -z "$OUT" ] || fail "concerns-state-fail emits no CONCERNS verdict after the state write fails"
 grep -q 'state locked by pid 424242' "$CDIR/stderr.txt" || fail "concerns-state-fail exposes the state error: $(cat "$CDIR/stderr.txt")"
 if bash "$TKT_STATE" "$S" get concerns.lane >/dev/null 2>&1; then fail "concerns-state-fail does not store a path after the failed state write"; fi
+
+# --- a state write that exits 2 after dispatch reports 1, never 2 -------------
+# Exit 2 means "refused before dispatch" to tkt-fix, which then rolls back a
+# round grant; a held lock on `tkt set job.<slot>` after delegate returned an
+# id must not read that way.
+for mode in run resume; do
+  setup_case "post-dispatch-lock-$mode"
+  reset_stub
+  export TKT_STATE_TEST_LOCK_TRIES=1 STUB_LOCK_ON_DISPATCH="$S"
+  if [ "$mode" = run ]; then
+    run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+  else
+    run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+  fi
+  unset TKT_STATE_TEST_LOCK_TRIES STUB_LOCK_ON_DISPATCH
+  rm -rf "$S.lock"
+  grep -q "^$mode|" "$T/stub.log" || fail "post-dispatch-lock-$mode dispatches: $(cat "$CDIR/stderr.txt")"
+  grep -q 'state locked by pid 424242' "$CDIR/stderr.txt" || fail "post-dispatch-lock-$mode hits the held lock: $(cat "$CDIR/stderr.txt")"
+  [ "$RC" -eq 1 ] || fail "post-dispatch-lock-$mode exits 1, not 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  grep -qF 'tkt-job: job stub-1 was dispatched; exit 2 after dispatch reported as 1' "$CDIR/stderr.txt" || fail "post-dispatch-lock-$mode names the dispatched job: $(cat "$CDIR/stderr.txt")"
+done
 
 # --- DONE with a passed gate and commits, under --expect-commits ---
 setup_case done-pass
