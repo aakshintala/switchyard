@@ -1135,6 +1135,16 @@ run_plan set "$CDIR/tick.md"
 expect_verdict "TKT tkt-plan SET plan=$CDIR/tick.md log=*" "a backticked Base"
 grep -q "sweep|.*--base $(cat "$CDIR/base") --plan $CDIR/tick.md" "$T/stub.log" || fail "a backticked Base: SET sweeps with the bare SHA"
 
+# --- a 39-hex Base is refused before any state write (#2374) ---
+setup_case short-base
+SHORT="$(cut -c1-39 "$CDIR/base")"
+printf 'Base: %s\n\n## Files\n\n- `f.txt`\n\n## Gate\n\n`true`\n' "$SHORT" >"$CDIR/short.md"
+cp "$S" "$CDIR/short.before"
+run_plan set "$CDIR/short.md"
+[ "$RC" -eq 2 ] || fail "a 39-hex Base: SET exits 2 (rc=$RC)"
+grep -qx "tkt-plan: plan $CDIR/short.md Base line is not a full 40-hex sha: $SHORT" "$CDIR/stderr.txt" || fail "a 39-hex Base: SET names the plan and the value: $(cat "$CDIR/stderr.txt")"
+cmp -s "$S" "$CDIR/short.before" || fail "a 39-hex Base: SET leaves the state file byte-identical"
+
 # --- a missing plan key exits 2 and names it ---
 setup_case missing-key
 grep -v '^plan=' "$S" >"$CDIR/noplan.state"
