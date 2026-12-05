@@ -274,6 +274,30 @@ pub(crate) fn check_fiber_allowed(model: &str, config: &Config) -> Result<(), Us
     Ok(())
 }
 
+pub(crate) const NO_CLAUDE_REFUSAL: &str = "delegate: claude-* and fiber/claude/* models are refused on this host (DELEGATE_NO_CLAUDE or host-profile noClaude), with or without --model-ruling";
+
+/// The no-claude switch follows the no-fiber rules: `DELEGATE_NO_CLAUDE=1`, or the
+/// host profile has `noClaude: true`.
+pub(crate) fn no_claude_on(env: Option<&str>, profile: &crate::types::HostProfile) -> bool {
+    env == Some("1") || profile.no_claude == Some(true)
+}
+
+/// A `claude-*` or `fiber/claude/*` id, after any `:<effort>` suffix is stripped.
+pub(crate) fn is_claude_model(model: &str) -> bool {
+    let base = model.split_once(':').map_or(model, |(base, _)| base);
+    base.starts_with("claude-") || base.starts_with("fiber/claude/")
+}
+
+/// Refuses a Claude model while the no-claude switch is on, even with a `--model-ruling`.
+/// `run`, `resume`, `session start` and `model-check` call it before anything spawns.
+pub(crate) fn check_claude_allowed(model: &str, config: &Config) -> Result<(), Usage> {
+    let env = std::env::var("DELEGATE_NO_CLAUDE").ok();
+    if is_claude_model(model) && no_claude_on(env.as_deref(), &config.profile) {
+        return Err(Usage(NO_CLAUDE_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 /// The shared half of `run` and `resume`: stash the prompt, spawn the detached
 /// supervisor and wait for its first record. Returns the new job id. `Usage` means exit
 /// 2; `Done` means the reason is already on stderr, return the code.
@@ -630,6 +654,7 @@ fn run(args: &[String]) -> Result<i32, Usage> {
         }
     };
     check_fiber_allowed(model, &deps.config)?;
+    check_claude_allowed(model, &deps.config)?;
     let resolved = check_resolved_model(&deps.config, model)?;
     check_model_allowed(&deps.config, &resolved, model_ruling).or_else(usage)?;
     let add_dirs = add_directories(&kv, &resolved.backend)?;
@@ -673,6 +698,7 @@ fn model_check(args: &[String]) -> Result<i32, Usage> {
         Ok(d) => d,
         Err(e) => return Err(Usage(e.to_string())),
     };
+    check_claude_allowed(model, &deps.config)?;
     let resolved = check_resolved_model(&deps.config, model)?;
     check_model_allowed(&deps.config, &resolved, ruling).or_else(usage)?;
     Ok(0)
@@ -741,6 +767,7 @@ fn resume(args: &[String]) -> Result<i32, Usage> {
     // base (#157); a bad level is a usage error of its own, not the allow-list.
     let model = flag(&kv, "--model").unwrap_or(&stored_model).to_string();
     check_fiber_allowed(&model, &deps.config)?;
+    check_claude_allowed(&model, &deps.config)?;
     if flag(&kv, "--model").is_some() {
         let stored_base = match base_model_id(&stored_model, &deps.config.models) {
             Ok(b) => b.to_string(),
@@ -1806,6 +1833,52 @@ mod tests {
             panic!("a zero --idle-ms must be a usage error");
         };
         assert_eq!(msg, "invalid --idle-ms 0");
+    }
+
+    #[test]
+    fn no_claude_switch_is_on_for_env_one_or_profile_true_only() {
+        use crate::types::HostProfile;
+        let off = HostProfile::default();
+        let on = HostProfile {
+            no_claude: Some(true),
+            ..HostProfile::default()
+        };
+        let off_profile = HostProfile {
+            no_claude: Some(false),
+            ..HostProfile::default()
+        };
+        assert!(no_claude_on(Some("1"), &off));
+        assert!(no_claude_on(None, &on));
+        assert!(
+            no_claude_on(Some("0"), &on),
+            "env 0 must not override profile true"
+        );
+        assert!(!no_claude_on(None, &off));
+        assert!(!no_claude_on(Some("0"), &off));
+        assert!(!no_claude_on(Some("true"), &off));
+        assert!(!no_claude_on(Some(""), &off_profile));
+    }
+
+    #[test]
+    fn claude_models_are_claude_ids_and_fiber_claude_routes_after_the_effort_suffix() {
+        for model in [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5:medium",
+            "fiber/claude/claude-opus-5-5",
+            "fiber/claude/claude-opus-5-5:high",
+        ] {
+            assert!(is_claude_model(model), "{model}");
+        }
+        for model in [
+            "composer-2.5",
+            "openai/gpt-6-luna:medium",
+            "fiber/codex/gpt-6-luna",
+            "anthropic/claude-sonnet-5-5",
+            "muse/claude-x",
+            "gpt:claude-x",
+        ] {
+            assert!(!is_claude_model(model), "{model}");
+        }
     }
 
     #[test]

@@ -251,6 +251,9 @@ fn decode_host_profile(raw: Option<&Value>) -> Result<HostProfile, String> {
     if let Some(b) = opt_bool(obj, "noFiber", "host-profile")? {
         profile.no_fiber = Some(b);
     }
+    if let Some(b) = opt_bool(obj, "noClaude", "host-profile")? {
+        profile.no_claude = Some(b);
+    }
     Ok(profile)
 }
 
@@ -827,6 +830,45 @@ mod tests {
             err.to_string(),
             "invalid config: host-profile.noFiber must be a boolean"
         );
+    }
+
+    #[test]
+    fn no_claude_switch_decodes_absent_true_false_and_rejects_text() {
+        for (raw, expected) in [
+            (serde_json::json!({}), None),
+            (serde_json::json!({"noClaude": true}), Some(true)),
+            (serde_json::json!({"noClaude": false}), Some(false)),
+        ] {
+            let mut files = HashMap::new();
+            files.insert("/m.json".into(), MODELS_DEFAULT.into());
+            files.insert("/p.json".into(), raw.to_string());
+            let cfg = load_config(LoadConfigOpts {
+                models_path: "/m.json".into(),
+                host_profile_path: Some("/p.json".into()),
+                read_file: Some(reader(files)),
+            })
+            .unwrap();
+            assert_eq!(cfg.profile.no_claude, expected, "{raw}");
+        }
+        for bad in [serde_json::json!("yes"), serde_json::json!(1)] {
+            let mut files = HashMap::new();
+            files.insert("/m.json".into(), MODELS_DEFAULT.into());
+            files.insert(
+                "/p.json".into(),
+                serde_json::json!({ "noClaude": bad }).to_string(),
+            );
+            let err = load_config(LoadConfigOpts {
+                models_path: "/m.json".into(),
+                host_profile_path: Some("/p.json".into()),
+                read_file: Some(reader(files)),
+            })
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "invalid config: host-profile.noClaude must be a boolean",
+                "{bad}"
+            );
+        }
     }
 
     #[test]

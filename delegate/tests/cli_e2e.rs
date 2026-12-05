@@ -407,6 +407,136 @@ fn run_refuses_a_fiber_model_when_no_fiber_is_set() {
     );
 }
 
+const NO_CLAUDE_REFUSAL: &str = "delegate: claude-* and fiber/claude/* models are refused on this host (DELEGATE_NO_CLAUDE or host-profile noClaude), with or without --model-ruling";
+
+fn assert_no_claude_refusal(out: &Output, what: &str) {
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{what}: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        NO_CLAUDE_REFUSAL,
+        "{what}"
+    );
+    assert!(out.stdout.is_empty(), "{what}: stdout: {:?}", out.stdout);
+}
+
+#[test]
+fn run_and_model_check_refuse_a_claude_model_when_no_claude_is_set_even_with_a_ruling() {
+    let e = Env::new("no-claude-run");
+    let on_profile = e.dir.join("no-claude-profile.json");
+    std::fs::write(&on_profile, r#"{"noClaude": true}"#).unwrap();
+    let missing_profile = e.dir.join("missing-profile.json");
+    let env_on = [
+        ("DELEGATE_NO_CLAUDE", "1"),
+        ("DELEGATE_HOST_PROFILE", missing_profile.to_str().unwrap()),
+    ];
+    let profile_on = [("DELEGATE_HOST_PROFILE", on_profile.to_str().unwrap())];
+    for (switch, env) in [("env", &env_on[..]), ("profile", &profile_on[..])] {
+        for model in [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5:medium",
+            "fiber/claude/claude-opus-5-5",
+        ] {
+            let unruled = e.delegate_env_raw(&["run", "--model", model], Some("prompt"), env);
+            assert_no_claude_refusal(&unruled, &format!("{switch} run {model}"));
+            let ruled = e.delegate_env_raw(
+                &[
+                    "run",
+                    "--model",
+                    model,
+                    "--model-ruling",
+                    model_ruling::TEST_MODEL_RULING,
+                ],
+                Some("prompt"),
+                env,
+            );
+            assert_no_claude_refusal(&ruled, &format!("{switch} ruled run {model}"));
+            let check = e.delegate_env_raw(&["model-check", model], None, env);
+            assert_no_claude_refusal(&check, &format!("{switch} model-check {model}"));
+            let ruled_check = e.delegate_env_raw(
+                &[
+                    "model-check",
+                    model,
+                    "--model-ruling",
+                    model_ruling::TEST_MODEL_RULING,
+                ],
+                None,
+                env,
+            );
+            assert_no_claude_refusal(&ruled_check, &format!("{switch} ruled model-check {model}"));
+        }
+    }
+    assert!(
+        !e.jobs_dir().exists(),
+        "a refused Claude model must not launch a job"
+    );
+
+    // Other models still pass the switch.
+    let other = e.delegate_env_raw(&["model-check", "openai/gpt-6-luna:medium"], None, &env_on);
+    assert_eq!(
+        other.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&other.stderr)
+    );
+}
+
+#[test]
+fn no_claude_off_does_not_refuse_a_claude_model() {
+    let e = Env::new("no-claude-off");
+    let off_profile = e.dir.join("no-claude-off.json");
+    std::fs::write(&off_profile, r#"{"noClaude": false}"#).unwrap();
+    for env_value in [None, Some("0")] {
+        let mut env = vec![("DELEGATE_HOST_PROFILE", off_profile.to_str().unwrap())];
+        if let Some(v) = env_value {
+            env.push(("DELEGATE_NO_CLAUDE", v));
+        }
+        let out = e.delegate_env_raw(&["model-check", "claude-haiku-5-5"], None, &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{env_value:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn resume_refuses_a_claude_model_when_no_claude_is_set_even_with_a_ruling() {
+    let e = Env::new("no-claude-resume");
+    let id = e.run("first");
+    let _ = e.wait_terminal(&id);
+    let before = std::fs::read_dir(e.jobs_dir()).unwrap().count();
+    let unruled = e.delegate_env_raw(
+        &["resume", &id, "--model", "claude-haiku-5-5"],
+        Some("follow up"),
+        &[("DELEGATE_NO_CLAUDE", "1")],
+    );
+    assert_no_claude_refusal(&unruled, "resume");
+    let ruled = e.delegate_env_raw(
+        &[
+            "resume",
+            &id,
+            "--model",
+            "claude-haiku-5-5",
+            "--model-ruling",
+            model_ruling::TEST_MODEL_RULING,
+        ],
+        Some("follow up"),
+        &[("DELEGATE_NO_CLAUDE", "1")],
+    );
+    assert_no_claude_refusal(&ruled, "ruled resume");
+    assert_eq!(
+        std::fs::read_dir(e.jobs_dir()).unwrap().count(),
+        before,
+        "a refused resume must not write a record"
+    );
+}
+
 #[test]
 fn run_rejects_add_dir_for_non_fiber_models() {
     let e = Env::new("non-fiber-add-dir");
