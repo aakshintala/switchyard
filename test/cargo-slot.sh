@@ -740,9 +740,10 @@ for v in unset empty; do
 done
 
 # CARGO_SLOT_MAX_WAIT: with every slot held, the waiter gives up after the
-# limit with exit 75 and the rerun line, and never runs cargo. The elapsed
-# time comes from the CARGO_SLOT_CLOCK_FIFO hook: the clock line already
-# reads 1 s, so the first failed pass is at the limit with no real-time wait.
+# limit with exit 75 and a rerun line that names the shell-quoted cargo
+# command, and never runs cargo. The elapsed time comes from the
+# CARGO_SLOT_CLOCK_FIFO hook: the clock line already reads 1 s, so the first
+# failed pass is at the limit with no real-time wait.
 M="$T/max-wait"
 stage "$M/h"
 hold_slot "$M/h" "$M/slots" 1
@@ -751,11 +752,11 @@ new_run max-wait-held
 mkfifo "$M/clock" || fail "cannot stage max-wait clock FIFO"
 exec 4<>"$M/clock"
 printf '1\n' >&4
-cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/slots" CARGO_SLOT_MAX_WAIT=1 CARGO_SLOT_CLOCK_FIFO="$M/clock" -- build 2>"$R/shim.err"
+cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/slots" CARGO_SLOT_MAX_WAIT=1 CARGO_SLOT_CLOCK_FIFO="$M/clock" -- build --features "a b" 2>"$R/shim.err"
 rc=$?
 exec 4>&-
 [ "$rc" = 75 ] || fail "CARGO_SLOT_MAX_WAIT=1 with every slot held: exit $rc, want 75"
-[ "$(tail -n 1 "$R/shim.err")" = "cargo-slot: no slot within 1 s; rerun" ] ||
+[ "$(tail -n 1 "$R/shim.err")" = "cargo-slot: no slot within 1 s; rerun: cargo build --features 'a b'" ] ||
   fail "wait limit stderr is [$(cat "$R/shim.err")], want the rerun line last"
 [ ! -e "$R/started" ] || fail "cargo ran after the wait limit"
 release "$M/h"

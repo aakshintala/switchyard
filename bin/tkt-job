@@ -637,7 +637,8 @@ if [ -n "$resume" ]; then
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
   prompt_hash="$(shasum -a 256 <"$prompt" | awk '{print $1}')"
-  jobid="$("$delegate" resume "$resume" --prompt-file "$prompt" ${model_args[@]+"${model_args[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} ${gate_args[@]+"${gate_args[@]}"} | head -n 1)"
+  # The same CARGO_SLOT_MAX_WAIT default as the run call below.
+  jobid="$(CARGO_SLOT_MAX_WAIT="${CARGO_SLOT_MAX_WAIT-540}" "$delegate" resume "$resume" --prompt-file "$prompt" ${model_args[@]+"${model_args[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} ${gate_args[@]+"${gate_args[@]}"} | head -n 1)"
   tkt set "job.$slot" "$jobid"
   # A resume continues the slot's job, so it keeps the slot's prompt identity:
   # the brief the slot was dispatched from still matches on the next call.
@@ -905,9 +906,11 @@ $(tail -n 10 <<<"$gate_tail")"
     digest="$digest
 gateRetry=pending reason=$retry_gate_reason"
   elif [ "$retry_gate_attempted" -eq 1 ]; then
-    # A STOP-LIST red is not the lane's round; tkt-fix counts only exit=<n>.
+    # A STOP-LIST red or a RETRY (exit 75, nothing tested) is not the lane's
+    # round; tkt-fix counts only exit=<n>.
     case "$(head -n 1 "$retry_gate_output" 2>/dev/null)" in
       "TKT tkt-gate STOP-LIST "*) retry_gate_word=stop-list ;;
+      "TKT tkt-gate RETRY "*) retry_gate_word=retry ;;
       *) retry_gate_word="exit=$retry_gate_rc" ;;
     esac
     digest="$digest

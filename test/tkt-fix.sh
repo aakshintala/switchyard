@@ -65,6 +65,7 @@ if [[ " \$* " == *" --expect-head "* && " \$* " != *" --checks-only "* ]] && [ -
   case "\$(cat "$T/collect-gate-mode")" in
     pass) printf 'TKT tkt-gate PASS head=%s log=%s\\n' "\$(cat "$T/collect-gate-head")" "$T/collect-gate.log"; exit 0 ;;
     fail) printf 'TKT tkt-gate FAIL rc=9 log=%s\\n' "$T/collect-gate.log"; exit 1 ;;
+    retry) printf 'TKT tkt-gate RETRY rc=75 log=%s\\n' "$T/collect-gate.log"; exit 75 ;;
   esac
 fi
 if [[ " \$* " == *" --checks-only "* ]] && [ "\$(cat "$T/gatemode")" = "2" ]; then
@@ -142,6 +143,12 @@ if [ "\$watch_only" -eq 1 ] && [[ " \$* " == *" --expect-commits "* ]]; then
   head_after="\$(jq -r '.result.changeSet.headAfter // ""' "\$record")"
   gate_exit="\$(jq -r '.result.gateResult | if . == null then "none" elif .exitCode != null then (.exitCode | tostring) elif .passed == true then "0" else "1" end' "\$record")"
   gate_word=none; [ "\$gate_exit" = none ] || gate_word=PASS
+  if [ "\$(cat "$T/jobmode")" = gate-retry ]; then
+    # Like the real tkt-job when its fix-gate rerun gets tkt-gate RETRY.
+    echo "TKT tkt-job GATE-REFUSED rc=75 gatelog=x log=x"
+    echo "gateRetry=retry log=x"
+    exit 1
+  fi
   if [ "\$(cat "$T/jobmode")" = remote-refused ]; then
     wt="\$("$TKT_STATE" "\$state" get worktree)"
     origin_dir="\$(cd "\$wt/../origin.git" 2>/dev/null && pwd)"
@@ -3562,6 +3569,69 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" --collect-fix j2 2>"$T
 grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "failing rerun collect did not rerun the full gate: $(cat "$T/calls.log")"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "failing rerun collect did not count the round (want 1 -> 2)"
 [ "$(bash "$TKT_STATE" "$S" get fixopen)" = 0 ] || fail "failing rerun collect left fixopen set"
+
+# The same pushed shape where tkt-job's gate rerun got tkt-gate RETRY (exit
+# 75): GATE-REFUSED with gateRetry=retry, so no round is counted and no FAIL.
+setup_case collect-fix-open-slot-pushed-retry
+fixture_commit fix.txt "fix 2 committed" "fix: open pushed fix slot"
+OPEN_HEAD="$(git -C "$WT" rev-parse HEAD)"
+OPEN_FINDINGS="$CDIR/fix-round-2-findings.md"
+cp "$CDIR/findings.md" "$OPEN_FINDINGS"
+drop_state_key reviewed
+bash "$TKT_STATE" "$S" set round 1 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
+bash "$TKT_STATE" "$S" set fixopen 2 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+bash "$TKT_STATE" "$S" set head "$OPEN_HEAD" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.2.start "$OLD" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.2.findings "$OPEN_FINDINGS" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.2.head "$OPEN_HEAD" >/dev/null
+bash "$TKT_STATE" "$S" journal "tkt-gate PASS head=$OLD tip=pushed" >/dev/null
+mkdir -p "$TMPDIR/delegate-jobs"
+jq -n --arg before "$OLD" --arg after "$OPEN_HEAD" --arg cwd "$WT" \
+  '{status:"DONE_WITH_CONCERNS",result:{status:"DONE_WITH_CONCERNS",text:"gate failed",gateResult:{command:"bash gate.sh",exitCode:1,passed:false,outputPath:"gate.log",outputTail:"test failed"},changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
+  >"$TMPDIR/delegate-jobs/j2.json" || fail "write pushed retry-rerun job record"
+git -C "$WT" push -q origin tkt-529
+git -C "$WT" fetch -q origin tkt-529
+printf 'gate-retry' >"$T/jobmode"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" --collect-fix j2 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "retry rerun collect exited $run_rc, want 1: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-REFUSED rc=75' || fail "retry rerun collect did not report GATE-REFUSED: $out"
+grep -q 'FAIL' <<<"$out" && fail "retry rerun collect reported a FAIL: $out"
+grep -q 'tkt-gate|' "$T/calls.log" && fail "retry rerun collect ran another gate: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "retry rerun collect counted a round (want 1 -> 1)"
+grep -q "tkt-gate PASS head=$OLD tip=pushed$" "${S%.state}.journal" || fail "retry rerun collect cleared the earlier PASS"
+
+# An unpushed collected fix whose deferred full gate exits 75 (tkt-gate RETRY):
+# tkt-fix runs that gate itself, counts no round and passes RETRY through.
+setup_case collect-fix-open-slot-retry
+fixture_commit fix.txt "fix 1 committed" "fix: open fix slot"
+OPEN_HEAD="$(git -C "$WT" rev-parse HEAD)"
+OPEN_FINDINGS="$CDIR/fix-round-1-findings.md"
+cp "$CDIR/findings.md" "$OPEN_FINDINGS"
+drop_state_key reviewed
+bash "$TKT_STATE" "$S" set round 0 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.1.start "$OLD" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.1.findings "$OPEN_FINDINGS" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.1.head "$OPEN_HEAD" >/dev/null
+bash "$TKT_STATE" "$S" journal "tkt-gate PASS head=$OLD tip=pushed" >/dev/null
+mkdir -p "$TMPDIR/delegate-jobs"
+jq -n --arg before "$OLD" --arg after "$OPEN_HEAD" --arg cwd "$WT" \
+  '{status:"DONE_WITH_CONCERNS",result:{status:"DONE_WITH_CONCERNS",text:"gate failed on a test flake",gateResult:{command:"bash gate.sh",exitCode:1,passed:false,outputPath:"gate.log",outputTail:"flaky test failed"},changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
+  >"$TMPDIR/delegate-jobs/j1.json" || fail "write unpushed retry job record"
+printf 'retry' >"$T/collect-gate-mode"
+printf 'ORIGIN:%s:%s' "$CDIR/origin.git" refs/heads/tkt-529 >"$T/prhead"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 75 ] || fail "unpushed retry collect exited $run_rc, want 75: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix RETRY rc=75' || fail "unpushed retry collect did not pass RETRY through: $out"
+grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "unpushed retry collect did not run the full gate: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 0 ] || fail "unpushed retry collect counted a round (want 0 -> 0)"
+grep -q "tkt-gate PASS head=$OLD tip=pushed$" "${S%.state}.journal" || fail "unpushed retry collect cleared the earlier PASS"
 
 # NEEDS_CONTEXT closes its slot without a round; collect refuses it and names resume.
 if want collect-fix-needs-context; then run_collect_fix_needs_context; fi

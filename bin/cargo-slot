@@ -9,7 +9,8 @@
 # scratch-worktree hint to that refusal.
 # CARGO_SLOT_NOTICE_SECS sets the waiting-notice interval in seconds (default 60).
 # CARGO_SLOT_MAX_WAIT sets a whole-number limit in seconds on the slot wait; unset
-# or empty means no limit. Past it, the shim exits 75 without running cargo.
+# or empty means no limit. Past it, the shim exits 75 without running cargo and
+# names the cargo command to rerun.
 # `cargo mutants` is banned for lanes and refused up front; mutants run in CI.
 import errno
 import fcntl
@@ -177,7 +178,7 @@ def recheck_wait(pid):
         cmd.readline()
 
 
-def acquire_slot(directory, n, limit):
+def acquire_slot(directory, n, limit, args):
     # One LOCK_NB try per slot file per pass; a full pass that finds none
     # free prints the waiting line once, then sleeps 0.1 s and rescans.
     # Only BlockingIOError means contention; any other error fails closed.
@@ -252,7 +253,7 @@ def acquire_slot(directory, n, limit):
                     sys.stderr = open(os.devnull, "w")
                 last_n = n_elapsed
             if limit is not None and elapsed >= limit:
-                fail(75, "no slot within %d s; rerun" % limit)
+                fail(75, "no slot within %d s; rerun: %s" % (limit, shlex.join(["cargo"] + args)))
     except KeyboardInterrupt:
         sys.exit(130)
 
@@ -398,7 +399,7 @@ def main():
             limit = max_wait()
             if not held():
                 # Python opens fds close-on-exec; the shim holds this lock across cargo.
-                fd = acquire_slot(slot_dir(), n, limit)
+                fd = acquire_slot(slot_dir(), n, limit, args)
                 write_holder(fd, args)
                 os.environ["CARGO_SLOT_HELD"] = "1"
                 try:
