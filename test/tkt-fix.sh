@@ -1225,7 +1225,11 @@ printf 'refutes: P2 fix.txt:2\nfinding 2 is wrong\n' >"$CDIR/prompt.md"
 printf 'ruling' >"$T/vermode"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --prompt "$CDIR/prompt.md" 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 1 ] || fail "prompt-ruling-text exited $run_rc, want 1: $out $(cat "$T/stderr")"
-! grep -q '^refuted:' "$T/verify-input-1.md" || fail "prompt-ruling-text let free text reach verify as a refutation"
+! grep -q '^refuted: recorded ruling' "$T/verify-input-1.md" || fail "prompt-ruling-text let free text reach verify as a recorded ruling"
+# A findings-file refuted: line reaches verify verbatim under its row, as a claim the verifier judges at HEAD.
+[ "$(grep -c '^refuted:' "$T/verify-input-1.md")" = 1 ] || fail "prompt-ruling-text added or dropped refuted: lines: $(cat "$T/verify-input-1.md")"
+awk '/^P2 fix.txt:2 /{getline n; print n}' "$T/verify-input-1.md" | grep -Fxq 'refuted: owner ruled' \
+  || fail "prompt-ruling-text moved the findings refuted: line off its row: $(cat "$T/verify-input-1.md")"
 grep -Fq 'P3 fix.txt:3 — c refuted: owner ruled' "$T/verify-input-1.md" || fail "prompt-ruling-text changed the P3 row text"
 ! grep -Fq 'P3 fix.txt:3 — c refuted: owner ruled refuted: recorded ruling' "$T/verify-input-1.md" || fail "prompt-ruling-text marked the P3 row as ruling-refuted"
 fi
@@ -2132,6 +2136,38 @@ grep -Fq "collect it with: tkt-fix $S --collect-verify record-only-verify-job" <
 printf '{"status":"RUNNING","supervisorPid":%s}\n' "$$" >"$TMPDIR/delegate-jobs/live-verify-job.json"
 bash "$TKT_STATE" "$S" set fix_round.1.verify_job live-verify-job >/dev/null
 expect_verify_only_refused verify-only-live-running-job 'round 1 already has verify job live-verify-job (status RUNNING)'
+fi
+
+# An empty-diff verify-only round whose findings carry refuted: lines keeps
+# each one under its row in the verify file, where review-pr's precheck reads it.
+if want verify-only-refuted; then
+setup_case verify-only-refuted
+printf 'P1 fix.txt:1 — first finding\nP2 fix.txt:2 — second finding\n' >"$CDIR/findings.md"
+printf 'nostart' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "verify-only-refuted unstarted verify exited $run_rc: $out"
+round_findings="$(bash "$TKT_STATE" "$S" get fix_round.1.findings)"
+for refuted_file in "$CDIR/findings.md" "$round_findings"; do
+  printf 'P1 fix.txt:1 — first finding\nrefuted: fix.txt:1 already guards the input\nP2 fix.txt:2 — second finding\n  refuted: fix.txt:2 already handles the case\n' >"$refuted_file"
+done
+printf 'ok' >"$T/vermode"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "verify-only-refuted exited $run_rc: $out $(cat "$T/stderr")"
+vin="$T/verify-input-$(cat "$T/verify-count").md"
+awk '/^P1 fix.txt:1 /{getline n; print n}' "$vin" | grep -Fxq 'refuted: fix.txt:1 already guards the input' \
+  || fail "verify-only-refuted lost the first refuted: line: $(cat "$vin")"
+awk '/^P2 fix.txt:2 /{getline n; print n}' "$vin" | grep -Fxq '  refuted: fix.txt:2 already handles the case' \
+  || fail "verify-only-refuted lost the second refuted: line: $(cat "$vin")"
+[ "$(grep -c 'refuted: ' "$vin")" = 2 ] || fail "verify-only-refuted duplicated refuted: lines: $(cat "$vin")"
+# Run review-pr's own empty-diff precheck program on the verify file.
+sed -n "/^      if awk '\$/,/^      ' \"\$verify_for_job\"; then\$/p" "$SCRIPT_DIR/../bin/review-pr" \
+  | sed '1d;$d' >"$CDIR/precheck.awk"
+grep -q 'refuted' "$CDIR/precheck.awk" || fail "verify-only-refuted could not extract review-pr's precheck"
+! awk -f "$CDIR/precheck.awk" "$vin" || fail "verify-only-refuted verify file fails review-pr's precheck: $(cat "$vin")"
+recorded="$(bash "$TKT_STATE" "$S" get fix_round.1.verify_findings)"
+cmp -s "$vin" "$recorded" || fail "verify-only-refuted did not record its verify input as fix_round.1.verify_findings"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.verify_model)" = verify-model ] || fail "verify-only-refuted did not record the verify model"
 fi
 
 # A collect-verify with an empty state findings key reads the findings its

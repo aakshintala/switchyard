@@ -3,7 +3,8 @@
 # Usage: tkt-verify <state> --findings <file> [--since <sha>] [--verify-model <id>] [--ruling <comment id>]... | --reverify --verify-model <id>
 # A ruling can close a recorded verify head without another review when it closes every open P1/P2.
 # The head comes from the newest tkt-verify or tkt-fix round record; the rows come from state findings,
-# the verify output. verify.findings remains the input for --reverify.
+# the verify output. verify.findings remains the input for --reverify; with no verify.* record,
+# --reverify uses the newest fix_round.<n>.verify_head, verify_findings, since, verify_slot and verify_model.
 # That path accepts only comments archived by post-ruling in the state's run directory.
 # The archive trailer is not a lane guard: a lane can write $run; lane-allow's comment-body check
 # is what prevents a lane from posting a ruling.
@@ -151,9 +152,19 @@ recorded_head="$(t get verify.head 2>/dev/null || true)"
 last_recorded_verify_head="$(recorded_verify_head "$state")"
 recorded_verify_findings="$(t get verify.findings 2>/dev/null || true)"
 recorded_verify_output="$(t get findings 2>/dev/null || true)"
+reverify_fix_round=""
 if [ "$reverify" -eq 1 ]; then
   findings="$recorded_verify_findings"
   verify_since="$(t get verify.since 2>/dev/null || true)"
+  # With no verify.* record, the newest tkt-fix round verify is the last verify.
+  if [ -z "$recorded_head" ]; then
+    reverify_fix_round="$(sed -n 's/^fix_round\.\([0-9][0-9]*\)\.verify_head=.*/\1/p' "$state" | sort -n | tail -n 1)"
+    if [ -n "$reverify_fix_round" ]; then
+      recorded_head="$(t get "fix_round.$reverify_fix_round.verify_head" 2>/dev/null || true)"
+      findings="$(t get "fix_round.$reverify_fix_round.verify_findings" 2>/dev/null || true)"
+      verify_since="$(t get "fix_round.$reverify_fix_round.since" 2>/dev/null || true)"
+    fi
+  fi
 fi
 
 fixopen="$(t get fixopen 2>/dev/null || printf '0')"
@@ -486,6 +497,9 @@ fixslot="$(t get fixslot 2>/dev/null || printf '0')"
 case "$fixslot" in ''|*[!0-9]*) fixslot=0 ;; esac
 if [ "$reverify" -eq 1 ]; then
   knum="$(t get verify.slot 2>/dev/null || true)"
+  if [ -n "$reverify_fix_round" ]; then
+    knum="$(t get "fix_round.$reverify_fix_round.verify_slot" 2>/dev/null || true)"; knum="${knum#fix}"
+  fi
   case "$knum" in ''|*[!0-9]*) emit "PRECONDITION reverify=history-missing" 2 "the state has no recorded verify slot" ;; esac
 else
   if [ "$fixslot" -gt 0 ] \
@@ -505,6 +519,7 @@ for ruling_index in "${!ruling_ids[@]}"; do vargs+=(--context "${ruling_bodies[$
 old_verify_model=""
 if [ "$reverify" -eq 1 ]; then
   old_verify_model="$(t get verify.model 2>/dev/null || true)"
+  if [ -n "$reverify_fix_round" ]; then old_verify_model="$(t get "fix_round.$reverify_fix_round.verify_model" 2>/dev/null || true)"; fi
   [ -n "$old_verify_model" ] || emit "PRECONDITION reverify=history-missing" 2 "the state has no recorded verify model"
 fi
 
