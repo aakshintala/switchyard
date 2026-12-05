@@ -1726,6 +1726,7 @@ if [ "$recover_unpushed" -eq 0 ]; then
     record_round_grant "$grant_id" "$grant_url" "$grant_round" t
     ruling_notes+=("Recorded round grant: $grant_url (round $grant_round)")
   fi
+  fixopen_before="$(t get fixopen 2>/dev/null || printf '0')"
   t set fixopen "$knum" # this job's commits may land ahead of head
   if [ "$adopt_pending" -eq 0 ]; then
   jrc=0; TKT_FIX_DISPATCH=1 "$tktjob" "$state" "${args[@]}" >"$tmp/job.out" 2>"$tmp/job.err" || jrc=$?
@@ -1783,6 +1784,15 @@ if [ "$recover_unpushed" -eq 0 ]; then
       shead="$(t get head 2>/dev/null || true)"
       whead="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
       if [ -n "$shead" ] && [ "$shead" = "$whead" ]; then t set fixopen 0; fi
+    fi
+    if [ "$jrc" -eq 2 ] && [ "$grant_dispatch" -eq 1 ]; then
+      # tkt-job exits 2 only when it refuses before dispatching a job, so the
+      # grant is unspent: undo what this dispatch wrote. grant.<N> stays, as on
+      # an abnormal end above, so the same --ruling works on retry.
+      round="$grant_previous_round"
+      t set round "$round"
+      t set "fix_round.$knum.grant" ""
+      t set fixopen "$fixopen_before"
     fi
     # CONCERNS continues like a lane's CONCERNS in tkt-build. NO-COMMITS also
     # continues because its gate passed and the scoped verify checks the head.
