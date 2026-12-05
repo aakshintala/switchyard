@@ -1383,7 +1383,7 @@ fi
 # and slot, record it, and route its result. A review-pr that exits before it
 # starts a verify job records nothing for the round and names --verify-only.
 run_scoped_verify() {
-  local verify_history verify_ruling ruling_index vrc verify_job_id recovery_cmd
+  local verify_history verify_ruling ruling_index vrc verify_job_id recovery_cmd verify_findings_copy
   verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch verify slot=$slot head=$new_head" 0; fi
   write_findings_history prepare "" "$tmp/verify-rounds"
@@ -1420,9 +1420,17 @@ run_scoped_verify() {
       "review-pr started no verify job; fix the cause above, then run:" \
       "recovery: $recovery_cmd" ${notes[@]+"${notes[@]}"}
   fi
+  # Snapshot the verify input: later rounds rewrite the history file, and
+  # tkt-verify --reverify reads this record when the state has no verify.* record.
+  if ! verify_findings_copy="$(mktemp "$run/$namebase$part_suffix-verify-findings-r$knum-XXXXXX")" \
+    || ! cp "$verify_history" "$verify_findings_copy"; then
+    emit "VERIFY-FAIL" 1 "cannot save the findings used for verification"
+  fi
   t set "fix_round.$round.verify_head" "$new_head"
   t set "fix_round.$round.verify_slot" "$slot"
   t set "fix_round.$round.since" "$verify_since"
+  t set "fix_round.$round.verify_findings" "$verify_findings_copy"
+  t set "fix_round.$round.verify_model" "$verifymodel"
   t journal "tkt-fix verify round=$round slot=$slot head=$new_head${verify_job_id:+ job=$verify_job_id}"
   if [ -n "$verify_job_id" ]; then t set "fix_round.$round.verify_job" "$verify_job_id"; fi
   if [ "$vrc" -ne 0 ]; then

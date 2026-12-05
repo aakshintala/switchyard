@@ -1582,4 +1582,39 @@ assert_first_verdict VERIFY-FAIL 'unruled Sonnet verify'
 grep -Fq -- '--model-ruling <comment URL>' "$T/stderr" || fail "unruled Sonnet verify surfaces the remedy"
 [ ! -e "${S%.state}.journal" ] || ! grep -Fq "$SONNET_RULING" "${S%.state}.journal" || fail "wrong-slot verify ruling is not journalled"
 
+# With only a tkt-fix round record, --reverify uses fix_round.<n>.verify_*.
+setup_case reverify-fix-round
+set_state model.fix claude/claude-sonnet-5-5
+round_findings="$RUN/round-verify-findings.md"
+printf 'P1 src/main.sh:1 — round finding\n' >"$round_findings"
+set_state reviewed "$HEAD"
+set_state round 1
+set_state fixslot 1
+set_state fix_round.1.verify_head "$OLD"
+set_state fix_round.1.verify_findings "$F"
+set_state fix_round.2.verify_head "$HEAD"
+set_state fix_round.2.verify_slot fix2
+set_state fix_round.2.since "$OLD"
+set_state fix_round.2.verify_findings "$round_findings"
+set_state fix_round.2.verify_model state-verify-model
+run_reverify
+[ "$RC" = 0 ] || fail "reverify-fix-round exited $RC, want FIX-OK: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-OK 'reverify-fix-round'
+grep -Fq -- "--head $HEAD --model openai/gpt-6.1-sol --verify $round_findings --since $OLD" "$T/calls.log" \
+  || fail "reverify-fix-round did not use the newest fix_round verify record: $(cat "$T/calls.log")"
+[ "$(read_state verify.slot)" = 2 ] || fail "reverify-fix-round did not record the round's verify slot"
+tail -n 1 "${S%.state}.journal" | grep -Eq " tkt-verify REVERIFY from=state-verify-model to=openai/gpt-6\.1-sol$" \
+  || fail "reverify-fix-round journal line wrong: $(cat "${S%.state}.journal")"
+
+# A fix_round record without its verify findings is still refused.
+setup_case reverify-fix-round-incomplete
+set_state reviewed "$HEAD"
+set_state fix_round.1.verify_head "$HEAD"
+set_state fix_round.1.verify_slot fix1
+set_state fix_round.1.since "$OLD"
+run_reverify
+[ "$RC" = 2 ] || fail "reverify-fix-round-incomplete exited $RC, want 2: $OUT $(cat "$T/stderr")"
+grep -Fq 'PRECONDITION reverify=history-missing' <<<"$OUT" || fail "reverify-fix-round-incomplete did not refuse history-missing: $OUT"
+assert_no_review 'reverify-fix-round-incomplete'
+
 echo 'tkt-verify: all cases passed'
