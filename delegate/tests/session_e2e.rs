@@ -599,6 +599,43 @@ fn start_validates_detaches_and_prints_shared_help() {
 }
 
 #[test]
+fn session_start_refuses_a_claude_model_when_no_claude_is_set_even_with_a_ruling() {
+    let h = Harness::new();
+    let brief = h.brief_file(b"valid brief");
+    let brief = brief.to_str().unwrap();
+    let inbox = h.inbox.to_str().unwrap();
+    for ruling in [None, Some(model_ruling::TEST_MODEL_RULING)] {
+        let mut args = vec![
+            "start",
+            "--model",
+            "fiber/claude/claude-sonnet-5-5",
+            "--brief",
+            brief,
+            "--inbox",
+            inbox,
+            "--json",
+        ];
+        if let Some(url) = ruling {
+            args.extend(["--model-ruling", url]);
+        }
+        let refused = h.invoke_with(&args, None, "", &[("DELEGATE_NO_CLAUDE", "1")], None);
+        assert_json_error(&refused, 2, "usage");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(
+                "claude-* and fiber/claude/* models are refused on this host (DELEGATE_NO_CLAUDE or host-profile noClaude)"
+            ),
+            "{ruling:?}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert!(!h.root().exists(), "refusal created a session directory");
+        assert!(
+            !h.fake_dir.join("requests.jsonl").exists(),
+            "refusal spawned a host process"
+        );
+    }
+}
+
+#[test]
 fn session_model_rulings_are_checked_before_start_and_shown_by_status() {
     let h = Harness::new();
     let brief = h.brief_file(b"valid brief");
