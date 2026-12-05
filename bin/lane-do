@@ -71,6 +71,7 @@ if [ "$?" -ne 0 ]; then
     *'lane-allow: rule-refused'*)
       log_refusal rule-refused "$@"
       echo "lane-do: lane-allow refused this command's arguments (a rule covers this command). Do not run it directly: fix the arguments or report the refusal." >&2
+      printf '%s\n' "$allow_reason" | grep '^lane-allow: reason: ' >&2
       exit 1
       ;;
   esac
