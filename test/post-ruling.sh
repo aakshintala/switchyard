@@ -395,13 +395,13 @@ run_post 504 "$T/ruling-unconf.md" --repo example/switchyard --run "$RUN"
 [ -z "$(ls "$RUN")" ] || fail "failed read writes no copy"
 [ ! -s "$T/stdout.txt" ] || fail "failed read prints no RULING line"
 
-# --- case: a file that names its own number exits 2 before any gh call
+# --- case: a file that names its own number exits 2 before any post
 stage
 RUN="$T/run-own"; mkdir -p "$RUN"
 printf '\nRULING-504-5\n\nruling\n' >"$T/ruling-own.md"
 run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "2" ] || fail "own number exits 2 (got $rc)"
-[ ! -e "$T/gh.log" ] || fail "own number makes no gh call"
+! grep -Fq "issue comment" "$T/gh.log" || fail "own number posts nothing"
 grep -Fq "names its own ruling number (RULING-504-5)" "$T/stderr.txt" || fail "own number names the token (got: $(cat "$T/stderr.txt"))"
 [ -z "$(ls "$RUN")" ] || fail "own number writes no copy"
 grep -Fq "drop the RULING-504-5 id from the first line and keep the rest" "$T/stderr.txt" \
@@ -410,7 +410,7 @@ for first in '# RULING-504-5 (surveyor): summary' '**RULING-504-5**' '> `RULING-
   printf '%s\n\nruling\n' "$first" >"$T/ruling-own.md"
   run_post 504 "$T/ruling-own.md" --repo example/switchyard --run "$RUN"
   [ "$rc" = "2" ] || fail "own number wrapped in markup exits 2 ($first, got $rc)"
-  [ ! -e "$T/gh.log" ] || fail "own number wrapped in markup makes no gh call ($first)"
+  ! grep -Fq "issue comment" "$T/gh.log" || fail "own number wrapped in markup posts nothing ($first)"
 done
 printf 'RULING-5040-9 summary\n\nruling\n' >"$T/ruling-own.md"
 stage
@@ -422,5 +422,75 @@ run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN" --number 
 [ "$rc" = "2" ] || fail "--number is a usage error (got $rc)"
 run_post 504 "$T/ruling-ref.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "a later reference is allowed (got $rc: $(cat "$T/stderr.txt"))"
+
+# posted: nothing was posted by this run.
+posted_nothing() {
+  if [ -e "$T/gh.log" ]; then ! grep -Fq "issue comment" "$T/gh.log" || fail "$1 posts nothing"; fi
+}
+DUP_URL="https://github.com/example/switchyard/issues/504#issuecomment-777"
+
+# --- case: post-ruling's own archive copy (`comment: <id>` last) exits 2
+stage
+RUN="$T/run-arch"; mkdir -p "$RUN"
+printf 'ruling text\n' >"$T/ruling-arch-src.md"
+with_archive RULING-504-4 "$T/ruling-arch-src.md" 777 >"$T/ruling-arch.md"
+printf '\n\n' >>"$T/ruling-arch.md"
+run_post 504 "$T/ruling-arch.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "2" ] || fail "archive copy exits 2 (got $rc)"
+posted_nothing "archive copy"
+grep -Fq "already posted" "$T/stderr.txt" || fail "archive copy says already posted (got: $(cat "$T/stderr.txt"))"
+grep -Fq "$DUP_URL" "$T/stderr.txt" || fail "archive copy gives the comment URL (got: $(cat "$T/stderr.txt"))"
+grep -Fq "do not re-post" "$T/stderr.txt" || fail "archive copy says not to re-post (got: $(cat "$T/stderr.txt"))"
+[ -z "$(ls "$RUN")" ] || fail "archive copy writes no copy"
+
+# --- case: a first-line id already on the issue says it is posted
+stage
+RUN="$T/run-ownposted"; mkdir -p "$RUN"
+printf '%s\n' '100 an ordinary comment' '777 RULING-504-5 ruling' '800 supersedes RULING-504-5' \
+  | comments "$T/comments.json"
+printf 'RULING-504-5\n\nruling\n' >"$T/ruling-ownposted.md"
+run_post 504 "$T/ruling-ownposted.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "2" ] || fail "posted own number exits 2 (got $rc)"
+posted_nothing "posted own number"
+grep -Fq "already posted" "$T/stderr.txt" || fail "posted own number says already posted (got: $(cat "$T/stderr.txt"))"
+grep -Fq "$DUP_URL" "$T/stderr.txt" || fail "posted own number gives the first comment's URL (got: $(cat "$T/stderr.txt"))"
+! grep -Fq "keep the rest" "$T/stderr.txt" || fail "posted own number drops the keep-the-rest advice"
+[ -z "$(ls "$RUN")" ] || fail "posted own number writes no copy"
+
+# --- case: a first-line id whose comment lookup fails fails closed
+stage
+RUN="$T/run-ownlookup"; mkdir -p "$RUN"
+touch "$T/api-fail"
+printf 'RULING-504-5\n\nruling\n' >"$T/ruling-ownlookup.md"
+run_post 504 "$T/ruling-ownlookup.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "2" ] || fail "own number with failed lookup exits 2 (got $rc)"
+posted_nothing "own number with failed lookup"
+grep -Fq "cannot be read" "$T/stderr.txt" || fail "failed lookup says the comments cannot be read (got: $(cat "$T/stderr.txt"))"
+! grep -Fq "keep the rest" "$T/stderr.txt" || fail "failed lookup drops the keep-the-rest advice"
+
+# --- case: a body identical to an existing ruling (id aside) exits 2
+stage
+RUN="$T/run-dup"; mkdir -p "$RUN"
+printf 'same ruling\nsecond line\n' >"$T/ruling-dup.md"
+jq -n --arg b "$(printf 'RULING-504-2\n\nsame ruling\nsecond line\n')" \
+  '[{id: 100, body: "RULING-504-1\n\nother", html_url: "x", created_at: "2026-11-29T12:00:00Z"},
+    {id: 777, body: $b, html_url: "x", created_at: "2026-11-29T12:00:00Z"}]' >"$T/comments.json"
+run_post 504 "$T/ruling-dup.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "2" ] || fail "duplicate body exits 2 (got $rc)"
+posted_nothing "duplicate body"
+grep -Fq "comment 777 at $DUP_URL" "$T/stderr.txt" \
+  || fail "duplicate body gives the comment id and URL (got: $(cat "$T/stderr.txt"))"
+[ -z "$(ls "$RUN")" ] || fail "duplicate body writes no copy"
+
+# --- case: a fresh ruling beside earlier ones still posts
+stage
+RUN="$T/run-fresh"; mkdir -p "$RUN"
+printf 'new ruling\nsecond line\n' >"$T/ruling-fresh.md"
+run_post 504 "$T/ruling-fresh.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "fresh ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+with_id RULING-504-1 "$T/ruling-fresh.md" | cmp -s - "$T/posted.md" || fail "fresh ruling is posted"
+run_post 504 "$T/ruling-dup.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "a second, different ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+grep -Fq "id=RULING-504-2 " "$T/stdout.txt" || fail "a second, different ruling gets 2 (got: $(cat "$T/stdout.txt"))"
 
 echo "post-ruling: all cases passed"
