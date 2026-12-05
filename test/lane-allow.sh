@@ -550,6 +550,9 @@ no_opinion "$HOME/.agents/bin/tkt-build $LANE_STATE --ruling=123"
 no_opinion "$HOME/.agents/bin/tkt-build $LANE_STATE --lane-model model"
 no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE --force"
 no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE --checks-only --expect-head $SHA"
+# stop-ok records a role's ruling; a lane gets no form of it.
+no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE stop-ok Cargo.toml https://github.com/o/r/issues/1#issuecomment-2"
+no_opinion "$HOME/.agents/bin/tkt-gate $LANE_STATE --expect-head $SHA stop-ok docs/x.md https://github.com/o/r/issues/1#issuecomment-2"
 PATH="$BASE_PATH" no_opinion "tkt-build $LANE_STATE"
 PATH="$T/decoy:$PATH" no_opinion "$T/decoy/tkt-build $LANE_STATE"
 
