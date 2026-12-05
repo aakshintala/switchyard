@@ -265,6 +265,13 @@ expect_problems "braces: an alternative outside Files" "$(mkplan bouts '## Files
 expect_clean "path::symbol exists" "$(mkplan splitok '## Rulings\n`src/lib.rs::make_widget`.\n')"
 expect_problems "path::symbol missing" "$(mkplan split1 '## Rulings\n`src/lib.rs::NoSuch`.\n')" \
   'Unresolved symbols:\nmissing symbol: src/lib.rs::NoSuch does not contain NoSuch (plan line 5): correct the citation (the symbol must appear somewhere in src/lib.rs at the base)'
+# A qualified path is checked one segment at a time: Rust writes
+# `impl Type { fn method`, never `Type::method`.
+expect_clean "path::Type::method with both segments" "$(mkplan qualok '## Rulings\n`src/lib.rs::WidgetThing::make_widget()`.\n')"
+expect_problems "path::Type::method with the method absent" "$(mkplan qualbad '## Rulings\n`src/lib.rs::WidgetThing::no_such()`.\n')" \
+  'Unresolved symbols:\nmissing symbol: src/lib.rs::WidgetThing::no_such() does not contain no_such (plan line 5): correct the citation (a qualified path such as Type::method is checked one segment at a time; each segment must appear somewhere in src/lib.rs at the base)'
+expect_problems "bare path::method is unchanged" "$(mkplan barebad '## Rulings\n`src/lib.rs::no_such()`.\n')" \
+  'Unresolved symbols:\nmissing symbol: src/lib.rs::no_such() does not contain no_such() (plan line 5): correct the citation (the symbol must appear somewhere in src/lib.rs at the base)'
 expect_problems "path::symbol: missing path" "$(mkplan split2 '## Rulings\n`src/nope.rs::make_widget`.\n')" \
   'missing path: src/nope.rs (line 5): does not exist on the base; correct the path, or mark the line (new) if the plan creates it, or (removed) if it deletes it'
 
