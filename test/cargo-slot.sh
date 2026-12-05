@@ -739,6 +739,50 @@ for v in unset empty; do
   [ ! -s "$R/shim.err" ] || fail "CARGO_SLOT_NOTICE_SECS=$v: shim wrote [$(cat "$R/shim.err")]"
 done
 
+# CARGO_SLOT_MAX_WAIT: with every slot held, the waiter gives up after the
+# limit with exit 75 and the rerun line, and never runs cargo. The limit is
+# 1 s, so the waiter sleeps for about 1 s of real time.
+M="$T/max-wait"
+stage "$M/h"
+hold_slot "$M/h" "$M/slots" 1
+MH=$HOLD_PID
+new_run max-wait-held
+cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/slots" CARGO_SLOT_MAX_WAIT=1 -- build 2>"$R/shim.err"
+rc=$?
+[ "$rc" = 75 ] || fail "CARGO_SLOT_MAX_WAIT=1 with every slot held: exit $rc, want 75"
+[ "$(tail -n 1 "$R/shim.err")" = "cargo-slot: no slot within 1 s; rerun" ] ||
+  fail "wait limit stderr is [$(cat "$R/shim.err")], want the rerun line last"
+[ ! -e "$R/started" ] || fail "cargo ran after the wait limit"
+release "$M/h"
+wait "$MH" || fail "max-wait holder did not exit cleanly"
+
+# Unset and empty CARGO_SLOT_MAX_WAIT leave a free slot's build unchanged.
+for v in unset empty; do
+  new_run "max-wait-$v"
+  if [ "$v" = unset ]; then
+    cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/$v" -- build 2>"$R/shim.err"
+  else
+    cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/$v" CARGO_SLOT_MAX_WAIT= -- build 2>"$R/shim.err"
+  fi
+  rc=$?
+  [ "$rc" = 0 ] || fail "CARGO_SLOT_MAX_WAIT $v: exit $rc, want 0"
+  [ ! -s "$R/shim.err" ] || fail "CARGO_SLOT_MAX_WAIT $v: shim wrote [$(cat "$R/shim.err")]"
+done
+
+# An invalid CARGO_SLOT_MAX_WAIT is refused with exit 2 before any slot or cargo.
+i=0
+for v in abc 0 -1 1.5 "2 " 2_0; do
+  i=$((i + 1))
+  new_run "max-wait-invalid-$i"
+  cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/invalid-$i" CARGO_SLOT_MAX_WAIT="$v" -- build 2>"$R/shim.err"
+  rc=$?
+  [ "$rc" = 2 ] || fail "CARGO_SLOT_MAX_WAIT=[$v]: exit $rc, want 2"
+  [ "$(cat "$R/shim.err")" = "cargo-slot: CARGO_SLOT_MAX_WAIT must be a positive integer, got '$v'" ] ||
+    fail "CARGO_SLOT_MAX_WAIT=[$v]: stderr [$(cat "$R/shim.err")]"
+  [ ! -e "$R/started" ] || fail "CARGO_SLOT_MAX_WAIT=[$v]: cargo ran"
+  expect_no_slot_dir "$M/invalid-$i"
+done
+
 # A closed stderr reader must not change a waiting build's exit code. The
 # clock line after the close forces a timed write into the closed FIFO; the
 # second line lets a waiter that still sees the slot held rescan after release.
