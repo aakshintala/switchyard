@@ -796,8 +796,8 @@ except Exception:
     rows=[]
 if not isinstance(rows,list): rows=[]
 states=[row.get("state") for row in rows if isinstance(row,dict)]
-if any(state in ("MERGED","CLOSED") for state in states): print("terminal")
-elif any(state == "OPEN" for state in states): print("open")
+if any(state == "OPEN" for state in states): print("open")
+elif any(state in ("MERGED","CLOSED") for state in states): print("terminal")
 else: print("none")' <<<"$pr_json") || pr_status=none
       else
         pr_status=none
