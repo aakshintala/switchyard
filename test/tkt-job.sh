@@ -25,7 +25,7 @@ export JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs"
 mkdir -p "$T/home/.agents/bin"
 printf '{"providers":[]}\n' >"$T/quota.json"
 export QUOTA_FEED="file://$T/quota.json"
-unset DELEGATE_JOBS_DIR TKT_FIX_DISPATCH TKT_IDLE_MS
+unset DELEGATE_JOBS_DIR TKT_FIX_DISPATCH TKT_IDLE_MS CARGO_SLOT_MAX_WAIT
 
 [ -x "$REAL_BIN/fill-brief" ] || fail "real fill-brief missing"
 [ -x "$REAL_BIN/plan-gate" ] || fail "real plan-gate missing"
@@ -78,6 +78,7 @@ case "\$cmd" in
     printf '%s' "\$n" >"$T/counter"
     printf 'run|model=%s|cwd=%s|gate=%s|prompt=%s\n' "\$model" "\$cwd" "\$gate" "\$prompt" >>"\$log"
     printf 'fixdispatch=%s\n' "\${TKT_FIX_DISPATCH:-unset}" >>"\$log"
+    printf 'cargoSlotMaxWait=%s\n' "\${CARGO_SLOT_MAX_WAIT-unset}" >>"\$log"
     if [ -n "\$model_ruling" ]; then printf 'runmodelruling=%s\n' "\$model_ruling" >>"\$log"; fi
     if [ -n "\$idle" ]; then printf 'idle=%s\n' "\$idle" >>"\$log"; fi
     if [ -n "\$idle_ms" ]; then printf 'idleMs=%s\n' "\$idle_ms" >>"\$log"; fi
@@ -1883,6 +1884,22 @@ for v in "" abc 12x -5 0 00; do
   [ "$RC" -eq 2 ] || fail "TKT_IDLE_MS='$v' exits 2 (rc=$RC)"
   grep -q "TKT_IDLE_MS must be a positive integer" "$CDIR/stderr.txt" || fail "TKT_IDLE_MS='$v' names the bad value: $(cat "$CDIR/stderr.txt")"
   grep -q . "$T/stub.log" && fail "TKT_IDLE_MS='$v' does not call delegate"
+done
+
+# --- delegate run gets CARGO_SLOT_MAX_WAIT: 540 by default, and a caller's value wins, even empty ---
+for case in "unset:540" "90:90" "empty:"; do
+  name="${case%%:*}"
+  want="${case#*:}"
+  setup_case "max-wait-$name"
+  reset_stub
+  make_record stub-1 DONE none 0 1 0
+  if [ "$name" = unset ]; then
+    OUT="$(bash "$TKT" "$S" --slot verifier-r1 --template "$T/tmpl-basic.md" --model codex/gpt-6-luna:xhigh 2>"$CDIR/stderr.txt")"; RC=$?
+  else
+    OUT="$(CARGO_SLOT_MAX_WAIT="$want" bash "$TKT" "$S" --slot verifier-r1 --template "$T/tmpl-basic.md" --model codex/gpt-6-luna:xhigh 2>"$CDIR/stderr.txt")"; RC=$?
+  fi
+  [ "$RC" -eq 0 ] || fail "CARGO_SLOT_MAX_WAIT case $name exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  grep -qx "cargoSlotMaxWait=$want" "$T/stub.log" || fail "CARGO_SLOT_MAX_WAIT case $name: delegate run saw [$(grep cargoSlotMaxWait "$T/stub.log")], want [$want]"
 done
 
 # --- the docs say every dispatch passes --idle-ms, and the Tools header names TKT_IDLE_MS (#1999) ---

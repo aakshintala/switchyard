@@ -686,7 +686,9 @@ else
   model_ruling="$(tkt get "ruling.$slot" 2>/dev/null || true)"
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
-  jobid="$("$delegate" run --model "$model" --cwd "$worktree" ${gate_args[@]+"${gate_args[@]}"} ${tool_idle[@]+"${tool_idle[@]}"} ${wall[@]+"${wall[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} --prompt-file "$brief" | head -n 1)"
+  # CARGO_SLOT_MAX_WAIT bounds a cargo slot wait inside the job to 540 s, under the
+  # harness's 600 s command limit. A caller's value wins, even an empty one.
+  jobid="$(CARGO_SLOT_MAX_WAIT="${CARGO_SLOT_MAX_WAIT-540}" "$delegate" run --model "$model" --cwd "$worktree" ${gate_args[@]+"${gate_args[@]}"} ${tool_idle[@]+"${tool_idle[@]}"} ${wall[@]+"${wall[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} --prompt-file "$brief" | head -n 1)"
   tkt set "job.$slot" "$jobid"
   tkt set "job.$slot.prompt" "$prompt_hash"
   tkt journal "tkt-job dispatch slot=$slot id=$jobid"
