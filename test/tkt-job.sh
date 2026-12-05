@@ -84,6 +84,10 @@ case "\$cmd" in
     if [ -n "\$idle" ]; then printf 'idle=%s\n' "\$idle" >>"\$log"; fi
     if [ -n "\$idle_ms" ]; then printf 'idleMs=%s\n' "\$idle_ms" >>"\$log"; fi
     if [ -n "\$wall_ms" ]; then printf 'wallMs=%s\n' "\$wall_ms" >>"\$log"; fi
+    if [ -n "\${STUB_LOCK_ON_DISPATCH:-}" ]; then
+      mkdir "\$STUB_LOCK_ON_DISPATCH.lock"
+      printf 'testhost 424242\n' >"\$STUB_LOCK_ON_DISPATCH.lock/pid"
+    fi
     printf 'stub-%s\n' "\$n"
     ;;
   resume)
@@ -110,6 +114,10 @@ case "\$cmd" in
     if [ -n "\$gate" ]; then printf 'resumegate=%s\n' "\$gate" >>"\$log"; fi
     if [ -n "\$rmodel" ]; then printf 'resumemodel=%s\n' "\$rmodel" >>"\$log"; fi
     if [ -n "\$model_ruling" ]; then printf 'resumemodelruling=%s\n' "\$model_ruling" >>"\$log"; fi
+    if [ -n "\${STUB_LOCK_ON_DISPATCH:-}" ]; then
+      mkdir "\$STUB_LOCK_ON_DISPATCH.lock"
+      printf 'testhost 424242\n' >"\$STUB_LOCK_ON_DISPATCH.lock/pid"
+    fi
     printf 'stub-%s\n' "\$n"
     ;;
   watch)
@@ -399,9 +407,34 @@ run_job --slot lane --template "$T/tmpl-basic.md" --expect-commits
 unset TKT_STATE_TEST_LOCK_TRIES STUB_LOCK_STATE
 rm -rf "$S.lock"
 [ "$RC" -ne 0 ] || fail "concerns-state-fail exits non-zero"
-[ -z "$OUT" ] || fail "concerns-state-fail emits no CONCERNS verdict after the state write fails"
+# The lock fails a write after dispatch, so the run ends DISPATCH-UNRECORDED (exit 4).
+[ "$RC" -eq 4 ] || fail "concerns-state-fail exits 4 after dispatch (rc=$RC)"
+[ "$OUT" = "TKT tkt-job DISPATCH-UNRECORDED id=stub-1 slot=lane" ] || fail "concerns-state-fail emits no CONCERNS verdict after the state write fails: $OUT"
 grep -q 'state locked by pid 424242' "$CDIR/stderr.txt" || fail "concerns-state-fail exposes the state error: $(cat "$CDIR/stderr.txt")"
 if bash "$TKT_STATE" "$S" get concerns.lane >/dev/null 2>&1; then fail "concerns-state-fail does not store a path after the failed state write"; fi
+
+# --- a state write that exits 2 after dispatch reports 4, never 1 or 2 ------
+# Exit 2 means "refused before dispatch" to tkt-fix, which then rolls back a
+# round grant, and exit 1 means an abnormal end that closes the slot. A held
+# lock on `tkt set job.<slot>` after delegate returned an id is neither: the
+# job may still run, so tkt-job reports DISPATCH-UNRECORDED with exit 4.
+for mode in run resume; do
+  setup_case "post-dispatch-lock-$mode"
+  reset_stub
+  export TKT_STATE_TEST_LOCK_TRIES=1 STUB_LOCK_ON_DISPATCH="$S"
+  if [ "$mode" = run ]; then
+    run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+  else
+    run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+  fi
+  unset TKT_STATE_TEST_LOCK_TRIES STUB_LOCK_ON_DISPATCH
+  rm -rf "$S.lock"
+  grep -q "^$mode|" "$T/stub.log" || fail "post-dispatch-lock-$mode dispatches: $(cat "$CDIR/stderr.txt")"
+  grep -q 'state locked by pid 424242' "$CDIR/stderr.txt" || fail "post-dispatch-lock-$mode hits the held lock: $(cat "$CDIR/stderr.txt")"
+  [ "$RC" -eq 4 ] || fail "post-dispatch-lock-$mode exits 4 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  [ "$OUT" = "TKT tkt-job DISPATCH-UNRECORDED id=stub-1 slot=lane" ] || fail "post-dispatch-lock-$mode stdout: $OUT"
+  grep -qF 'tkt-job: job stub-1 was dispatched but a state write after dispatch failed' "$CDIR/stderr.txt" || fail "post-dispatch-lock-$mode names the dispatched job: $(cat "$CDIR/stderr.txt")"
+done
 
 # --- DONE with a passed gate and commits, under --expect-commits ---
 setup_case done-pass

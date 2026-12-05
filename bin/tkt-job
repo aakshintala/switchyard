@@ -186,6 +186,24 @@ tkt() {
   "$tkt_state" "$state" "$@"
 }
 
+# Exit 2 means "refused before dispatch" (tkt-fix rolls back a round grant on
+# it) and exit 1 means "the job ended abnormally" (tkt-fix closes the slot).
+# Once delegate run or resume returns a job id, a set -e exit 2 (a held
+# tkt-state lock, say) is neither: the job may still be running and its id may
+# not be in state. So from then on 2 becomes 4, DISPATCH-UNRECORDED, which
+# callers pass through without rollback or slot close.
+dispatched_job=""
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+map_post_dispatch_exit() {
+  local rc=$?
+  if [ "$rc" -eq 2 ] && [ -n "$dispatched_job" ]; then
+    printf 'TKT tkt-job DISPATCH-UNRECORDED id=%s slot=%s\n' "$dispatched_job" "$slot"
+    echo "tkt-job: job $dispatched_job was dispatched but a state write after dispatch failed; it may still be running and may not be recorded in job.$slot (exit 4)" >&2
+    exit 4
+  fi
+}
+trap map_post_dispatch_exit EXIT
+
 emit_model_ambiguity() {
   local verdict="$1" ec="$2"; shift 2
   local twelve logpath output
@@ -642,6 +660,7 @@ if [ -n "$resume" ]; then
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
   prompt_hash="$(shasum -a 256 <"$prompt" | awk '{print $1}')"
   jobid="$(CARGO_SLOT_MAX_WAIT="$cargo_slot_max_wait" "$delegate" resume "$resume" --prompt-file "$prompt" ${model_args[@]+"${model_args[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} ${gate_args[@]+"${gate_args[@]}"} | head -n 1)"
+  dispatched_job="$jobid"
   tkt set "job.$slot" "$jobid"
   # A resume continues the slot's job, so it keeps the slot's prompt identity:
   # the brief the slot was dispatched from still matches on the next call.
@@ -691,6 +710,7 @@ else
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
   jobid="$(CARGO_SLOT_MAX_WAIT="$cargo_slot_max_wait" "$delegate" run --model "$model" --cwd "$worktree" ${gate_args[@]+"${gate_args[@]}"} ${tool_idle[@]+"${tool_idle[@]}"} ${wall[@]+"${wall[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} --prompt-file "$brief" | head -n 1)"
+  dispatched_job="$jobid"
   tkt set "job.$slot" "$jobid"
   tkt set "job.$slot.prompt" "$prompt_hash"
   tkt journal "tkt-job dispatch slot=$slot id=$jobid"
