@@ -241,6 +241,23 @@ looks_like_verdict() {
   printf '%s' "$1" | grep -Eq '^VERDICT([[:space:]]+[A-Za-z0-9_*-]+)?[[:space:]]*:[[:space:]]*[^[:space:]]|^FIX-[A-Z]+'
 }
 
+# incomplete_without_rows TEXT SCRATCH_FILE: TEXT's first verify verdict is
+# FIX-INCOMPLETE and TEXT has no bare P0-P3 finding row. Rows are decided by
+# review_incomplete_rows, the check tkt-fix applies to the same output, so
+# collect never posts a FIX-INCOMPLETE that tkt-fix refuses.
+incomplete_without_rows() {
+  local line norm incomplete=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    norm="$(norm_line "$line")"
+    is_verdict verify "$norm" || continue
+    case "$(label_verdict verify "$norm")" in FIX-INCOMPLETE*) incomplete="1";; esac
+    break
+  done <<<"$1"
+  [ -n "$incomplete" ] || return 1
+  printf '%s\n' "$1" >"$2"
+  ! review_incomplete_rows "$2"
+}
+
 state_get() {
   # state_get FILE KEY: print the value of a KEY=VALUE line in a state file.
   sed -n "s/^$2=//p" "$1" | head -1
@@ -1630,6 +1647,17 @@ cmd_collect() {
       done
       continue
     fi
+    # A FIX-INCOMPLETE without finding rows is BAD-VERDICT below: post no
+    # comment for its group, so the PR never carries a verdict tkt-fix refuses.
+    skip_group=""
+    for jid in ${group_state_ids[$gi]}; do
+      [ "$(state_get "$state_dir/$jid" role)" = verify ] || continue
+      skip_rec="$(job_latest_rec "$jid")"
+      [ -f "$skip_rec" ] || continue
+      skip_text="$(jq -r '.result.text // empty' "$skip_rec" 2>/dev/null || true)"
+      if incomplete_without_rows "$skip_text" "$tmp/incomplete-rows.txt"; then skip_group="1"; fi
+    done
+    [ -z "$skip_group" ] || continue
     first_state="${group_first_state[$gi]}"
     group_repo="$(state_get "$first_state" repo)"
     group_pr="$(state_get "$first_state" pr)"
@@ -1801,6 +1829,11 @@ cmd_collect() {
     fi
     if [ "$role" != verify ] && [ -n "$changes_verdict" ] && [ -z "$blocking_finding" ]; then
       printf 'BAD-VERDICT %s CHANGES without a P1 or P2 finding row\n' "$role" >>"$bad_f"
+      role_bad="1"
+      bad=$((bad + 1))
+    fi
+    if [ "$role" = verify ] && incomplete_without_rows "$text" "$tmp/incomplete-rows.txt"; then
+      printf 'BAD-VERDICT verify FIX-INCOMPLETE without a bare P0-P3 finding row\n' >>"$bad_f"
       role_bad="1"
       bad=$((bad + 1))
     fi

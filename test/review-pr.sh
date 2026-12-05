@@ -2004,6 +2004,39 @@ grep -q 'VERDICT: FIX-INCOMPLETE' <<<"$out" && fail "collect strips the incomple
 grep -Fxq 'FIX-INCOMPLETE: open P3s at file.txt:3' "$T/state/comment.md" || fail "posted verify comment uses canonical FIX-INCOMPLETE"
 grep -q 'VERDICT: FIX-INCOMPLETE' "$T/state/comment.md" && fail "posted verify comment strips the incomplete prefix"
 
+# --- case: FIX-INCOMPLETE without a bare finding row is BAD-VERDICT and posts nothing
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+printf 'P2 findings text\n- Evidence: refuted: this fixture exercises an unprefixed incomplete finding\n' >"$T/findings.txt"
+write_record verify DONE "FIX-INCOMPLETE
+- file.txt:3 — still broken — fix it (P2)
+STATUS: DONE" 0
+start_review 7 --repo O/N --cwd "$T/clone" --model M \
+  --verify "$T/findings.txt" --since "$FAKE_SHA" >/dev/null 2>&1 || fail "rowless incomplete verify start exits 0"
+collect_rc=0; out="$(bash "$REVIEW" collect job-verify 2>/dev/null)" || collect_rc=$?
+[ "$collect_rc" = 1 ] || fail "rowless FIX-INCOMPLETE collect exits 1: [$out]"
+grep -Fxq 'BAD-VERDICT verify FIX-INCOMPLETE without a bare P0-P3 finding row' <<<"$out" || \
+  fail "rowless FIX-INCOMPLETE is BAD-VERDICT: [$out]"
+grep -q 'resume: delegate resume job-verify.*review-pr collect job-verify' <<<"$out" || \
+  fail "rowless FIX-INCOMPLETE prints the resume line"
+[ ! -e "$T/state/comments.log" ] || fail "rowless FIX-INCOMPLETE posts no PR comment"
+[ -f "$TMPDIR/review-pr/job-verify" ] || fail "rowless FIX-INCOMPLETE keeps state for re-collection"
+
+# --- case: a well-formed FIX-INCOMPLETE still posts and collects as before
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+printf 'P2 findings text\n- Evidence: refuted: this fixture exercises a well-formed incomplete verify\n' >"$T/findings.txt"
+write_record verify DONE "FIX-INCOMPLETE
+P2 file.txt:3 — still broken — fix it
+STATUS: DONE" 0
+start_review 7 --repo O/N --cwd "$T/clone" --model M \
+  --verify "$T/findings.txt" --since "$FAKE_SHA" >/dev/null 2>&1 || fail "well-formed incomplete verify start exits 0"
+out="$(bash "$REVIEW" collect job-verify 2>/dev/null)" || fail "well-formed FIX-INCOMPLETE collect exits 0: [$out]"
+grep -Fxq 'FIX-INCOMPLETE' <<<"$out" || fail "well-formed FIX-INCOMPLETE is recorded"
+grep -Fxq 'P2 file.txt:3 — still broken — fix it' <<<"$out" || fail "well-formed FIX-INCOMPLETE keeps its row"
+grep -q BAD-VERDICT <<<"$out" && fail "well-formed FIX-INCOMPLETE is not malformed"
+grep -Fxq 'FIX-INCOMPLETE' "$T/state/comment.md" || fail "well-formed FIX-INCOMPLETE is posted"
+
 # --- case: the verify prefix remains invalid for another review role
 reset_state
 printf 'ci\tpass\n' >"$T/checks.txt"
