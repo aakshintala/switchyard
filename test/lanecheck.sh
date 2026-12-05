@@ -15,8 +15,26 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 BIN=${FW_TEST_BIN:-$here/../bin}
 T=$(mktemp -d "${TMPDIR:-/tmp}/lctest.XXXXXX")
-trap 'rm -rf "${T:?}"' EXIT
+trap cleanup EXIT
 trap 'exit 130' INT TERM
+cleanup() {
+  cleanup_failed=0
+  if [ -f "$T/worktree-paths" ]; then
+    while IFS= read -r path; do
+      [ -d "$path" ] || continue
+      git -C "$path" checkout -- . >/dev/null 2>&1 || true
+      [ ! -f "$path/untracked.txt" ] || rm "$path/untracked.txt"
+      git -C "$T/worktree-main" worktree unlock "$path" >/dev/null 2>&1 || true
+      git -C "$T/worktree-main" worktree remove "$path" >/dev/null 2>&1 || true
+      [ ! -e "$path" ] || cleanup_failed=1
+    done < "$T/worktree-paths"
+  fi
+  if [ "$cleanup_failed" = 0 ]; then
+    rm -rf "${T:?}"
+  else
+    echo "test worktree cleanup failed; retaining temporary fixture" >&2
+  fi
+}
 rc=0
 ok() { printf 'ok %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; rc=1; }
@@ -56,6 +74,16 @@ if [ "${1:-}" = pr ] && [ "${2:-}" = view ]; then
   fi
   exit 0
 fi
+if [ "${1:-}" = pr ] && [ "${2:-}" = list ]; then
+  branch=""
+  case " $* " in
+    *" --head "*) branch=$(printf '%s\n' "$*" | sed -n 's/.* --head \([^ ]*\).*/\1/p') ;;
+  esac
+  if [ -n "$branch" ]; then
+    cat "$STUBD/head-pr-$branch" 2>/dev/null || echo '[]'
+    exit 0
+  fi
+fi
 case " $* " in
   *" --state all "*)
     [ "${GH_MERGED_BOOM:-0}" != 1 ] || { echo "HTTP 502" >&2; exit 1; }
@@ -69,13 +97,22 @@ EOF
 cat > "$T/stub/ssh" <<'EOF'
 #!/bin/bash
 case " $* " in
-  *"claude agents"*) cat "$STUBD/cagents" 2>/dev/null || echo '[]';;
-  *"delegate session list"*) cat "$STUBD/dsess" 2>/dev/null || echo '{"ok":true,"sessions":[]}';;
-  *"ps -eo args"*) cat "$STUBD/pending" 2>/dev/null || true;;
-  *"delegate-jobs"*) cat "$STUBD/asking" 2>/dev/null || true;;
-  *) echo '[]';;
+  *"claude agents"*) cat "$STUBD/cagents" 2>/dev/null || echo '[]'; exit 0;;
+  *"delegate session list"*) cat "$STUBD/dsess" 2>/dev/null || echo '{"ok":true,"sessions":[]}'; exit 0;;
+  *"ps -eo args"*) cat "$STUBD/pending" 2>/dev/null || true; exit 0;;
+  *"delegate-jobs"*) cat "$STUBD/asking" 2>/dev/null || true; exit 0;;
 esac
-exit 0
+if [ "${STUB_SSH_EXEC:-0}" = 1 ]; then
+  remote_command=""
+  for arg in "$@"; do remote_command="$arg"; done
+  printf '%s\n' "$remote_command" >> "$STUBD/ssh-worktree.log"
+  if [ -n "${STUB_REMOTE_PATH:-}" ] && [ -n "${STUB_REMOTE_REAL:-}" ]; then
+    remote_command="${remote_command//"$STUB_REMOTE_PATH"/"$STUB_REMOTE_REAL"}"
+  fi
+  bash -c "$remote_command"
+  exit $?
+fi
+echo '[]'
 EOF
 cat > "$T/stub/owner-ask" <<'EOF'
 #!/bin/sh
@@ -231,6 +268,31 @@ write_all_pr() { # number branch mergedAt
     "$1" "$2" "$3" > "$T/all-prs"
 }
 
+# Real linked worktrees keep the retirement tests honest: git status and worktree
+# remove are exercised against Git's own metadata, not a command stub.
+git -C "$T" init -q -b main worktree-main
+git -C "$T/worktree-main" config user.name Test
+git -C "$T/worktree-main" config user.email test
+printf 'seed\n' > "$T/worktree-main/tracked.txt"
+git -C "$T/worktree-main" add tracked.txt
+git -C "$T/worktree-main" commit -qm seed
+mkdir -p "$T/worktrees"
+: > "$T/worktree-paths"
+new_test_worktree() { # branch; prints worktree path
+  local branch="$1" path="$T/worktrees/$1"
+  git -C "$T/worktree-main" worktree add -q -b "$branch" "$path" HEAD
+  printf '%s\n' "$path" >> "$T/worktree-paths"
+  printf '%s\n' "$path"
+}
+write_worktree_state() { # run ticket branch path
+  printf 'issue=%s\nrepo=example/switchyard\nbranch=%s\nworktree=%s\n' \
+    "$2" "$3" "$4" > "$1/switchyard-$2.state"
+}
+worktree_lane() { # run ticket [host]
+  printf '%s\t%s\t%s\tfiber-%s-build\tjob-%s\n' \
+    "$(old 3H)" "$2" "${3:-mac}" "$2" "$2" >> "$1/roster"
+}
+
 # The retired-lane query lists only tickets whose roster entries are all retired.
 r=$(newrun retired-query)
 lane "$r" 2001 fiber-2001-plan jid-plan
@@ -257,6 +319,127 @@ fi
 r=$(newrun retired-query-missing); rm -f "$r/roster"
 FW_RUN=$r bash "$BIN/lanecheck" retired >/dev/null 2>&1; grc=$?
 if [ "$grc" -ne 0 ]; then ok retired-query-fails-when-roster-cannot-be-read; else fail retired-query-fails-when-roster-cannot-be-read; fi
+
+# Worktree cleanup is keyed by the state file and happens only for terminal PRs
+# and clean trees. Each case uses an actual Git worktree.
+r=$(newrun wt-merged); ticket=23970; branch=lane-23970-merged; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket"; write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23970,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s\n' "$out" | grep -Fqx "worktree removed: $path" \
+  && [ ! -e "$path" ] && git -C "$T/worktree-main" branch --list "$branch" | grep -Fq "$branch"; then
+  ok done-removes-clean-worktree-for-merged-pr-and-keeps-branch
+else
+  fail "done-removes-clean-worktree-for-merged-pr-and-keeps-branch (rc=$grc; $out)"
+fi
+
+r=$(newrun wt-dirty); ticket=23971; branch=lane-23971-dirty; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket"; write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23971,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+printf 'dirty\n' > "$path/tracked.txt"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s\n' "$out" | grep -Fqx "worktree kept: $path (dirty)" && [ -d "$path" ]; then
+  ok done-keeps-dirty-worktree
+else
+  fail "done-keeps-dirty-worktree (rc=$grc; $out)"
+fi
+git -C "$path" checkout -- tracked.txt
+
+r=$(newrun wt-untracked); ticket=23972; branch=lane-23972-untracked; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket"; write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23972,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+printf 'untracked\n' > "$path/untracked.txt"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s\n' "$out" | grep -Fqx "worktree kept: $path (dirty)" && [ -d "$path" ]; then
+  ok done-keeps-worktree-with-untracked-files
+else
+  fail "done-keeps-worktree-with-untracked-files (rc=$grc; $out)"
+fi
+rm "$path/untracked.txt"
+
+r=$(newrun wt-open); ticket=23973; branch=lane-23973-open; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket"; write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23973,"state":"OPEN","mergedAt":null}]\n' > "$T/head-pr-$branch"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s\n' "$out" | grep -Fqx "worktree kept: $path (PR open)" && [ -d "$path" ]; then
+  ok done-keeps-worktree-for-open-pr
+else
+  fail "done-keeps-worktree-for-open-pr (rc=$grc; $out)"
+fi
+
+r=$(newrun wt-no-pr); ticket=23974; branch=lane-23974-no-pr; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket"; write_worktree_state "$r" "$ticket" "$branch" "$path"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s\n' "$out" | grep -Fqx "worktree kept: $path (no PR)" && [ -d "$path" ]; then
+  ok done-keeps-worktree-without-pr
+else
+  fail "done-keeps-worktree-without-pr (rc=$grc; $out)"
+fi
+
+r=$(newrun wt-remove-fail); ticket=23975; branch=lane-23975-remove-fail; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket"; write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23975,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+git -C "$T/worktree-main" worktree lock "$path"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && printf '%s\n' "$out" | grep -Fqx "worktree kept: $path (remove failed)" && [ -d "$path" ]; then
+  ok done-remove-failure-does-not-fail-retire
+else
+  fail "done-remove-failure-does-not-fail-retire (rc=$grc; $out)"
+fi
+git -C "$T/worktree-main" worktree unlock "$path"
+
+# The final session is the only one allowed to retire a ticket's worktree.
+r=$(newrun wt-live-sibling); ticket=23976; branch=lane-23976-sibling; path=$(new_test_worktree "$branch")
+printf '%s\t%s\tmac\tfiber-%s-plan\tjob-plan\n' "$(old 3H)" "$ticket" "$ticket" >> "$r/roster"
+printf '%s\t%s\tmac\tfiber-%s-build\tjob-build\n' "$(old 2H)" "$ticket" "$ticket" >> "$r/roster"
+write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23976,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket:fiber-$ticket-plan" 2>&1); grc=$?
+if [ "$grc" = 0 ] && [ -d "$path" ] && ! printf '%s\n' "$out" | grep -q '^worktree '; then
+  ok done-session-retirement-keeps-worktree-while-sibling-is-live
+else
+  fail "done-session-retirement-keeps-worktree-while-sibling-is-live (rc=$grc; $out)"
+fi
+out=$(FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket:fiber-$ticket-build" 2>&1); grc=$?
+if [ "$grc" = 0 ] && [ ! -e "$path" ] && printf '%s\n' "$out" | grep -Fqx "worktree removed: $path"; then
+  ok done-last-session-removes-ticket-worktree
+else
+  fail "done-last-session-removes-ticket-worktree (rc=$grc; $out)"
+fi
+
+# A uniquely box-owned lane runs every git check and removal through SSH.
+r=$(newrun wt-box); ticket=23977; branch=lane-23977-box; path=$(new_test_worktree "$branch")
+remote_path="$T/box-only/$branch"
+worktree_lane "$r" "$ticket" muse
+write_worktree_state "$r" "$ticket" "$branch" "$remote_path"
+printf '[{"number":23977,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+: > "$T/ssh-worktree.log"
+out=$(STUB_SSH_EXEC=1 STUB_REMOTE_PATH="$remote_path" STUB_REMOTE_REAL="$path" \
+  FW_RUN=$r FW_REPO=example/switchyard bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && [ ! -e "$path" ] \
+  && printf '%s\n' "$out" | grep -Fqx "worktree removed: $remote_path" \
+  && grep -q 'git -C .* worktree remove ' "$T/ssh-worktree.log"; then
+  ok done-uses-box-ssh-for-box-worktree-removal
+else
+  fail "done-uses-box-ssh-for-box-worktree-removal (rc=$grc; $out; $(cat "$T/ssh-worktree.log"))"
+fi
+
+# An ambiguous roster checks a local path before trying the box.
+r=$(newrun wt-host-unknown); ticket=23978; branch=lane-23978-local-first; path=$(new_test_worktree "$branch")
+worktree_lane "$r" "$ticket" mac
+printf '%s\t%s\tmuse\tfiber-%s-other\tjob-other\n' "$(old 2H)" "$ticket" "$ticket" >> "$r/roster"
+write_worktree_state "$r" "$ticket" "$branch" "$path"
+printf '[{"number":23978,"state":"CLOSED","mergedAt":"2026-12-01T00:00:00Z"}]\n' > "$T/head-pr-$branch"
+: > "$T/ssh-worktree.log"
+out=$(STUB_SSH_EXEC=1 FW_RUN=$r FW_REPO=example/switchyard \
+  bash "$BIN/lanecheck" done "$ticket" 2>&1); grc=$?
+if [ "$grc" = 0 ] && [ ! -e "$path" ] \
+  && printf '%s\n' "$out" | grep -Fqx "worktree removed: $path" \
+  && ! grep -q 'git -C .* worktree remove ' "$T/ssh-worktree.log"; then
+  ok done-checks-local-worktree-before-box-when-host-is-ambiguous
+else
+  fail "done-checks-local-worktree-before-box-when-host-is-ambiguous (rc=$grc; $out; $(cat "$T/ssh-worktree.log"))"
+fi
 
 # lanecheck forwards a stale-install warning from delegate version exactly once.
 # A binary predating `version` exits nonzero and remains a silent, non-fatal skip.
