@@ -578,3 +578,22 @@ fw_split_label_check() {
   printf "%s: SPLIT label '%s' %s; %s\n" "$who" "$label" "$reason" "$form" >&2
   return 1
 }
+
+# fw_session_split TICKET HOST SESSION: print the split label of one roster line,
+# or nothing when the line is the ticket's parent lane (#2355). boxlaunch.sh names
+# a split's session fiber-<n>-<label>[-<phase>]-<hex8> on host box and keeps
+# column 2 at <n>, so the session name is the only place the split shows. Only a
+# box line ending in the 8-hex launch id is parsed: other launchers name sessions
+# fiber-<n>-<word> (muse, old, ...), and those are not splits. The label rule
+# above keeps a label from ending in a phase or a hex id, so the parse is exact.
+fw_session_split() {
+  local ticket=$1 host=$2 sess=$3 rest label re='^(.+)-[0-9a-f]{8}$'
+  [ "$host" = box ] || return 0
+  case "$sess" in "fiber-$ticket-"*) ;; *) return 0 ;; esac
+  rest=${sess#"fiber-$ticket-"}
+  [[ $rest =~ $re ]] || return 0
+  label=${BASH_REMATCH[1]}
+  case "$label" in *-plan|*-build|*-ship) label=${label%-*} ;; esac
+  fw_split_label_check fw_session_split "$label" 2>/dev/null || return 0
+  printf '%s\n' "$label"
+}

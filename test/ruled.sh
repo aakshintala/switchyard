@@ -267,4 +267,163 @@ run_mac_lookup_case list-fails present 1 "$T/stub/delegate"
 run_mac_lookup_case missing-binary present 0 "$T/nonexistent/delegate"
 run_mac_lookup_case no-delegate-id empty 0 "$T/stub/delegate"
 
+# Split sub-lanes (#2355). A split's roster line keeps the parent's ticket and
+# differs only in its session name, fiber-<n>-<label>[-<phase>]-<hex8>; its
+# inbox is lane-inbox/<n>-<label>. scp records where each ruling went, and an
+# inbox-watchers stub that prints nothing reads as an armed watcher.
+mkdir -p "$T/boxstub"
+cat >"$T/boxstub/scp" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${!#}" >>"$SCP_LOG"
+STUB
+cat >"$T/boxstub/watchers" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$T/boxstub/scp" "$T/boxstub/watchers"
+
+run_box_case() { # name ticket [ruled.sh args...]; roster and reports set up by the caller in $box_run
+  local name=$1 ticket=$2
+  shift 2
+  : >"$T/scp-$name"
+  printf 'RULING-%s\n' "$ticket" >"$T/ruling-$ticket-$name.md"
+  box_out=$(HOME="$T/home" FW_RUN="$box_run" FW_NO_BOX_PUSH=1 \
+    BOX_SSH="$T/stub/ssh" SCP_LOG="$T/scp-$name" \
+    FW_INBOX_WATCHERS="$T/boxstub/watchers" PATH="$T/boxstub:$PATH" \
+    bash "$BIN/ruled.sh" "$ticket" "$T/ruling-$ticket-$name.md" "$@" 2>&1) && box_rc=0 || box_rc=$?
+  box_scp=$(cat "$T/scp-$name")
+}
+new_box_run() {
+  box_run="$T/box-run-$1"
+  mkdir -p "$box_run/inbox/read" "$box_run/rulings"
+  : >"$box_run/roster-done"
+}
+box_line() { # ticket session
+  printf '2026-01-01T00:00:00Z\t%s\tbox\t%s\t-\n' "$1" "$2" >>"$box_run/roster"
+}
+host=roundhouse-7010-plus-1.local
+
+# A ticket with no split keeps its one delivery to lane-inbox/<n>, with the
+# same output as before: no per-lane header, and the ticket's report stamped.
+new_box_run parent-only
+box_line 5201 fiber-5201-build-0123abcd
+printf 'STATUS: BLOCKED parent\n' >"$box_run/inbox/box-box-5201-20260101T000000Z-1-1.md"
+run_box_case parent-only 5201
+if [ "$box_rc" -eq 0 ] && [ "$box_scp" = "$host:lane-inbox/5201/ruling-5201-parent-only.md" ] \
+    && grep -q "delivered: $host:lane-inbox/5201/ruling-5201-parent-only.md" <<<"$box_out" \
+    && grep -q 'answers: box-box-5201-20260101T000000Z-1-1.md' <<<"$box_out" \
+    && ! grep -q '^lane: ' <<<"$box_out"; then
+  echo "ok split-parent-only-ticket-is-unchanged"
+else
+  fail "split-parent-only-ticket-is-unchanged (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# By default a ruling is a steer for the parent alone, even with a live split
+# whose roster line is the ticket's last.
+new_box_run default-parent
+box_line 5202 fiber-5202-build-0123abcd
+box_line 5202 fiber-5202-ui-build-89abcdef
+run_box_case default-parent 5202
+if [ "$box_rc" -eq 0 ] && [ "$box_scp" = "$host:lane-inbox/5202/ruling-5202-default-parent.md" ] \
+    && ! grep -q '^lane: ' <<<"$box_out"; then
+  echo "ok split-default-reaches-the-parent-only"
+else
+  fail "split-default-reaches-the-parent-only (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# --all-splits reaches the parent and each live split.
+new_box_run all-lanes
+box_line 5206 fiber-5206-build-0123abcd
+box_line 5206 fiber-5206-ui-build-89abcdef
+run_box_case all-lanes 5206 --all-splits
+if [ "$box_rc" -eq 0 ] \
+    && [ "$box_scp" = "$(printf '%s\n%s' "$host:lane-inbox/5206/ruling-5206-all-lanes.md" \
+                          "$host:lane-inbox/5206-ui/ruling-5206-all-lanes.md")" ] \
+    && grep -q '^lane: 5206-ui (split)' <<<"$box_out" \
+    && grep -q "delivered: $host:lane-inbox/5206-ui/" <<<"$box_out"; then
+  echo "ok split-all-splits-reaches-every-live-lane"
+else
+  fail "split-all-splits-reaches-every-live-lane (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# With --all-splits, a split that roster-done has retired gets nothing; the
+# parent still does.
+new_box_run retired-split
+box_line 5203 fiber-5203-build-0123abcd
+box_line 5203 fiber-5203-ui-build-89abcdef
+printf '2026-01-02T00:00:00Z\t5203\tfiber-5203-ui-build-89abcdef\n' >"$box_run/roster-done"
+run_box_case retired-split 5203 --all-splits
+if [ "$box_rc" -eq 0 ] && [ "$box_scp" = "$host:lane-inbox/5203/ruling-5203-retired-split.md" ]; then
+  echo "ok split-retired-split-gets-no-ruling"
+else
+  fail "split-retired-split-gets-no-ruling (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# --split <label> reaches that split's inbox alone, and stamps that split's
+# newest report even when the parent's is newer.
+new_box_run one-split
+box_line 5204 fiber-5204-build-0123abcd
+box_line 5204 fiber-5204-ui-build-89abcdef
+box_line 5204 fiber-5204-api-89abcdef
+printf 'STATUS: BLOCKED split\n' >"$box_run/inbox/box-box-5204-ui-20260101T000000Z-1-1.md"
+touch -t 202601010000 "$box_run/inbox/box-box-5204-ui-20260101T000000Z-1-1.md"
+printf 'STATUS: BLOCKED parent\n' >"$box_run/inbox/box-box-5204-20260101T010000Z-1-1.md"
+run_box_case one-split 5204 --split ui
+if [ "$box_rc" -eq 0 ] && [ "$box_scp" = "$host:lane-inbox/5204-ui/ruling-5204-one-split.md" ] \
+    && grep -q 'answers: box-box-5204-ui-20260101T000000Z-1-1.md' <<<"$box_out" \
+    && [ -e "$box_run/inbox/box-box-5204-20260101T010000Z-1-1.md" ]; then
+  echo "ok split-flag-targets-one-split"
+else
+  fail "split-flag-targets-one-split (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# A label boxlaunch could not have launched is refused before anything is archived.
+new_box_run bad-label
+box_line 5205 fiber-5205-build-0123abcd
+run_box_case bad-label 5205 --split plan
+if [ "$box_rc" -eq 2 ] && [ -z "$box_scp" ] && grep -q "SPLIT label 'plan'" <<<"$box_out" \
+    && [ -z "$(ls "$box_run/rulings")" ]; then
+  echo "ok split-flag-refuses-a-bad-label"
+else
+  fail "split-flag-refuses-a-bad-label (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
+# --all-splits stamps each target lane's own newest report, in the
+# answers-report form lanecheck reads, so no lane's ask stays open behind
+# another's. The parent's own report is the oldest here, so its search must
+# skip the splits' inbox files that the ticket-wide pattern also matches.
+new_box_run all-asks
+box_line 5208 fiber-5208-build-0123abcd
+box_line 5208 fiber-5208-ui-build-89abcdef
+box_line 5208 fiber-5208-api-89abcdef
+printf 'STATUS: BLOCKED parent\n' >"$box_run/inbox/box-box-5208-20260101T000000Z-1-1.md"
+touch -t 202601010000 "$box_run/inbox/box-box-5208-20260101T000000Z-1-1.md"
+printf 'STATUS: BLOCKED ui\n' >"$box_run/inbox/box-box-5208-ui-20260101T010000Z-1-1.md"
+touch -t 202601010100 "$box_run/inbox/box-box-5208-ui-20260101T010000Z-1-1.md"
+printf 'STATUS: BLOCKED api\n' >"$box_run/fiber-5208-api-report.md"
+touch -t 202601010200 "$box_run/fiber-5208-api-report.md"
+run_box_case all-asks 5208 --all-splits
+markers=$(grep -o 'answers-report: [^ ]*' "$box_run"/rulings/* 2>/dev/null | sed 's/^answers-report: //' | sort)
+want=$(printf '%s\n' box-box-5208-20260101T000000Z-1-1.md box-box-5208-ui-20260101T010000Z-1-1.md \
+         fiber-5208-api-report.md | sort)
+if [ "$box_rc" -eq 0 ] && [ "$markers" = "$want" ] \
+    && [ -e "$box_run/inbox/read/box-box-5208-20260101T000000Z-1-1.md" ] \
+    && [ -e "$box_run/inbox/read/box-box-5208-ui-20260101T010000Z-1-1.md" ]; then
+  echo "ok split-all-splits-answers-each-lanes-report"
+else
+  fail "split-all-splits-answers-each-lanes-report (rc=$box_rc markers=$markers output=$box_out)"
+fi
+
+# --split and --all-splits together are refused before anything is archived.
+new_box_run both-flags
+box_line 5207 fiber-5207-build-0123abcd
+box_line 5207 fiber-5207-ui-build-89abcdef
+run_box_case both-flags 5207 --split ui --all-splits
+if [ "$box_rc" -eq 2 ] && [ -z "$box_scp" ] && grep -q 'cannot be combined' <<<"$box_out" \
+    && [ -z "$(ls "$box_run/rulings")" ]; then
+  echo "ok split-flag-with-all-splits-is-refused"
+else
+  fail "split-flag-with-all-splits-is-refused (rc=$box_rc scp=$box_scp output=$box_out)"
+fi
+
 [ "$failures" -eq 0 ]

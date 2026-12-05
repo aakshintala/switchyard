@@ -16,9 +16,18 @@
 # with SendMessage — so this script archives the ruling and tells you that,
 # rather than writing a file nothing reads.
 #
-# Usage: bash bin/ruled.sh <ticket> <ruling-file>
+# Usage: bash bin/ruled.sh <ticket> <ruling-file> [--split <label> | --all-splits]
 #   bash bin/ruled.sh 4029 /abs/path/ruling-4029-1.md
 # INBOX_HOST overrides the roster lookup.
+#
+# A ticket can run split sub-lanes beside its parent lane (SPLIT=<label>
+# boxlaunch.sh, #2348). Each has its own session fiber-<n>-<label>..., inbox
+# lane-inbox/<n>-<label> and report fiber-<n>-<label>-report.md, under the same
+# roster ticket. A ruling is a steer addressed to one lane, so by default it goes
+# to the parent lane only, as it did before splits existed. --split <label> sends
+# it to that one split. --all-splits sends it to every live lane of the ticket:
+# the parent and each split the roster has not retired. The two flags cannot be
+# combined (#2355).
 
 set -uo pipefail
 
@@ -34,12 +43,36 @@ R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
 archive="$R/rulings"
 . "$script_dir/lib/fw-lib.sh"
 
-ticket="${1:-}"
-src="${2:-}"
+usage="usage: bash bin/ruled.sh <ticket> <ruling-file> [--split <label> | --all-splits]"
+split=""
+split_set=0
+all_splits=0
+args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --split)
+            [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+            split=$2; split_set=1; shift 2 ;;
+        --split=*) split=${1#--split=}; split_set=1; shift ;;
+        --all-splits) all_splits=1; shift ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+[ "${#args[@]}" -le 2 ] || { echo "$usage" >&2; exit 2; }
+ticket="${args[0]:-}"
+src="${args[1]:-}"
 
 case "$ticket" in
-    ''|*[!0-9]*) echo "usage: bash bin/ruled.sh <ticket> <ruling-file>" >&2; exit 2 ;;
+    ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;;
 esac
+if [ "$split_set" = 1 ] && [ "$all_splits" = 1 ]; then
+    echo "ruled.sh: --split and --all-splits cannot be combined" >&2
+    echo "$usage" >&2
+    exit 2
+fi
+if [ "$split_set" = 1 ]; then
+    fw_split_label_check ruled.sh "$split" || exit 2
+fi
 [ -s "$src" ] || { echo "no such ruling file, or empty: $src" >&2; exit 2; }
 
 # Parse the stable session-send JSON response rather than guessing from human output.
@@ -221,6 +254,61 @@ if [ ! "$src" -ef "$dest" ]; then
 fi
 echo "archived: $dest"
 
+# Which lanes get this ruling. The roster's last line per lane is that lane: a
+# relaunch appends, never rewrites, so reading the last one and not the first is
+# what keeps a ruling off a retired session. A split's lines carry the parent's
+# ticket in column 2 and differ only in the session name, so fw_session_split
+# tells the lanes apart. The parent's line is read as it always was, retired or
+# not; a split counts only while roster-done has not retired it, the same
+# time-ordered rule bin/lanecheck applies, so a finished split gets nothing.
+lane_lines=""
+if [ -f "$R/roster" ]; then
+    while IFS=$'\t' read -r l_ts l_t l_host l_sess l_jid _; do
+        [ "$l_t" = "$ticket" ] || continue
+        l_key=$(fw_session_split "$ticket" "$l_host" "$l_sess")
+        lane_lines+="$l_key"$'\t'"$l_host"$'\t'"$l_sess"$'\t'"$l_jid"$'\t'"$l_ts"$'\n'
+    done <"$R/roster"
+fi
+# lane_last KEY: the last roster line of one lane, as host<TAB>session<TAB>jid<TAB>ts.
+lane_last() {
+    printf '%s' "$lane_lines" | awk -F'\t' -v k="$1" '$1 == k { l = $2 "\t" $3 "\t" $4 "\t" $5 } END { print l }'
+}
+# split_retired SESSION JID TS: whether roster-done retires that roster line.
+split_retired() {
+    [ -f "$R/roster-done" ] || return 1
+    awk -F'\t' -v t="$ticket" -v s="$1" -v j="$2" -v ts="${3%% *}" '
+        $2 != t { next }
+        $3 == "" || $3 == s || $3 == j ||
+        (j != "" && j != "?" && j != "-" && (index(j, $3) == 1 || index($3, j) == 1)) {
+            if ($1 > cut) cut = $1
+        }
+        END { exit !(cut != "" && ts <= cut) }' "$R/roster-done"
+}
+t_keys=(); live_splits=()
+if [ "$split_set" = 1 ]; then
+    t_keys+=("$split")
+elif [ "$all_splits" = 0 ]; then
+    # The default: the parent lane only, as before splits existed.
+    t_keys+=("")
+else
+    for l_key in $(printf '%s' "$lane_lines" | awk -F'\t' '$1 != "" && !seen[$1]++ { print $1 }'); do
+        l_line=$(lane_last "$l_key")
+        split_retired "$(printf '%s' "$l_line" | cut -f2)" "$(printf '%s' "$l_line" | cut -f3)" \
+            "$(printf '%s' "$l_line" | cut -f4)" && continue
+        live_splits+=("$l_key")
+    done
+    # The parent is a target whenever it has a roster line, and also when no
+    # split is live, so a ticket with no roster line still takes the box
+    # route below exactly as before.
+    parent_line=$(lane_last "")
+    if [ -n "$parent_line" ] || [ "${#live_splits[@]}" -eq 0 ]; then
+        t_keys+=("")
+    fi
+    for l_key in ${live_splits[@]+"${live_splits[@]}"}; do
+        t_keys+=("$l_key")
+    done
+fi
+
 # Stamp which report this ruling answers, so lanecheck can tell an answered ask
 # from a newer, still-open one. Before this, lanecheck read "a ruling is newer
 # than the report" as "the ask is answered" — a time proxy for identity. On
@@ -260,211 +348,260 @@ echo "archived: $dest"
 # lane's report lands -- it has no inbox to send to. lanecheck has scanned all
 # three since #4040 cost nine hours; this one scanned two, so a Mac lane's
 # ruling could not stamp the file lanecheck had just pointed me at.
-answered=$(ls -t "$R"/inbox/*-"$ticket"-*.md \
-                 "$R"/inbox/read/*-"$ticket"-*.md \
-                 "$R"/fiber-"$ticket"-report.md 2>/dev/null \
-             | grep -v '/[a-z-]*session-[0-9a-f]\{8\}-' \
-             | grep -v -e '-ruling-' -e '-grant-' | head -1)
-if [ -n "$answered" ]; then
-    printf '\n<!-- answers-report: %s -->\n' "$(basename "$answered")" >> "$dest"
-    echo "answers: $(basename "$answered")"
-    # And move it out of the unread pile, because nothing else ever did. By
-    # 2026-11-06 run/inbox/ held 49 files, 26 of them long answered, so the
-    # count meant nothing and the live asks were invisible inside it -- which
-    # is how #4250 sat blocked for five hours with its report in plain sight.
-    # The glob above already searches read/, so a moved report still stamps.
-    #
-    # Only an inbox file moves. run/fiber-<n>-report.md is the path a Mac lane
-    # writes its report to and rewrites on its next report, so it is the lane's
-    # file, not a message in my pile -- filing it would move a file out from
-    # under its writer to clear a pile it was never in.
-    case "$answered" in
-      */inbox/read/*) : ;;
-      */inbox/*) mkdir -p "$R/inbox/read" && mv "$answered" "$R/inbox/read/" \
-           && echo "filed: $(basename "$answered") -> run/inbox/read/" ;;
-      *) : ;;
-    esac
+#
+# A split's reports are its own: inbox-send names them <sender>-<stamp>-..., with
+# sender box-<n>-<label>, and its report file is fiber-<n>-<label>-report.md. A
+# ruling for one split answers only that split's newest report. A ruling with
+# no flag answers the ticket's newest, as before.
+#
+# With --all-splits the ruling reaches several lanes, and lanecheck checks each
+# lane's own report against the markers, so each target lane gets a marker for
+# its own newest report. The parent's search then skips the splits' inbox
+# files, which the ticket-wide pattern would otherwise match.
+#
+# lane_srcs KEY: set report_srcs to the report files of one lane (empty KEY for
+# the ticket-wide search a single parent ruling has always used).
+lane_srcs() {
+    if [ -n "$1" ]; then
+        report_srcs=("$R"/inbox/*-"$ticket"-"$1"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
+                     "$R"/inbox/read/*-"$ticket"-"$1"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*.md
+                     "$R"/fiber-"$ticket"-"$1"-report.md)
+    else
+        report_srcs=("$R"/inbox/*-"$ticket"-*.md
+                     "$R"/inbox/read/*-"$ticket"-*.md
+                     "$R"/fiber-"$ticket"-report.md)
+    fi
+}
+# stamp_answered SKIP_RE: mark the newest of report_srcs as answered, skipping
+# paths that match the extended regex SKIP_RE (empty skips nothing).
+stamp_answered() {
+    local skip=${1:-'^$'} answered
+    answered=$(ls -t "${report_srcs[@]}" 2>/dev/null \
+                 | grep -v '/[a-z-]*session-[0-9a-f]\{8\}-' \
+                 | grep -v -e '-ruling-' -e '-grant-' | grep -Ev -e "$skip" | head -1)
+    if [ -n "$answered" ]; then
+        printf '\n<!-- answers-report: %s -->\n' "$(basename "$answered")" >> "$dest"
+        echo "answers: $(basename "$answered")"
+        # And move it out of the unread pile, because nothing else ever did. By
+        # 2026-11-06 run/inbox/ held 49 files, 26 of them long answered, so the
+        # count meant nothing and the live asks were invisible inside it -- which
+        # is how #4250 sat blocked for five hours with its report in plain sight.
+        # The glob above already searches read/, so a moved report still stamps.
+        #
+        # Only an inbox file moves. run/fiber-<n>-report.md is the path a Mac lane
+        # writes its report to and rewrites on its next report, so it is the lane's
+        # file, not a message in my pile -- filing it would move a file out from
+        # under its writer to clear a pile it was never in.
+        case "$answered" in
+          */inbox/read/*) : ;;
+          */inbox/*) mkdir -p "$R/inbox/read" && mv "$answered" "$R/inbox/read/" \
+               && echo "filed: $(basename "$answered") -> run/inbox/read/" ;;
+          *) : ;;
+        esac
+    else
+        echo "answers: no report found for $2 — lanecheck falls back to mtime" >&2
+    fi
+}
+if [ "$all_splits" = 0 ]; then
+    lane_srcs "$split"
+    stamp_answered "" "$ticket"
 else
-    echo "answers: no report found for $ticket — lanecheck falls back to mtime" >&2
-fi
-
-# The roster's last line for this ticket is the live lane: a relaunch appends,
-# never rewrites, so reading the last one and not the first is what keeps a
-# ruling off a retired session.
-lane=$(awk -F'\t' -v t="$ticket" '$2 == t { h = $3; s = $4; j = $5 } END { print h "\t" s "\t" j }' "$R/roster")
-lanehost=$(printf '%s' "$lane" | cut -f1)
-lanesess=$(printf '%s' "$lane" | cut -f2)
-# Column 5 is the delegate session id, which is how a muse lane is woken (see
-# the muse branch of the BLIND advice below). Lines written before that column
-# existed leave it empty, so the advice checks before printing a command.
-lanejid=$(printf '%s' "$lane" | cut -f3)
-
-case "${INBOX_HOST:-$lanehost}" in
-    mac)
-        # Column 5 holds a delegate id for a muse/maclaunch lane and a Claude
-        # --bg id for a bglaunch lane, so only the store's list tells them
-        # apart. A failed list is loud (switchyard #1865), not read as "not a
-        # delegate session"; treating every mac lane as Claude sent #4272 and
-        # #4273's rulings to a SendMessage address that does not exist (#1069).
-        if [ -n "$lanejid" ]; then
-            delegate_bin=${FW_DELEGATE:-$HOME/.local/bin/delegate}
-            delegate_command=$delegate_bin
-            case "$delegate_bin" in
-                */*) : ;;
-                *) delegate_command=$(command -v "$delegate_bin" 2>/dev/null || true) ;;
-            esac
-            if [ -z "$delegate_command" ] || [ ! -x "$delegate_command" ]; then
-                echo "delegate lookup failed: binary '$delegate_bin' is missing or not executable; delegate session list lookup could not run." >&2
-                echo "  the archive copy above is the durable record; resolve delivery manually." >&2
-                exit 3
-            fi
-
-            lookup_output=$("$delegate_bin" session list 2>&1)
-            lookup_rc=$?
-            if [ "$lookup_rc" -ne 0 ]; then
-                echo "delegate lookup failed: delegate session list failed (exit $lookup_rc): $lookup_output" >&2
-                echo "  the archive copy above is the durable record; resolve delivery manually." >&2
-                exit 3
-            fi
-
-            if printf '%s\n' "$lookup_output" | awk -v id="$lanejid" 'index($0, id " ") == 1 { found = 1 } END { exit !found }'; then
-                deliver_session_ruling mac "" "$lanejid" "$dest" "$lanesess"
-                delivery_rc=$?
-                if [ "$delivery_rc" -eq 0 ]; then
-                    exit 0
-                fi
-                echo "  a mac lane has no lane-inbox to fall back to. Resolve delivery manually and say so." >&2
-                exit 3
-            fi
+    split_re=$(printf '%s' "$lane_lines" | awk -F'\t' '$1 != "" && !seen[$1]++ { print $1 }' \
+                 | sed 's/\./\\./g' | paste -sd'|' -)
+    for l_key in "${t_keys[@]}"; do
+        lane_srcs "$l_key"
+        if [ -n "$l_key" ]; then
+            stamp_answered "" "$ticket-$l_key"
+        elif [ -n "$split_re" ]; then
+            stamp_answered "-$ticket-($split_re)-[0-9]{8}T[^/]*\$" "$ticket"
+        else
+            stamp_answered "" "$ticket"
         fi
-        echo "lane $ticket is a mac Claude session ($lanesess), which has no inbox file to deliver to." >&2
-        echo "  send it yourself: SendMessage to '$lanesess' with the ruling's text." >&2
-        echo "  the archive copy above is the durable record." >&2
-        exit 3
-        ;;
-    ''|box|muse)
-        host=roundhouse-7010-plus-1.local
-        ;;
-    *)
-        host="${INBOX_HOST:-$lanehost}"
-        ;;
-esac
-
-if [ -z "$lanehost" ]; then
-    echo "no roster line for #$ticket — assuming the box. Check bin/lanecheck." >&2
+    done
 fi
 
-# Push the ticket's run/ files to the box before the ruling that tells the lane
-# to read them. A grant, an admit or an extra written after boxlaunch.sh ran
-# exists only on this Mac, and the lane's own checks read the box: fence-grant
-# --require resolves run/ on the box (fence-grant:49, :263-272), so a granted
-# fence and an ungranted one are indistinguishable there. On 2026-11-06 that
-# cost #4250 two round-trips and ~25 minutes idle after RULING-7 granted its
-# fence -- the same failure box-push.sh's own header records against #4201.
-# Remembering to run it by hand is what failed twice, so the script runs it.
-# Advisory: a push failure is not a reason to withhold the ruling, and
-# box-push.sh exits 1 when a ticket simply has no run/ files yet.
-if [ "${FW_NO_BOX_PUSH:-}" = "" ]; then
-    push=$(bash "${FW_BOX_PUSH:-$script_dir/box-push.sh}" "$ticket" 2>&1)
-    pushrc=$?
-    if [ "$pushrc" -eq 0 ]; then
-        echo "box-push: $(printf '%s' "$push" | tail -1)"
-    else
-        echo "box-push did not run clean for #$ticket (exit $pushrc): $push" >&2
-        echo "  delivering the ruling anyway; check the lane can see any file it names." >&2
-    fi
-fi
+# deliver_lane KEY LINE: deliver the archived ruling to one lane. KEY is a split
+# label, or empty for the parent; LINE is that lane's last roster line as
+# host<TAB>session<TAB>jid. Returns what the script used to exit with for it.
+deliver_lane() {
+    local key=$1 inbox_name=$ticket
+    [ -z "$key" ] || inbox_name=$ticket-$key
+    lanehost=$(printf '%s' "$2" | cut -f1)
+    lanesess=$(printf '%s' "$2" | cut -f2)
+    # Column 5 is the delegate session id, which is how a muse lane is woken (see
+    # the muse branch of the BLIND advice below). Lines written before that column
+    # existed leave it empty, so the advice checks before printing a command.
+    lanejid=$(printf '%s' "$2" | cut -f3)
 
-# A muse lane is delivered to by `delegate session send`, not by scp into
-# lane-inbox/. The file route below is read only if a watcher happens to be
-# armed, which is why it ends in a BLIND verdict more often than a delivery;
-# a send puts the ruling in the lane's own turn and returns a disposition that
-# says so. Confirmed live on #4091 and again on #4089 (2026-11-04).
-#
-# This branch exists because its absence was emptying the archive. Delivering a
-# muse lane's ruling by hand was strictly better than this script's scp, so the
-# script got bypassed -- and with it the `cp` above, which is the only thing that
-# populates run/rulings/. On 2026-11-04 #4089 had rulings=0 in the archive with
-# four rulings actually delivered, so pending.sh's RULED column, whose whole job
-# is telling a lane working on an answer from one still waiting, read `-` for
-# every ticket I had answered. The fix is to make the tool's delivery as good as
-# the hand route rather than to resolve to stop using the hand route.
-#
-# One route, not both: the lane brief has lanes act on an in-turn message and
-# drain lane-inbox/ at turn start, so delivering twice makes a lane act on one
-# ruling twice. The scp is the fallback for when the send fails.
-if [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
-    deliver_session_ruling muse "$host" "$lanejid" "$dest" "$lanesess"
-    delivery_rc=$?
-    if [ "$delivery_rc" -eq 0 ]; then
-        exit 0
-    elif [ "$delivery_rc" -eq 2 ]; then
-        exit 3
-    fi
-    echo "  falling back to the lane-inbox file route after the initial send failed; its BLIND verdict below is the real one." >&2
-fi
 
-if fw_box_is_local; then
-    box_inbox="$HOME/lane-inbox/$ticket"
-    mkdir -p "$box_inbox/read"
-    copied="$box_inbox/$base"
-    if cp -p -- "$dest" "$copied"; then copy_ok=1; else copy_ok=0; fi
-else
-    if scp -q "$dest" "$host:lane-inbox/$ticket/$base"; then copy_ok=1; else copy_ok=0; fi
-fi
-if [ "$copy_ok" = 1 ]; then
-    # A file in place is read only while the lane has an inbox-wait armed, and
-    # lanes forget to re-arm: RULING-4086-7 sat unread for an hour behind a
-    # "delivered". Ask inbox-watchers; an unknown answer counts as blind, since
-    # a false all-clear is the failure being fixed.
-    if fw_box_is_local; then
-        watch=$("${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" "$box_inbox" 2>/dev/null)
-    else
-        watch=$("${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" --host "$host" "~/lane-inbox/$ticket" 2>/dev/null)
-    fi
-    watchrc=$?
-    # Empty output only means "watched" when the check itself ran clean.
-    [ "$watchrc" -ne 0 ] && [ -z "$watch" ] && watch="WATCH-ERROR inbox-watchers exit $watchrc"
-    # An armed inbox-wait exits the moment it sees the file (it polls every
-    # 2 s on the box), so by the time inbox-watchers runs, a lane that read the
-    # ruling shows no watcher (switchyard, 2026-11-08: 4301, 4187, 4261 all
-    # read theirs behind a BLIND). A lane that read it moved the file out of
-    # the inbox, so the file gone within a few seconds is a delivery. Only a
-    # clean "not there" (test exit 1) counts; an ssh failure stays blind.
-    if [ -n "$watch" ]; then
-        for _ in 1 2 3 4; do
-            sleep 2
-            fw_box_ssh -o BatchMode=yes "$host" "test -e ~/lane-inbox/$ticket/$base" 2>/dev/null
-            if [ $? -eq 1 ]; then
-                watch=''
-                break
+    case "${INBOX_HOST:-$lanehost}" in
+        mac)
+            # Column 5 holds a delegate id for a muse/maclaunch lane and a Claude
+            # --bg id for a bglaunch lane, so only the store's list tells them
+            # apart. A failed list is loud (switchyard #1865), not read as "not a
+            # delegate session"; treating every mac lane as Claude sent #4272 and
+            # #4273's rulings to a SendMessage address that does not exist (#1069).
+            if [ -n "$lanejid" ]; then
+                delegate_bin=${FW_DELEGATE:-$HOME/.local/bin/delegate}
+                delegate_command=$delegate_bin
+                case "$delegate_bin" in
+                    */*) : ;;
+                    *) delegate_command=$(command -v "$delegate_bin" 2>/dev/null || true) ;;
+                esac
+                if [ -z "$delegate_command" ] || [ ! -x "$delegate_command" ]; then
+                    echo "delegate lookup failed: binary '$delegate_bin' is missing or not executable; delegate session list lookup could not run." >&2
+                    echo "  the archive copy above is the durable record; resolve delivery manually." >&2
+                    return 3
+                fi
+
+                lookup_output=$("$delegate_bin" session list 2>&1)
+                lookup_rc=$?
+                if [ "$lookup_rc" -ne 0 ]; then
+                    echo "delegate lookup failed: delegate session list failed (exit $lookup_rc): $lookup_output" >&2
+                    echo "  the archive copy above is the durable record; resolve delivery manually." >&2
+                    return 3
+                fi
+
+                if printf '%s\n' "$lookup_output" | awk -v id="$lanejid" 'index($0, id " ") == 1 { found = 1 } END { exit !found }'; then
+                    deliver_session_ruling mac "" "$lanejid" "$dest" "$lanesess"
+                    delivery_rc=$?
+                    if [ "$delivery_rc" -eq 0 ]; then
+                        return 0
+                    fi
+                    echo "  a mac lane has no lane-inbox to fall back to. Resolve delivery manually and say so." >&2
+                    return 3
+                fi
             fi
-        done
-    fi
-    case "$watch" in
-        '')
-            echo "delivered: $host:lane-inbox/$ticket/$base"
+            echo "lane $inbox_name is a mac Claude session ($lanesess), which has no inbox file to deliver to." >&2
+            echo "  send it yourself: SendMessage to '$lanesess' with the ruling's text." >&2
+            echo "  the archive copy above is the durable record." >&2
+            return 3
+            ;;
+        ''|box|muse)
+            host=roundhouse-7010-plus-1.local
             ;;
         *)
-            echo "BLIND $ticket — the file is in place but NOTHING IS WATCHING $host:lane-inbox/$ticket/, so the lane has NOT read this ruling." >&2
-            case "$watch" in
-                *WATCH-ERROR*) echo "  watcher state is unknown ($watch); treated as blind." >&2 ;;
-                *) echo "  $watch" >&2 ;;
-            esac
-            # No armed watcher has two causes that want opposite actions: a lane
-            # mid-turn drains its inbox at turn start and re-arms at the end, so
-            # it has no watcher while it works and will read this at its next
-            # turn start; a lane that stopped without re-arming never will. The
-            # drain age separates them cheaply, and the verdict stays BLIND
-            # either way, because a false all-clear is the failure being fixed.
-            #
-            # A muse lane is not a Claude session, so it never appears in
-            # `claude agents --json` and that probe called every one of them
-            # unknown-so-stopped. Its state lives in `delegate session list`,
-            # which also separates a case the Claude probe cannot see: `dead`
-            # wants a relaunch, where `idle` wants a send.
-            if [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
-                sess_status=$(fw_box_ssh -o BatchMode=yes "$host" "delegate session list --json" 2>/dev/null </dev/null | python3 -I -c 'import json,sys
+            host="${INBOX_HOST:-$lanehost}"
+            ;;
+    esac
+
+    if [ -z "$lanehost" ]; then
+        echo "no roster line for #$inbox_name — assuming the box. Check bin/lanecheck." >&2
+    fi
+
+    # Push the ticket's run/ files to the box before the ruling that tells the lane
+    # to read them. A grant, an admit or an extra written after boxlaunch.sh ran
+    # exists only on this Mac, and the lane's own checks read the box: fence-grant
+    # --require resolves run/ on the box (fence-grant:49, :263-272), so a granted
+    # fence and an ungranted one are indistinguishable there. On 2026-11-06 that
+    # cost #4250 two round-trips and ~25 minutes idle after RULING-7 granted its
+    # fence -- the same failure box-push.sh's own header records against #4201.
+    # Remembering to run it by hand is what failed twice, so the script runs it.
+    # Advisory: a push failure is not a reason to withhold the ruling, and
+    # box-push.sh exits 1 when a ticket simply has no run/ files yet. It pushes
+    # the whole ticket's files, splits' included, so it runs once per ruling.
+    if [ "${FW_NO_BOX_PUSH:-}" = "" ] && [ "$pushed" = 0 ]; then
+        pushed=1
+        push=$(bash "${FW_BOX_PUSH:-$script_dir/box-push.sh}" "$ticket" 2>&1)
+        pushrc=$?
+        if [ "$pushrc" -eq 0 ]; then
+            echo "box-push: $(printf '%s' "$push" | tail -1)"
+        else
+            echo "box-push did not run clean for #$ticket (exit $pushrc): $push" >&2
+            echo "  delivering the ruling anyway; check the lane can see any file it names." >&2
+        fi
+    fi
+
+    # A muse lane is delivered to by `delegate session send`, not by scp into
+    # lane-inbox/. The file route below is read only if a watcher happens to be
+    # armed, which is why it ends in a BLIND verdict more often than a delivery;
+    # a send puts the ruling in the lane's own turn and returns a disposition that
+    # says so. Confirmed live on #4091 and again on #4089 (2026-11-04).
+    #
+    # This branch exists because its absence was emptying the archive. Delivering a
+    # muse lane's ruling by hand was strictly better than this script's scp, so the
+    # script got bypassed -- and with it the `cp` above, which is the only thing that
+    # populates run/rulings/. On 2026-11-04 #4089 had rulings=0 in the archive with
+    # four rulings actually delivered, so pending.sh's RULED column, whose whole job
+    # is telling a lane working on an answer from one still waiting, read `-` for
+    # every ticket I had answered. The fix is to make the tool's delivery as good as
+    # the hand route rather than to resolve to stop using the hand route.
+    #
+    # One route, not both: the lane brief has lanes act on an in-turn message and
+    # drain lane-inbox/ at turn start, so delivering twice makes a lane act on one
+    # ruling twice. The scp is the fallback for when the send fails.
+    if [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
+        deliver_session_ruling muse "$host" "$lanejid" "$dest" "$lanesess"
+        delivery_rc=$?
+        if [ "$delivery_rc" -eq 0 ]; then
+            return 0
+        elif [ "$delivery_rc" -eq 2 ]; then
+            return 3
+        fi
+        echo "  falling back to the lane-inbox file route after the initial send failed; its BLIND verdict below is the real one." >&2
+    fi
+
+    if fw_box_is_local; then
+        box_inbox="$HOME/lane-inbox/$inbox_name"
+        mkdir -p "$box_inbox/read"
+        copied="$box_inbox/$base"
+        if cp -p -- "$dest" "$copied"; then copy_ok=1; else copy_ok=0; fi
+    else
+        if scp -q "$dest" "$host:lane-inbox/$inbox_name/$base"; then copy_ok=1; else copy_ok=0; fi
+    fi
+    if [ "$copy_ok" = 1 ]; then
+        # A file in place is read only while the lane has an inbox-wait armed, and
+        # lanes forget to re-arm: RULING-4086-7 sat unread for an hour behind a
+        # "delivered". Ask inbox-watchers; an unknown answer counts as blind, since
+        # a false all-clear is the failure being fixed.
+        if fw_box_is_local; then
+            watch=$("${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" "$box_inbox" 2>/dev/null)
+        else
+            watch=$("${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" --host "$host" "~/lane-inbox/$inbox_name" 2>/dev/null)
+        fi
+        watchrc=$?
+        # Empty output only means "watched" when the check itself ran clean.
+        [ "$watchrc" -ne 0 ] && [ -z "$watch" ] && watch="WATCH-ERROR inbox-watchers exit $watchrc"
+        # An armed inbox-wait exits the moment it sees the file (it polls every
+        # 2 s on the box), so by the time inbox-watchers runs, a lane that read the
+        # ruling shows no watcher (switchyard, 2026-11-08: 4301, 4187, 4261 all
+        # read theirs behind a BLIND). A lane that read it moved the file out of
+        # the inbox, so the file gone within a few seconds is a delivery. Only a
+        # clean "not there" (test exit 1) counts; an ssh failure stays blind.
+        if [ -n "$watch" ]; then
+            for _ in 1 2 3 4; do
+                sleep 2
+                fw_box_ssh -o BatchMode=yes "$host" "test -e ~/lane-inbox/$inbox_name/$base" 2>/dev/null
+                if [ $? -eq 1 ]; then
+                    watch=''
+                    break
+                fi
+            done
+        fi
+        case "$watch" in
+            '')
+                echo "delivered: $host:lane-inbox/$inbox_name/$base"
+                ;;
+            *)
+                echo "BLIND $inbox_name — the file is in place but NOTHING IS WATCHING $host:lane-inbox/$inbox_name/, so the lane has NOT read this ruling." >&2
+                case "$watch" in
+                    *WATCH-ERROR*) echo "  watcher state is unknown ($watch); treated as blind." >&2 ;;
+                    *) echo "  $watch" >&2 ;;
+                esac
+                # No armed watcher has two causes that want opposite actions: a lane
+                # mid-turn drains its inbox at turn start and re-arms at the end, so
+                # it has no watcher while it works and will read this at its next
+                # turn start; a lane that stopped without re-arming never will. The
+                # drain age separates them cheaply, and the verdict stays BLIND
+                # either way, because a false all-clear is the failure being fixed.
+                #
+                # A muse lane is not a Claude session, so it never appears in
+                # `claude agents --json` and that probe called every one of them
+                # unknown-so-stopped. Its state lives in `delegate session list`,
+                # which also separates a case the Claude probe cannot see: `dead`
+                # wants a relaunch, where `idle` wants a send.
+                if [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
+                    sess_status=$(fw_box_ssh -o BatchMode=yes "$host" "delegate session list --json" 2>/dev/null </dev/null | python3 -I -c 'import json,sys
 try:
     data = json.load(sys.stdin)
 except Exception:
@@ -474,19 +611,19 @@ for s in (data.get("sessions") or []) if isinstance(data, dict) else []:
         st = s.get("status", "")
         print("busy" if st == "running" else st)
         break' "$lanejid" 2>/dev/null)
-            else
-                claude_agents_ssh=${BOX_SSH:-${FW_SSH:-}}
-                if [ -z "$claude_agents_ssh" ]; then
-                    if [ "$(uname -s)" = Darwin ]; then
-                        claude_agents_ssh=ssh
-                    else
-                        claude_agents_ssh=${FW_BOX_LOCAL:-$script_dir/box-local.sh}
+                else
+                    claude_agents_ssh=${BOX_SSH:-${FW_SSH:-}}
+                    if [ -z "$claude_agents_ssh" ]; then
+                        if [ "$(uname -s)" = Darwin ]; then
+                            claude_agents_ssh=ssh
+                        else
+                            claude_agents_ssh=${FW_BOX_LOCAL:-$script_dir/box-local.sh}
+                        fi
                     fi
-                fi
-                if sess_json=$(bash "$script_dir/claude-agents-timeout" \
-                    "${FW_CLAUDE_AGENTS_TIMEOUT:-30}" "$claude_agents_ssh" \
-                    -o BatchMode=yes "$host" "claude agents --json" </dev/null 2>/dev/null); then
-                    sess_status=$(printf '%s\n' "$sess_json" | python3 -I -c 'import json,sys
+                    if sess_json=$(bash "$script_dir/claude-agents-timeout" \
+                        "${FW_CLAUDE_AGENTS_TIMEOUT:-30}" "$claude_agents_ssh" \
+                        -o BatchMode=yes "$host" "claude agents --json" </dev/null 2>/dev/null); then
+                        sess_status=$(printf '%s\n' "$sess_json" | python3 -I -c 'import json,sys
 try:
     data = json.load(sys.stdin)
 except Exception:
@@ -497,44 +634,58 @@ for a in data:
     if isinstance(a, dict) and a.get("name") == sys.argv[1]:
         print(a.get("status", ""))
         break' "$lanesess" 2>/dev/null)
-                else
-                    sess_status=''
+                    else
+                        sess_status=''
+                    fi
                 fi
-            fi
-            case "$sess_status" in
-                busy)
-                    echo "  MID-TURN: $lanesess is busy, so it is working and drains its inbox at the start of its next turn. Wake it only if it must act before that turn ends." >&2 ;;
-                idle)
-                    echo "  STOPPED: $lanesess is idle with nothing armed, so this file sits unread until you wake it." >&2 ;;
-                dead)
-                    echo "  DEAD: delegate session $lanejid is dead, so no send reaches it. Relaunch the lane and fold this ruling into the brief; a send would fail silently." >&2 ;;
-                *)
-                    echo "  session status unknown ($lanesess not in \`claude agents --json\`): treat it as stopped and wake it." >&2 ;;
-            esac
-            # A muse lane holds no SendMessage tool and its session name is not a
-            # reachable agent, so the advice that works there is the one that
-            # wakes it: `delegate session send`, run on the box. Confirmed live
-            # on #4091 (session 0be7d5ba, 2026-11-03): piping the ruling in
-            # returned disposition "started" and the lane took a fresh turn with
-            # its context intact.
-            if [ "$sess_status" = busy ]; then
-                : # a busy lane needs no wake route: it reads the file itself
-            elif [ "$sess_status" = dead ]; then
-                : # the DEAD line above already says what to do; a send is not it
-            elif [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
-                if fw_box_is_local; then
-                    echo "  wake it: delegate session send $lanejid - --json < $dest" >&2
+                case "$sess_status" in
+                    busy)
+                        echo "  MID-TURN: $lanesess is busy, so it is working and drains its inbox at the start of its next turn. Wake it only if it must act before that turn ends." >&2 ;;
+                    idle)
+                        echo "  STOPPED: $lanesess is idle with nothing armed, so this file sits unread until you wake it." >&2 ;;
+                    dead)
+                        echo "  DEAD: delegate session $lanejid is dead, so no send reaches it. Relaunch the lane and fold this ruling into the brief; a send would fail silently." >&2 ;;
+                    *)
+                        echo "  session status unknown ($lanesess not in \`claude agents --json\`): treat it as stopped and wake it." >&2 ;;
+                esac
+                # A muse lane holds no SendMessage tool and its session name is not a
+                # reachable agent, so the advice that works there is the one that
+                # wakes it: `delegate session send`, run on the box. Confirmed live
+                # on #4091 (session 0be7d5ba, 2026-11-03): piping the ruling in
+                # returned disposition "started" and the lane took a fresh turn with
+                # its context intact.
+                if [ "$sess_status" = busy ]; then
+                    : # a busy lane needs no wake route: it reads the file itself
+                elif [ "$sess_status" = dead ]; then
+                    : # the DEAD line above already says what to do; a send is not it
+                elif [ "$lanehost" = muse ] && [ -n "$lanejid" ]; then
+                    if fw_box_is_local; then
+                        echo "  wake it: delegate session send $lanejid - --json < $dest" >&2
+                    else
+                        echo "  wake it: ssh -o BatchMode=yes $host \"delegate session send $lanejid - --json\" < $dest" >&2
+                    fi
+                    echo "  (a muse lane has no SendMessage. Do not relaunch: that starts a second session on the ticket.)" >&2
                 else
-                    echo "  wake it: ssh -o BatchMode=yes $host \"delegate session send $lanejid - --json\" < $dest" >&2
+                    echo "  deliver it by SendMessage to '$lanesess' with the ruling's text. The archive copy above stands." >&2
                 fi
-                echo "  (a muse lane has no SendMessage. Do not relaunch: that starts a second session on the ticket.)" >&2
-            else
-                echo "  deliver it by SendMessage to '$lanesess' with the ruling's text. The archive copy above stands." >&2
-            fi
-            exit 4
-            ;;
-    esac
-else
-    echo "DELIVERY FAILED to $host:lane-inbox/$ticket/ — the archive copy stands" >&2
-    exit 1
-fi
+                return 4
+                ;;
+        esac
+    else
+        echo "DELIVERY FAILED to $host:lane-inbox/$inbox_name/ — the archive copy stands" >&2
+        return 1
+    fi
+}
+
+# Each lane is delivered on its own, and the exit is the worst of them, so a
+# split that went BLIND is not hidden behind a parent that was delivered. With
+# one lane the exit is that lane's, as it always was.
+pushed=0
+final_rc=0
+for i in "${!t_keys[@]}"; do
+    [ -z "${t_keys[$i]}" ] || echo "lane: $ticket-${t_keys[$i]} (split)"
+    deliver_lane "${t_keys[$i]}" "$(lane_last "${t_keys[$i]}")"
+    lane_rc=$?
+    [ "$lane_rc" -le "$final_rc" ] || final_rc=$lane_rc
+done
+exit "$final_rc"

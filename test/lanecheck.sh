@@ -2238,4 +2238,84 @@ else
 fi
 printf '[]' > "$T/cagents"
 
+
+# Split sub-lanes (#2355). A split shares its parent's roster ticket; its box
+# session is fiber-<n>-<label>[-<phase>]-<hex8>, it sends as box-<n>-<label> and
+# its inbox is lane-inbox/<n>-<label>. Its report belongs to its own row: the
+# parent's row must not show the split's ask, and the remedy names --split.
+r=$(newrun split-report)
+boxlane "$r" 6001 fiber-6001-build-0123abcd
+boxlane "$r" 6001 fiber-6001-ui-build-89abcdef
+boxlane "$r" 6003 fiber-6003-build-0123abcd
+printf '[%s,%s,%s]' '{"name":"fiber-6001-build-0123abcd","state":"working","status":"busy"}' \
+  '{"name":"fiber-6001-ui-build-89abcdef","state":"working","status":"busy"}' \
+  '{"name":"fiber-6003-build-0123abcd","state":"working","status":"busy"}' > "$T/cagents"
+: > "$T/pending"; : > "$T/asking"; : > "$T/prs"
+mkdir -p "$r/inbox/read"
+printf '# 6001-ui report\n\nSTATUS: BLOCKED split needs a ruling.\n' \
+  > "$r/inbox/read/box-box-6001-ui-20261104T120000Z-1-1.md"
+age_file "$r/inbox/read/box-box-6001-ui-20261104T120000Z-1-1.md" 10
+rep "$r" 6003 'STATUS: BLOCKED parent-only needs a ruling.'
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+split_row=$(printf '%s\n' "$out" | grep '^LIVE 6001 box fiber-6001-ui-build-89abcdef')
+parent_row=$(printf '%s\n' "$out" | grep '^LIVE 6001 box fiber-6001-build-0123abcd')
+only_row=$(printf '%s\n' "$out" | grep '^LIVE 6003 box fiber-6003-build-0123abcd')
+if printf '%s' "$split_row" | grep -q 'ASK-OPEN it reported "STATUS: BLOCKED split needs a ruling."' \
+   && printf '%s' "$split_row" | grep -q 'box-box-6001-ui-20261104T120000Z-1-1.md' \
+   && printf '%s' "$split_row" | grep -qF 'bash bin/ruled.sh 6001 <file> --split ui`' \
+   && [ -n "$parent_row" ] && ! printf '%s' "$parent_row" | grep -q 'ASK-OPEN'; then
+  ok a-split-report-is-attributed-to-the-split
+else
+  fail "a-split-report-is-attributed-to-the-split ($out)"
+fi
+if printf '%s' "$only_row" | grep -q 'ASK-OPEN it reported "STATUS: BLOCKED parent-only needs a ruling."' \
+   && printf '%s' "$only_row" | grep -qF 'bash bin/ruled.sh 6003 <file>`' \
+   && ! printf '%s' "$out" | grep -q 'ruled.sh 6003 <file> --split'; then
+  ok a-parent-only-ticket-is-unaffected-by-splits
+else
+  fail "a-parent-only-ticket-is-unaffected-by-splits ($out)"
+fi
+
+# The split's run/fiber-<n>-<label>-report.md is the split's, not the parent's.
+r=$(newrun split-report-file)
+boxlane "$r" 6004 fiber-6004-build-0123abcd
+boxlane "$r" 6004 fiber-6004-ui-89abcdef
+printf '[%s,%s]' '{"name":"fiber-6004-build-0123abcd","state":"working","status":"busy"}' \
+  '{"name":"fiber-6004-ui-89abcdef","state":"working","status":"busy"}' > "$T/cagents"
+printf 'STATUS: BLOCKED split file ask.\n' > "$r/fiber-6004-ui-report.md"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+if printf '%s\n' "$out" | grep '^LIVE 6004 box fiber-6004-ui-89abcdef' | grep -q 'ASK-OPEN.*split file ask' \
+   && ! printf '%s\n' "$out" | grep '^LIVE 6004 box fiber-6004-build-0123abcd' | grep -q 'ASK-OPEN'; then
+  ok a-split-report-file-is-attributed-to-the-split
+else
+  fail "a-split-report-file-is-attributed-to-the-split ($out)"
+fi
+
+# lanecheck watches the split's own inbox and pairs its unread mail with the
+# split's row, not the parent's.
+cat > "$T/stub/split-watchers" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$STUBD/split-watchers.log"
+echo 'NO-WATCHER ~/lane-inbox/6002-ui unread=2'
+EOF
+chmod +x "$T/stub/split-watchers"
+: > "$T/split-watchers.log"
+r=$(newrun split-inbox)
+boxlane "$r" 6002 fiber-6002-build-0123abcd
+boxlane "$r" 6002 fiber-6002-ui-build-89abcdef
+printf '[%s,%s]' '{"name":"fiber-6002-build-0123abcd","state":"working","status":"busy"}' \
+  '{"name":"fiber-6002-ui-build-89abcdef","state":"working","status":"busy"}' > "$T/cagents"
+out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 FW_INBOX_WATCHERS=$T/stub/split-watchers bash "$BIN/lanecheck" 2>&1)
+# The tilde is the literal path inbox-watchers is handed, not one to expand.
+# shellcheck disable=SC2088
+if grep -qF '~/lane-inbox/6002-ui' "$T/split-watchers.log" \
+   && grep -qF '~/lane-inbox/6002 ' "$T/split-watchers.log" \
+   && printf '%s\n' "$out" | grep '^LIVE 6002 box fiber-6002-ui-build-89abcdef' | grep -q 'BLIND-INBOX 2 unread' \
+   && ! printf '%s\n' "$out" | grep '^LIVE 6002 box fiber-6002-build-0123abcd' | grep -q 'BLIND-INBOX'; then
+  ok a-split-inbox-is-watched-and-paired-with-the-split
+else
+  fail "a-split-inbox-is-watched-and-paired-with-the-split ($out; $(cat "$T/split-watchers.log"))"
+fi
+printf '[]' > "$T/cagents"
+
 exit "$rc"

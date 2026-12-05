@@ -1195,10 +1195,23 @@ run_claude_agents "$tmp/box.json" "$tmp/box.err" \
 # inbox-watchers, the one primitive ruled.sh also uses, so the two cannot drift
 # apart; it prints NO-WATCHER only for an inbox with no watcher, and the report
 # below pairs that with the live lanes. One ssh, for every box ticket at once.
+#
+# A split sub-lane (#2355) shares its parent's roster ticket and has its own
+# inbox, lane-inbox/<n>-<label>; fw_session_split reads the label from its box
+# session name. lane-keys.tsv carries that ticket, session and inbox name to the
+# report below, so a split's inbox and reports pair with the split's row.
+# shellcheck disable=SC1091
+. "$script_dir/lib/fw-lib.sh"
+: >"$tmp/lane-keys.tsv"
+while IFS=$'\t' read -r t h s; do
+  k=$(fw_session_split "$t" "$h" "$s")
+  [ -z "$k" ] || printf '%s\t%s\t%s\n' "$t" "$s" "$t-$k" >>"$tmp/lane-keys.tsv"
+done < <(awk -F'\t' '$3 == "box" && $2 != "" { print $2 "\t" $3 "\t" $4 }' "$roster")
 inbox_dirs=()
 while IFS= read -r t; do
   if [ "$FW_LOCAL_BOX" = 1 ]; then inbox_dirs+=("$HOME/lane-inbox/$t"); else inbox_dirs+=("~/lane-inbox/$t"); fi
-done < <(awk -F'\t' '($3 == "box" || $3 == "muse") && $2 != "" { print $2 }' "$roster" | sort -u)
+done < <({ awk -F'\t' '($3 == "box" || $3 == "muse") && $2 != "" { print $2 }' "$roster"
+           cut -f3 "$tmp/lane-keys.tsv"; } | sort -u)
 if [ "${#inbox_dirs[@]}" -gt 0 ]; then
   if [ "$FW_LOCAL_BOX" = 1 ]; then
     "${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" "${inbox_dirs[@]}" >"$tmp/inbox.txt" 2>/dev/null
@@ -1470,6 +1483,13 @@ report_names = {}
 # the same status precedence below rather than getting a branch of its own.
 # Inbox messages are named `box-<n>-…` from a box lane and `lane-<n>-…` from a
 # Mac lane that does send (#1958); both prefixes must match below.
+#
+# `reported` and `inbox_reports` are keyed by lane, not ticket (#2355). A split
+# sub-lane sends as box-<n>-<label>, so its messages are named
+# box-<n>-<label>-<stamp>-… (box-box-… once pulled), and writes
+# fiber-<n>-<label>-report.md. Both key on <n>-<label>, the split's inbox name,
+# so a split's report is never read as its parent's. `report_names` stays keyed
+# by ticket: a ruling comment that names any lane's report is about that report.
 _srcs = [
     (glob.glob(os.path.join(R, "inbox", "*.md")), True),
     (glob.glob(os.path.join(R, "inbox", "read", "*.md")), True),
@@ -1478,8 +1498,9 @@ _srcs = [
 for _d, _is_inbox in _srcs:
     for p in _d:
         base = os.path.basename(p)
-        m = (re.match(r"^(?:lane|[a-z]+-[a-z]+|box)-(\d{3,5})-", base)
-             or re.match(r"^fiber-(\d{3,5})-report\.md$", base))
+        m = (re.match(r"^(?:box-)?box-(\d{3,5})-([A-Za-z0-9][A-Za-z0-9._-]*?)-\d{8}T\d{6}Z-", base)
+             or re.match(r"^(?:lane|[a-z]+-[a-z]+|box)-(\d{3,5})-()", base)
+             or re.match(r"^fiber-(\d{3,5})-(?:([A-Za-z0-9][A-Za-z0-9._-]*)-)?report\.md$", base))
         if not m:
             continue
         try:
@@ -1489,9 +1510,10 @@ for _d, _is_inbox in _srcs:
             continue
         t = m.group(1)
         report_names.setdefault(t, set()).add(base)
+        t_lane = t + "-" + m.group(2) if m.group(2) else t
         if _is_inbox:
-            inbox_reports.setdefault(t, []).append((when, text))
-        if t in reported and reported[t][0] >= when:
+            inbox_reports.setdefault(t_lane, []).append((when, text))
+        if t_lane in reported and reported[t_lane][0] >= when:
             continue
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         # Same precedence as bin/pending.sh: the last STATUS line, else the
@@ -1534,7 +1556,7 @@ for _d, _is_inbox in _srcs:
         # absolute path, not one relative to the flywheel dir: a relative path
         # is only true for a reader standing in that directory, and the row is
         # also read from a sandbox and over ssh.
-        reported[t] = (when, " ".join(status.split())[:110], wants,
+        reported[t_lane] = (when, " ".join(status.split())[:110], wants,
                        os.path.basename(p), os.path.abspath(p), text)
 
 # Two facts about a ticket's rulings, because one of them is not enough.
@@ -2199,6 +2221,17 @@ for host, err, f in (("mac", mac_err, "mac.err"), ("box", box_err, "box.err"),
         reason = timeout_reason or (stderr[0] if stderr else err)
         print(f"UNKNOWN {host} — cannot list sessions: {reason}")
 
+# (ticket, session) -> inbox name for a split's roster line, written by the shell
+# above with fw_session_split; every other line's inbox name is its ticket.
+split_inbox = {}
+try:
+    for line in open(os.path.join(tmp, "lane-keys.tsv")):
+        p = line.rstrip("\n").split("\t")
+        if len(p) == 3:
+            split_inbox[(p[0], p[1])] = p[2]
+except OSError:
+    pass
+
 # `NO-WATCHER ~/lane-inbox/<ticket> unread=<n>` lines from inbox-watchers. Absent
 # file or failed ssh (WATCH-ERROR) means no pairing rather than a false all-clear,
 # so start empty; only unread > 0 is blind, an empty unwatched inbox is fine.
@@ -2349,6 +2382,11 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         sendline = ("`" + onbox(f"session send {jid} -", msg=True, where=store) + "`"
                     if deleg else f"SendMessage to '{sess}'")
         lane_record = lane_state(lane_key(n, host, sess, jid))
+        # The inbox and reports this row owns: its ticket, or <n>-<label> for a
+        # split, whose rulings go out with ruled.sh's --split.
+        inbox_name = split_inbox.get((n, sess), n)
+        ruled_cmd = f"bash bin/ruled.sh {n} <file>" + (
+            f" --split {inbox_name[len(n) + 1:]}" if inbox_name != n else "")
         processes, ps_ok = process_hosts[store]
         roots = root_pids(processes, (jid, sess), explicit_roots)
         tree_known = ps_ok and any(pid in processes for pid in roots)
@@ -2443,8 +2481,8 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         # a Claude session: it has no SendMessage address, and once it reports
         # idle or completed it never polls again, so unread mail there waits on
         # a relaunch. On 2026-11-04 #4077 and #3899 both sat that way.
-        if (host == "box" or deleg == "box") and n in inbox:
-            unread = inbox[n]
+        if (host == "box" or deleg == "box") and inbox_name in inbox:
+            unread = inbox[inbox_name]
             if unread > 0:
                 # A muse lane has no SendMessage address, but it is not
                 # unreachable: `delegate session send <full-uuid> -` takes a
@@ -2480,7 +2518,7 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         # something on this lane is waiting on a ruling even though the lane
         # itself is working.
         lane_started = launched(ts)
-        rep = reported.get(n)
+        rep = reported.get(inbox_name)
         fresh = rep and (lane_started is None or rep[0] >= lane_started - 60)
         # Which report the rulings say they answered, when any of this ticket's
         # rulings says so at all. A ticket whose rulings are all older than
@@ -2507,7 +2545,7 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
             and newest_lane is not None and newest_lane[0] > lane_started)
         if open_ask:
             blind += (f"  ASK-OPEN it reported \"{rep[1]}\" and {why} — read "
-                      f"{rep[4]}, then `bash bin/ruled.sh {n} <file>`. The lane "
+                      f"{rep[4]}, then `{ruled_cmd}`. The lane "
                       f"is working, so this is not a stall: part of its work is "
                       f"waiting on me")
         jobq = asking.get(n)
@@ -2596,7 +2634,7 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
               and tree_known and terminal == "completed" and last_turn_id):
             answers_to_resend = missed_answers(n, turn_started_ms, turn_ended_ms,
                                                 user_messages, assistant_messages,
-                                                inbox_reports.get(n, []))
+                                                inbox_reports.get(inbox_name, []))
             if answers_to_resend:
                 _, answer_id, answer_path, answer_text = answers_to_resend[0]
                 # This stable basename is persisted in lane_record.handled beyond
@@ -2752,7 +2790,7 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
                           f"no active turn because it reported \"{rep[1]}\" and ended its "
                           f"turn, and {why}{unknown}: it "
                           f"is waiting on me, not stalled, so do not retire it. Rule it and "
-                          f"deliver with `bash bin/ruled.sh {n} <file>`, which archives the "
+                          f"deliver with `{ruled_cmd}`, which archives the "
                           f"ruling and wakes the lane in one step")
                 else:
                     settled = ("" if not fresh or not rep[2] else
