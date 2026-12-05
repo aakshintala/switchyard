@@ -21,13 +21,19 @@
 # write_gate_script() from lib/gate-script.sh. Neither is copied here.
 # A gate that exits 75 tested nothing (a cargo-slot wait limit): tkt-gate prints
 # RETRY rc=75 with the command to rerun and exits 75, not FAIL.
+# A role (never a lane) records a ruling that settles a stop-list path with
+# stop-ok: state key stop_ok.<path> holds "<ruling comment URL> <sha256>". The
+# hash covers the sorted cargo_dependency_names output for a Cargo.toml and the
+# file's bytes otherwise; a later run skips that stop while the hash matches.
 # Usage: tkt-gate <state> [--expect-head <sha>] [--checks-only | --from-job <job id>]
+#        tkt-gate <state> stop-ok <path> <ruling comment URL>
 # Tools: TKT_BIN holds plan-gate (default ~/.agents/bin); tkt-state and lib/
 # sit next to this script. The gate runs with the worktree as its directory.
 set -euo pipefail
 
 usage() {
   echo "usage: tkt-gate <state> [--expect-head <sha>] [--checks-only | --from-job <job id>]" >&2
+  echo "       tkt-gate <state> stop-ok <path> <ruling comment URL>" >&2
   exit 2
 }
 
@@ -38,6 +44,14 @@ shift
 expect_head=""
 checks_only=0
 from_job=""
+stop_ok_path=""
+stop_ok_url=""
+if [ "${1:-}" = stop-ok ]; then
+  [ $# -eq 3 ] && [ -n "$2" ] && [ -n "$3" ] || usage
+  stop_ok_path="$2"
+  stop_ok_url="$3"
+  shift 3
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --expect-head) [ $# -ge 2 ] && [ -n "$2" ] || usage; expect_head="$2"; shift 2 ;;
@@ -121,6 +135,13 @@ if [ ! -r "$pr_body_lib" ]; then
 fi
 # shellcheck disable=SC1090
 . "$pr_body_lib"
+ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
+if [ ! -r "$ruling_comment_lib" ]; then
+  echo "tkt-gate: cannot read shared lib: $ruling_comment_lib" >&2
+  exit 2
+fi
+# shellcheck disable=SC1090
+. "$ruling_comment_lib"
 bin_dir="${TKT_BIN:-$HOME/.agents/bin}"
 plangate="$bin_dir/plan-gate"
 
@@ -235,6 +256,97 @@ from_job_pass() {
   gate_word="PASS"
 }
 
+cargo_dependency_names() {
+  awk '
+    function clean_key(key, quote) {
+      sub(/^[[:space:]]*/, "", key)
+      sub(/[[:space:]]*$/, "", key)
+      if (substr(key, 1, 1) == "\"" || substr(key, 1, 1) == "\047") {
+        quote = substr(key, 1, 1)
+        if (substr(key, length(key), 1) == quote) key = substr(key, 2, length(key) - 2)
+      }
+      return key
+    }
+    # A dotted key such as serde.workspace = true names the dependency serde.
+    function first_segment(key,    quote, end) {
+      sub(/^[[:space:]]*/, "", key)
+      quote = substr(key, 1, 1)
+      if (quote == "\"" || quote == "\047") {
+        end = index(substr(key, 2), quote)
+        return end ? substr(key, 1, end + 1) : key
+      }
+      end = index(key, ".")
+      return end ? substr(key, 1, end - 1) : key
+    }
+    function emit_dependency(kind, key) {
+      key = clean_key(key)
+      if (key != "") print kind "\t" key
+    }
+    function parse_table(header,    i, kind, prefix, marker, from, at, pos, rest) {
+      section = ""
+      for (i = 1; i <= 3; i++) {
+        kind = (i == 1 ? "dependencies" : i == 2 ? "dev-dependencies" : "build-dependencies")
+        if (header == kind) { section = kind; return }
+        prefix = kind "."
+        if (index(header, prefix) == 1) {
+          emit_dependency(kind, substr(header, length(prefix) + 1))
+          return
+        }
+      }
+      if (header == "workspace.dependencies") { section = header; return }
+      prefix = "workspace.dependencies."
+      if (index(header, prefix) == 1) {
+        emit_dependency("workspace.dependencies", substr(header, length(prefix) + 1))
+        return
+      }
+      if (header !~ /^target\./) return
+      for (i = 1; i <= 3; i++) {
+        kind = (i == 1 ? "dependencies" : i == 2 ? "dev-dependencies" : "build-dependencies")
+        marker = "." kind
+        pos = 0
+        from = 1
+        while (from <= length(header)) {
+          at = index(substr(header, from), marker)
+          if (!at) break
+          pos = from + at - 1
+          from = pos + length(marker)
+        }
+        if (!pos || substr(header, 1, pos - 1) !~ /^target\./) continue
+        rest = substr(header, pos + length(marker))
+        if (rest == "") { section = kind; return }
+        if (substr(rest, 1, 1) == ".") {
+          emit_dependency(kind, substr(rest, 2))
+          return
+        }
+      }
+    }
+    /^[[:space:]]*\[/ {
+      header = $0
+      sub(/^[[:space:]]*\[/, "", header)
+      sub(/\][[:space:]]*(#.*)?$/, "", header)
+      parse_table(header)
+      next
+    }
+    section != "" {
+      key = $0
+      sub(/^[[:space:]]*/, "", key)
+      if (key == "" || key ~ /^#/) next
+      eq = index(key, "=")
+      if (!eq) next
+      emit_dependency(section, first_segment(substr(key, 1, eq - 1)))
+    }
+  ' "$@"
+}
+# stop_ok_hash PATH: the sha256 a stop_ok.<path> ruling is pinned to; fails
+# when the worktree has no such file.
+stop_ok_hash() {
+  [ -f "$worktree/$1" ] || return 1
+  case "$1" in
+    Cargo.toml|*/Cargo.toml) cargo_dependency_names "$worktree/$1" | LC_ALL=C sort | shasum -a 256 ;;
+    *) shasum -a 256 <"$worktree/$1" ;;
+  esac | awk '{print $1}'
+}
+
 # emit VERDICT EXIT: write the verdict plus the digest (and the history, when
 # read) to the per-run log, print verdict plus digest, journal, and exit.
 emit() {
@@ -282,6 +394,37 @@ branch="$(tkt get branch)"
 worktree="$(tkt get worktree)"
 run="$(tkt get run)"
 mkdir -p "$run"
+
+# stop-ok: check the ruling is a member's comment on this ticket's issue or
+# PR, then pin it to the path's current content.
+stop_ok_refuse() {
+  echo "tkt-gate: stop-ok refused: $*" >&2
+  exit 2
+}
+if [ -n "$stop_ok_path" ]; then
+  case "$stop_ok_path" in
+    /*|../*|*/../*|*/..) stop_ok_refuse "path must be relative to the worktree: $stop_ok_path" ;;
+  esac
+  stop_ok_sha="$(stop_ok_hash "$stop_ok_path")" || stop_ok_refuse "no file at $worktree/$stop_ok_path"
+  pr="$(tkt get pr 2>/dev/null || true)"
+  if [[ ! "$stop_ok_url" =~ ^https://github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)#issuecomment-([0-9]+)$ ]] \
+    || [ "${BASH_REMATCH[1]}" != "$repo" ] \
+    || { [ "${BASH_REMATCH[3]}" != "$issue" ] && [ "${BASH_REMATCH[3]}" != "$pr" ]; }; then
+    stop_ok_refuse "not an issue comment URL on $repo#$issue${pr:+ or PR $pr}: $stop_ok_url"
+  fi
+  stop_ok_comment="${BASH_REMATCH[4]}"
+  ruling_comment_failure=""
+  stop_ok_tmp="$(mktemp -d "${TMPDIR:-/tmp}/tkt-gate-stop-ok.XXXXXX")"
+  if ! fetch_issue_comment "$stop_ok_comment" "$stop_ok_tmp/comment.json" "$stop_ok_tmp/comment.err" "$pr"; then
+    rm -rf "$stop_ok_tmp"
+    stop_ok_refuse "$(ruling_comment_fetch_detail "ruling comment check failed ($ruling_comment_failure): $stop_ok_url")"
+  fi
+  rm -rf "$stop_ok_tmp"
+  tkt set "stop_ok.$stop_ok_path" "$stop_ok_url $stop_ok_sha"
+  tkt journal "tkt-gate stop-ok-set path=$stop_ok_path ruling=$stop_ok_url sha256=$stop_ok_sha"
+  printf 'TKT tkt-gate STOP-OK path=%s sha256=%s\n' "$stop_ok_path" "$stop_ok_sha"
+  exit 0
+fi
 
 # The fence comes from the plan's Files, the state's fence list, or both.
 plan="$(tkt get plan 2>/dev/null || true)"
@@ -419,87 +562,6 @@ additive_only() {
   esac
   return 1
 }
-cargo_dependency_names() {
-  awk '
-    function clean_key(key, quote) {
-      sub(/^[[:space:]]*/, "", key)
-      sub(/[[:space:]]*$/, "", key)
-      if (substr(key, 1, 1) == "\"" || substr(key, 1, 1) == "\047") {
-        quote = substr(key, 1, 1)
-        if (substr(key, length(key), 1) == quote) key = substr(key, 2, length(key) - 2)
-      }
-      return key
-    }
-    # A dotted key such as serde.workspace = true names the dependency serde.
-    function first_segment(key,    quote, end) {
-      sub(/^[[:space:]]*/, "", key)
-      quote = substr(key, 1, 1)
-      if (quote == "\"" || quote == "\047") {
-        end = index(substr(key, 2), quote)
-        return end ? substr(key, 1, end + 1) : key
-      }
-      end = index(key, ".")
-      return end ? substr(key, 1, end - 1) : key
-    }
-    function emit_dependency(kind, key) {
-      key = clean_key(key)
-      if (key != "") print kind "\t" key
-    }
-    function parse_table(header,    i, kind, prefix, marker, from, at, pos, rest) {
-      section = ""
-      for (i = 1; i <= 3; i++) {
-        kind = (i == 1 ? "dependencies" : i == 2 ? "dev-dependencies" : "build-dependencies")
-        if (header == kind) { section = kind; return }
-        prefix = kind "."
-        if (index(header, prefix) == 1) {
-          emit_dependency(kind, substr(header, length(prefix) + 1))
-          return
-        }
-      }
-      if (header == "workspace.dependencies") { section = header; return }
-      prefix = "workspace.dependencies."
-      if (index(header, prefix) == 1) {
-        emit_dependency("workspace.dependencies", substr(header, length(prefix) + 1))
-        return
-      }
-      if (header !~ /^target\./) return
-      for (i = 1; i <= 3; i++) {
-        kind = (i == 1 ? "dependencies" : i == 2 ? "dev-dependencies" : "build-dependencies")
-        marker = "." kind
-        pos = 0
-        from = 1
-        while (from <= length(header)) {
-          at = index(substr(header, from), marker)
-          if (!at) break
-          pos = from + at - 1
-          from = pos + length(marker)
-        }
-        if (!pos || substr(header, 1, pos - 1) !~ /^target\./) continue
-        rest = substr(header, pos + length(marker))
-        if (rest == "") { section = kind; return }
-        if (substr(rest, 1, 1) == ".") {
-          emit_dependency(kind, substr(rest, 2))
-          return
-        }
-      }
-    }
-    /^[[:space:]]*\[/ {
-      header = $0
-      sub(/^[[:space:]]*\[/, "", header)
-      sub(/\][[:space:]]*(#.*)?$/, "", header)
-      parse_table(header)
-      next
-    }
-    section != "" {
-      key = $0
-      sub(/^[[:space:]]*/, "", key)
-      if (key == "" || key ~ /^#/) next
-      eq = index(key, "=")
-      if (!eq) next
-      emit_dependency(section, first_segment(substr(key, 1, eq - 1)))
-    }
-  ' "$@"
-}
 planned_dependency_names=""
 if [ -n "$plan" ]; then
   planned_dependency_names="$(plan_records "$plan" | awk -F '\t' '$1 == "files" || $1 == "tasks" { print $5 }')"
@@ -524,13 +586,29 @@ new_cargo_dependency() {
 
 n=0
 stop_paths=()
+stop_notes=()
+# add_stop_path PATH: stop on PATH unless stop_ok.<path> pins a ruling to its
+# current content; a stale ruling is named on the path's digest line.
+add_stop_path() {
+  local p="$1" ruled url note=""
+  if ruled="$(tkt get "stop_ok.$p" 2>/dev/null)" && [ -n "$ruled" ]; then
+    url="${ruled% *}"
+    if [ "${ruled##* }" = "$(stop_ok_hash "$p" 2>/dev/null || true)" ]; then
+      tkt journal "tkt-gate stop-ok path=$p ruling=$url"
+      return 0
+    fi
+    note=" (stop_ok ruling $url is stale: content changed)"
+  fi
+  stop_paths+=("$p")
+  stop_notes+=("$note")
+}
 outside_paths=()
 while IFS= read -r p; do
   [ -n "$p" ] || continue
   case "$p" in
     Cargo.toml|*/Cargo.toml)
       if new_cargo_dependency "$p"; then
-        stop_paths+=("$p")
+        add_stop_path "$p"
         continue
       fi
       ;;
@@ -538,7 +616,7 @@ while IFS= read -r p; do
   if covered "$p"; then continue; fi
   case "$p" in
     .github/workflows/*|scripts/check|GLOSSARY.md|docs/*.md|docs/adr/*)
-      stop_paths+=("$p")
+      add_stop_path "$p"
       continue
       ;;
   esac
@@ -547,8 +625,10 @@ while IFS= read -r p; do
 done <<<"$changed"
 if [ "${#stop_paths[@]}" -gt 0 ]; then
   digest=""
+  i=0
   for p in "${stop_paths[@]}"; do
-    digest="${digest}${digest:+$'\n'}$p — contract change: ask first"
+    digest="${digest}${digest:+$'\n'}$p — contract change: ask first${stop_notes[$i]}"
+    i=$((i + 1))
   done
   tkt set outside_plan ""
   emit "STOP-LIST n=${#stop_paths[@]}" 1

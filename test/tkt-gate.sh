@@ -1885,4 +1885,128 @@ grep -qi "warning" "$CDIR/stderr.txt" || fail "temp-write-fail warns: [$(cat "$C
 [ "$(cat "$T/pr-body")" = "Title" ] || fail "temp-write-fail leaves the PR body unchanged"
 rm -f "$T/fail-gate-body-mktemp"
 
+# --- stop-ok: a recorded ruling on a stop-list path, pinned to its content ---
+# gh api answers a comment fetch from $T/comment-<id>.json; other calls fail.
+gh() {
+  echo "gh $*" >>"$T/gh.log"
+  if [ "$1" = "api" ]; then
+    case "$2" in
+      repos/o/r/issues/comments/*)
+        f="$T/comment-${2##*/}.json"
+        [ -f "$f" ] && { cat "$f"; return 0; }
+        echo "fake gh: HTTP 404" >&2; return 1 ;;
+    esac
+  fi
+  echo "fake gh: unsupported: gh $*" >&2
+  return 2
+}
+export -f gh
+plant_comment() {
+  jq -n --arg id "$1" --arg issue "$2" --arg assoc "${3:-OWNER}" \
+    '{id: ($id | tonumber), body: "RULING-517-1: the edge stands",
+      issue_url: ("https://api.github.com/repos/o/r/issues/" + $issue),
+      html_url: ("https://github.com/o/r/issues/" + $issue + "#issuecomment-" + $id),
+      author_association: $assoc, created_at: "2026-12-01T00:00:00Z"}' \
+    >"$T/comment-$1.json" || fail "plant comment $1"
+}
+plant_comment 901 517
+plant_comment 902 999
+plant_comment 903 517 NONE
+plant_comment 904 517
+RULING_URL="https://github.com/o/r/issues/517#issuecomment-901"
+run_stop_ok() {
+  OUT="$(bash "$GATE" "$S" stop-ok "$@" 2>"$CDIR/stderr.txt")"; RC=$?
+}
+
+# A ruled new Cargo dependency skips the stop; a changed dependency set stops
+# again and names the stale ruling.
+prepare_cargo_case stop-ok-cargo
+bash "$TKT_STATE" "$S" set repo o/r || fail "stop-ok set repo"
+printf '[dependencies]\nalpha = "1"\nbeta = "2"\n' >>"$WT/Cargo.toml"
+git -C "$WT" add -- Cargo.toml
+git -C "$WT" commit -qm "add beta"
+push_branch
+run_stop_ok Cargo.toml "$RULING_URL"
+[ "$RC" -eq 0 ] || fail "stop-ok records a valid ruling (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-gate STOP-OK path=Cargo.toml *" "stop-ok record"
+value="$(bash "$TKT_STATE" "$S" get stop_ok.Cargo.toml)" || fail "stop-ok writes stop_ok.Cargo.toml"
+[ "${value%% *}" = "$RULING_URL" ] || fail "stop_ok value starts with the ruling URL: [$value]"
+[[ "${value##* }" =~ ^[0-9a-f]{64}$ ]] || fail "stop_ok value ends with a sha256: [$value]"
+run_gate
+[ "$RC" -eq 0 ] || fail "ruled Cargo dependency passes (rc=$RC): $OUT $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-gate PASS head=* log=*" "ruled Cargo dependency"
+grep -Fq "tkt-gate stop-ok path=Cargo.toml ruling=$RULING_URL" "$CDIR/tkt.journal" \
+  || fail "ruled skip journals the path and ruling: $(cat "$CDIR/tkt.journal")"
+# A version bump leaves the dependency names alone, so the ruling still holds.
+perl -pi -e 's/^beta = "2"/beta = "3"/' "$WT/Cargo.toml"
+git -C "$WT" commit -qam "bump beta"
+push_branch
+bash "$TKT_STATE" "$S" unset head >/dev/null 2>&1 || fail "stop-ok unset head"
+run_gate
+[ "$RC" -eq 0 ] || fail "version bump keeps the ruling (rc=$RC): $OUT"
+printf 'gamma = "1"\n' >>"$WT/Cargo.toml"
+git -C "$WT" commit -qam "add gamma"
+push_branch
+bash "$TKT_STATE" "$S" unset head >/dev/null 2>&1 || fail "stop-ok unset head"
+run_gate
+[ "$RC" -eq 1 ] || fail "changed dependencies stop again (rc=$RC)"
+expect_verdict "TKT tkt-gate STOP-LIST n=1 log=*" "stale Cargo ruling"
+grep -Fqx "Cargo.toml — contract change: ask first (stop_ok ruling $RULING_URL is stale: content changed)" <<<"$OUT" \
+  || fail "stale ruling is named on the path's digest line: [$OUT]"
+
+# A ruled docs file skips the stop until its bytes change.
+setup_case stop-ok-docs
+bash "$TKT_STATE" "$S" set repo o/r || fail "stop-ok docs set repo"
+write_plan
+mkdir -p "$WT/docs"
+commit_file docs/x.md "ruled docs"
+push_branch
+run_stop_ok docs/x.md "$RULING_URL"
+[ "$RC" -eq 0 ] || fail "stop-ok records a docs ruling (rc=$RC): $(cat "$CDIR/stderr.txt")"
+value="$(bash "$TKT_STATE" "$S" get stop_ok.docs/x.md)" || fail "stop-ok writes stop_ok.docs/x.md"
+[ "${value##* }" = "$(shasum -a 256 <"$WT/docs/x.md" | awk '{print $1}')" ] \
+  || fail "docs stop_ok hash covers the file bytes: [$value]"
+run_gate
+[ "$RC" -eq 0 ] || fail "ruled docs passes (rc=$RC): $OUT"
+expect_verdict "TKT tkt-gate PASS head=* log=*" "ruled docs"
+grep -Fq "tkt-gate stop-ok path=docs/x.md ruling=$RULING_URL" "$CDIR/tkt.journal" \
+  || fail "ruled docs skip journals the path and ruling"
+commit_file docs/x.md "edited docs"
+push_branch
+bash "$TKT_STATE" "$S" unset head >/dev/null 2>&1 || fail "stop-ok unset head"
+run_gate
+[ "$RC" -eq 1 ] || fail "edited ruled docs stops (rc=$RC)"
+grep -Fqx "docs/x.md — contract change: ask first (stop_ok ruling $RULING_URL is stale: content changed)" <<<"$OUT" \
+  || fail "edited docs names the stale ruling: [$OUT]"
+
+# A bad ruling URL is refused and writes no key.
+expect_stop_ok_refused() {
+  local label="$1"
+  shift
+  run_stop_ok "$@"
+  [ "$RC" -eq 2 ] || fail "stop-ok refuses $label (rc=$RC)"
+  grep -q 'tkt-gate: stop-ok' "$CDIR/stderr.txt" || fail "stop-ok $label refusal names stop-ok: $(cat "$CDIR/stderr.txt")"
+  ! bash "$TKT_STATE" "$S" get stop_ok.docs/y.md >/dev/null 2>&1 || fail "stop-ok $label writes no key"
+}
+setup_case stop-ok-bad-url
+bash "$TKT_STATE" "$S" set repo o/r || fail "stop-ok bad-url set repo"
+write_plan
+mkdir -p "$WT/docs"
+commit_file docs/y.md "docs"
+expect_stop_ok_refused "a non-comment URL" docs/y.md "https://github.com/o/r/issues/517"
+expect_stop_ok_refused "another repo" docs/y.md "https://github.com/x/r/issues/517#issuecomment-901"
+expect_stop_ok_refused "another issue" docs/y.md "https://github.com/o/r/issues/999#issuecomment-902"
+expect_stop_ok_refused "a comment on another issue" docs/y.md "https://github.com/o/r/issues/517#issuecomment-902"
+expect_stop_ok_refused "a URL naming another issue" docs/y.md "https://github.com/o/r/issues/999#issuecomment-904"
+expect_stop_ok_refused "a non-member author" docs/y.md "https://github.com/o/r/issues/517#issuecomment-903"
+expect_stop_ok_refused "a missing path" docs/none.md "$RULING_URL"
+for args in "docs/y.md" "docs/y.md $RULING_URL extra"; do
+  # shellcheck disable=SC2086
+  run_stop_ok $args
+  [ "$RC" -eq 2 ] || fail "stop-ok refuses a wrong argument count [$args] (rc=$RC)"
+  grep -Fq "tkt-gate <state> stop-ok <path> <ruling comment URL>" "$CDIR/stderr.txt" \
+    || fail "stop-ok argument refusal prints usage: $(cat "$CDIR/stderr.txt")"
+done
+! bash "$TKT_STATE" "$S" get stop_ok.docs/y.md >/dev/null 2>&1 || fail "stop-ok argument refusal writes no key"
+
 echo "tkt-gate: all cases passed"
