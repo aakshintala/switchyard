@@ -125,8 +125,12 @@ rulings() {
 first_token="$(awk 'NF { print; exit }' "$file" \
   | { grep -oE "RULING-$issue-[0-9]+" || true; } | head -n 1)"
 if [ -n "$first_token" ]; then
-  holder="$({ comments | rulings; } 2>/dev/null \
-    | awk -v n="${first_token##*-}" '$2 == n { print $1 }' | sort -n | head -n 1)" || holder=""
+  found="$(comments | rulings)" || {
+    echo "post-ruling: the file names its own ruling number ($first_token), and the comments on $repo issue $issue cannot be read to check whether it is already posted; nothing posted" >&2
+    exit 2
+  }
+  holder="$(printf '%s\n' "$found" \
+    | awk -v n="${first_token##*-}" '$2 == n { print $1 }' | sort -n | head -n 1)"
   if [ -n "$holder" ]; then
     echo "post-ruling: the file names $first_token, which is already posted at $(comment_url "$holder"); do not re-post it" >&2
   else

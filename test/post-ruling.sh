@@ -457,6 +457,17 @@ grep -Fq "$DUP_URL" "$T/stderr.txt" || fail "posted own number gives the first c
 ! grep -Fq "keep the rest" "$T/stderr.txt" || fail "posted own number drops the keep-the-rest advice"
 [ -z "$(ls "$RUN")" ] || fail "posted own number writes no copy"
 
+# --- case: a first-line id whose comment lookup fails fails closed
+stage
+RUN="$T/run-ownlookup"; mkdir -p "$RUN"
+touch "$T/api-fail"
+printf 'RULING-504-5\n\nruling\n' >"$T/ruling-ownlookup.md"
+run_post 504 "$T/ruling-ownlookup.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "2" ] || fail "own number with failed lookup exits 2 (got $rc)"
+posted_nothing "own number with failed lookup"
+grep -Fq "cannot be read" "$T/stderr.txt" || fail "failed lookup says the comments cannot be read (got: $(cat "$T/stderr.txt"))"
+! grep -Fq "keep the rest" "$T/stderr.txt" || fail "failed lookup drops the keep-the-rest advice"
+
 # --- case: a body identical to an existing ruling (id aside) exits 2
 stage
 RUN="$T/run-dup"; mkdir -p "$RUN"
