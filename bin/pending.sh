@@ -27,6 +27,8 @@ while [ -L "$script_path" ]; do
     case "$link" in /*) script_path=$link;; *) script_path=$script_dir/$link;; esac
 done
 root=$(cd "$(dirname "$script_path")/.." && pwd)
+# shellcheck disable=SC1091
+. "$root/bin/lib/fw-lib.sh"
 R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
 inbox="${1:-$R/inbox}"
 read_dir="$inbox/read"
@@ -50,15 +52,29 @@ now=$(date +%s)
 # stop-report-<ticket>-<tool>-*.md (box-stop-report-... once box-inbox-pull.sh
 # moves a box one over); peers (surveyor, switchyard, flywheel) carry no ticket
 # and are skipped.
+#
+# Rows are keyed by lane, not ticket (#2360). A split sub-lane (#2355) sends as
+# box-<n>-<label>, so its messages are box-<n>-<label>-<stamp>-... (box-box-...
+# once pulled), and its row is <n>-<label>, the key bin/lanecheck uses. A label
+# that fails fw_split_label_check is not a split, and the name is read as
+# before. Keyed by ticket, a split's newer report hid its parent's or a
+# sibling's ask. The RULED column stays per ticket: the archive names rulings
+# ruling-<n>-..., with no lane in the name.
+split_re='^(box-)?box-([0-9]+)-([A-Za-z0-9][A-Za-z0-9._-]*)-[0-9]{8}T[0-9]{6}Z-'
 for f in "$read_dir"/*.md "$inbox"/*.md; do
     [ -e "$f" ] || continue
     base=$(basename "$f")
-    ticket=$(printf '%s\n' "$base" | sed -n 's/^\(box-\)\{0,1\}stop-report-\([0-9][0-9]*\)-.*/\2/p')
+    ticket=
+    if [[ $base =~ $split_re ]] \
+        && fw_split_label_check pending.sh "${BASH_REMATCH[3]}" 2>/dev/null; then
+        ticket=${BASH_REMATCH[2]}-${BASH_REMATCH[3]}
+    fi
+    [ -n "$ticket" ] || ticket=$(printf '%s\n' "$base" | sed -n 's/^\(box-\)\{0,1\}stop-report-\([0-9][0-9]*\)-.*/\2/p')
     [ -n "$ticket" ] || ticket=$(printf '%s\n' "$base" | sed -n 's/^[a-z]*-[a-z]*-\([0-9][0-9]*\)-.*/\1/p')
     [ -n "$ticket" ] || ticket=$(printf '%s\n' "$base" | sed -n 's/^box-\([0-9][0-9]*\)-.*/\1/p')
     [ -n "$ticket" ] || continue
     printf '%s\t%s\t%s\n' "$ticket" "$(file_mtime "$f")" "$f"
-done | sort -k1,1n -k2,2nr | awk -F'\t' '!seen[$1]++' > /tmp/pending-newest.$$
+done | sort -k1,1n -k1,1 -k2,2nr | awk -F'\t' '!seen[$1]++' > /tmp/pending-newest.$$
 
 rulings="$R/rulings"
 
@@ -67,7 +83,7 @@ while IFS=$'\t' read -r ticket mtime file; do
     age_min=$(( (now - mtime) / 60 ))
     # Newest ruling for this ticket, and whether it postdates the report.
     ruled='-'
-    newest=$(ls -t "$rulings"/ruling-"$ticket"-*.md 2>/dev/null | head -1)
+    newest=$(ls -t "$rulings"/ruling-"${ticket%%-*}"-*.md 2>/dev/null | head -1)
     if [ -n "$newest" ]; then
         rmtime=$(file_mtime "$newest")
         ruled="$(( (now - rmtime) / 60 ))m"
