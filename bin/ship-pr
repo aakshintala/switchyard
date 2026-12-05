@@ -168,6 +168,13 @@
 #        three strict-mode retries and the one rerun); the 3 retries are one budget
 #        shared with a merge that lost the race.
 #        SHIP_PR_INTERVAL: seconds between MERGED polls (default 5, at most 12 polls).
+#        Merge hold: with CI green and just before the merge, while
+#        ${XDG_STATE_HOME:-$HOME/.local/state}/agents/merge-hold/<owner>__<repo>
+#        exists (see merge-hold), print `merge held: <reason>` once and check
+#        again every SHIP_PR_HOLD_INTERVAL s (default 60). The hold uses only what
+#        is left of the longest-wait bound; outlasting it exits 124 without a
+#        merge. When the file is gone, ship-pr goes back through the merge, push
+#        and CI-wait steps (the head and CI are checked afresh), then merges.
 set -euo pipefail
 
 usage() {
@@ -1141,8 +1148,40 @@ lost_race_retry() {
   say "origin/main moved before the merge; merging again (retry $retries of 3)"
   return 0
 }
-# The outer loop re-enters the merge when it loses the race to origin/main,
-# sharing the 3 retries; every other path breaks out of it.
+# merge_hold_wait: while the repo's merge-hold file exists, say its reason
+# (first line) once and poll it every SHIP_PR_HOLD_INTERVAL s (default 60).
+# The hold spends only what is left of the overall bound (longest_wait less the
+# seconds this run has used); outlasting it exits 124 like a CI timeout. Returns
+# 0 after a hold cleared and 1 when there was none.
+hold_file="${XDG_STATE_HOME:-$HOME/.local/state}/agents/merge-hold/${repo%%/*}__${repo#*/}"
+hold_interval="${SHIP_PR_HOLD_INTERVAL:-60}"
+case "$hold_interval" in ''|*[!0-9]*|0) die 2 "SHIP_PR_HOLD_INTERVAL must be a positive whole number of seconds" ;; esac
+hold_said=""
+merge_hold_wait() {
+  local reason budget waited=0 step
+  [ -e "$hold_file" ] || return 1
+  budget=$((longest_wait - SECONDS))
+  while [ -e "$hold_file" ]; do
+    reason="$(head -n 1 "$hold_file" 2>/dev/null)" || reason=""
+    [ -n "$reason" ] || reason="no reason given"
+    if [ "$reason" != "$hold_said" ]; then
+      say "merge held: $reason (clear with: merge-hold clear $repo)"
+      hold_said="$reason"
+    fi
+    if [ "$waited" -ge "$budget" ]; then
+      say "merge hold outlasted the wait bound (${longest_wait} s)"
+      exit_after_ready 124 "merge held"
+    fi
+    step="$hold_interval"
+    [ $((budget - waited)) -ge "$step" ] || step=$((budget - waited))
+    sleep "$step"
+    waited=$((waited + step))
+  done
+  say "merge hold cleared; checking the PR head and CI again"
+  return 0
+}
+# The outer loop re-enters the merge when it loses the race to origin/main or
+# after a merge hold clears, sharing the 3 retries; every other path breaks out of it.
 while :; do
   while :; do
     # Step 4: merge origin/main when it moved (strict) or on a reported conflict.
@@ -1311,7 +1350,11 @@ while :; do
       done
     fi
   fi
-  
+
+  # Merge hold (merge-hold set <repo>): wait with CI green, then go back through
+  # the merge, push and CI-wait steps so the head and CI are checked afresh.
+  if merge_hold_wait; then continue; fi
+
   # File non-blocking P3s only after every refusal check has passed, immediately
   # before the merge attempt. A retry after a base race reuses these issue links.
   if [ "$review_state" = "incomplete-p3" ] && [ "$p3_issues_filed" = 0 ]; then

@@ -18,6 +18,8 @@ export TMPDIR="$T/tmp"
 trap 'rm -rf "$T"' EXIT
 
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
+# Merge holds live under XDG_STATE_HOME: keep them in the temp dir, never the host's.
+export XDG_STATE_HOME="$T/state"
 cat >"$T/bin/lsof" <<'LSOF'
 #!/bin/sh
 [ ! -e "$ST/worktree-busy" ] || { echo 12345; exit 0; }
@@ -469,6 +471,8 @@ gh() {
 }
 sleep() (
   echo "$*" >>"$ST/sleeps.txt"
+  # shellcheck disable=SC1091
+  [ ! -e "$ST/sleep-hook" ] || . "$ST/sleep-hook"
   if [ -e "$ST/late-ready-after-budget" ]; then
     n="$(cat "$ST/fake-elapsed" 2>/dev/null || echo 0)"
     echo "$((n + ${1:-0}))" >"$ST/fake-elapsed"
@@ -2617,5 +2621,44 @@ expect 0 "README-only PR merges"
 printf 'Resolves #97\n\n## For running work\n\nNone.\n' >"$ST/body"
 ship
 ! grep -q 'running-work' <<<"$ERR$OUT" || fail "README-only PR with a section prints nothing: out=[$OUT] err=[$ERR]"
+
+# ===== merge hold (#2367): a hold file for the repo delays the merge, inside the wait bound.
+HOLD="$XDG_STATE_HOME/agents/merge-hold/O__N"
+HOLD_MSG='ship-pr: merge held: release nightly (clear with: merge-hold clear O/N)'
+
+setup
+ship
+expect 0 "no hold merges as before"
+! grep -q 'merge held' <<<"$ERR" || fail "no hold prints nothing about a hold: [$ERR]"
+[ "$(grep -c '^ship-pr: waiting for CI$' <<<"$ERR")" = 1 ] || fail "no hold waits for CI once: [$ERR]"
+
+setup
+mkdir -p "${HOLD%/*}"; printf 'release nightly\nmore detail\n' >"$HOLD"
+# The hold goes away during the second poll's sleep.
+# shellcheck disable=SC2016
+printf '%s\n' '[ "$(wc -l <"$ST/sleeps.txt")" -lt 2 ] || rm -f "$XDG_STATE_HOME/agents/merge-hold/O__N"' >"$ST/sleep-hook"
+ship --timeout 100
+expect 0 "a hold removed mid-wait merges after"
+[ "$(grep -cxF "$HOLD_MSG" <<<"$ERR")" = 1 ] || fail "hold reason printed once: [$ERR]"
+[ "$(grep -cx 60 "$ST/sleeps.txt")" = 2 ] || fail "hold polls every 60 s: [$(cat "$ST/sleeps.txt")]"
+[ "$(grep -c '^ship-pr: waiting for CI$' <<<"$ERR")" = 2 ] || fail "CI is checked again after the hold: [$ERR]"
+held_line="$(grep -nxF "$HOLD_MSG" <<<"$ERR" | cut -d: -f1)"
+merging_line="$(grep -n '^ship-pr: merging PR 7' <<<"$ERR" | cut -d: -f1)"
+[ "$held_line" -lt "$merging_line" ] || fail "hold comes before the merge: [$ERR]"
+[ "$(grep -c '^gh pr merge' "$ST/gh.log")" = 1 ] || fail "one merge after the hold clears"
+grep -q "^merged $MERGE_SHA" <<<"$OUT" || fail "merged after the hold: [$OUT]"
+
+setup
+mkdir -p "${HOLD%/*}"; printf 'release nightly\n' >"$HOLD"
+SHIP_PR_HOLD_INTERVAL=45 ship --timeout 30
+expect 124 "a hold that outlasts the bound times out"
+no_merge "a hold that outlasts the bound"
+[ "$(grep -cxF "$HOLD_MSG" <<<"$ERR")" = 1 ] || fail "outlasting hold prints its reason once: [$ERR]"
+grep -qx 'ship-pr: merge hold outlasted the wait bound (150 s)' <<<"$ERR" || fail "outlasting hold names the bound: [$ERR]"
+grep -qx 45 "$ST/sleeps.txt" || fail "SHIP_PR_HOLD_INTERVAL sets the poll: [$(cat "$ST/sleeps.txt")]"
+total=0; while IFS= read -r s; do total=$((total + s)); done <"$ST/sleeps.txt"
+[ "$total" -le 150 ] || fail "hold sleeps stay inside the 150 s bound: [$(cat "$ST/sleeps.txt")]"
+[ -e "$HOLD" ] || fail "ship-pr leaves the hold file alone"
+rm -f "$HOLD"
 
 echo "ship-pr: all cases passed"

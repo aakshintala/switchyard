@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# merge-hold: set, clear or show a per-repo merge hold that ship-pr waits on.
+# Usage: merge-hold set <owner/repo> <reason...>
+#        merge-hold clear <owner/repo>
+#        merge-hold status [<owner/repo>]
+#        The hold is the file ${XDG_STATE_HOME:-$HOME/.local/state}/agents/merge-hold/<owner>__<repo>;
+#        its first line is the reason. While it exists, ship-pr waits before it
+#        merges that repo, inside its own wait bound, and merges once it is gone.
+#        A hold only delays a merge and bypasses nothing. It is per host: set it
+#        on each host that ships. `status` prints `<owner/repo>: <reason>` for the
+#        repo's hold (or `<owner/repo>: no hold`), or one line per hold when no
+#        repo is given. A repo that is not owner/repo exits 2.
+set -euo pipefail
+
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/agents/merge-hold"
+
+usage() {
+  echo "usage: merge-hold set <owner/repo> <reason...> | clear <owner/repo> | status [<owner/repo>]" >&2
+  exit 2
+}
+
+# hold_file <owner/repo>: print the repo's hold path, or exit 2 on a bad repo.
+hold_file() {
+  case "$1" in
+    */*/*|/*|*/|*[!A-Za-z0-9._/-]*|.*|*/.*)
+      echo "merge-hold: bad repo '$1': want owner/repo" >&2; exit 2 ;;
+    ?*/?*) printf '%s/%s__%s\n' "$dir" "${1%%/*}" "${1#*/}" ;;
+    *) echo "merge-hold: bad repo '$1': want owner/repo" >&2; exit 2 ;;
+  esac
+}
+
+[ $# -ge 1 ] || usage
+cmd="$1"; shift
+case "$cmd" in
+  set)
+    [ $# -ge 2 ] || usage
+    file="$(hold_file "$1")"; repo="$1"; shift
+    reason="$*"
+    [ -n "${reason//[[:space:]]/}" ] || usage
+    mkdir -p "$dir"
+    printf '%s\n' "$reason" >"$file.tmp.$$"
+    mv -f "$file.tmp.$$" "$file"
+    echo "merge-hold: $repo held: $reason"
+    ;;
+  clear)
+    [ $# -eq 1 ] || usage
+    file="$(hold_file "$1")"
+    if [ -e "$file" ]; then
+      rm -f "$file"
+      echo "merge-hold: $1 cleared"
+    else
+      echo "merge-hold: $1 had no hold"
+    fi
+    ;;
+  status)
+    [ $# -le 1 ] || usage
+    if [ $# -eq 1 ]; then
+      file="$(hold_file "$1")"
+      if [ -e "$file" ]; then
+        printf '%s: %s\n' "$1" "$(head -n 1 "$file")"
+      else
+        printf '%s: no hold\n' "$1"
+      fi
+      exit 0
+    fi
+    found=0
+    for file in "$dir"/*__*; do
+      [ -f "$file" ] || continue
+      case "$file" in *.tmp.*) continue ;; esac
+      name="${file##*/}"
+      printf '%s/%s: %s\n' "${name%%__*}" "${name#*__}" "$(head -n 1 "$file")"
+      found=1
+    done
+    [ "$found" = 1 ] || echo "merge-hold: no holds"
+    ;;
+  *) usage ;;
+esac
