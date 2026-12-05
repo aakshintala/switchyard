@@ -1665,6 +1665,22 @@ bash "$TKT_STATE" "$S" set plan_verdict skipped || fail "seed skipped verdict"
 run_build
 [ "$RC" -eq 0 ] || fail "skipped verdict proceeds (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "skipped verdict proceeds"
+# --- #2385: a parked question blocks the build until tkt-plan park-ok records its ruling ---
+setup_case parked-unruled
+bash "$TKT_STATE" "$S" set repo o/r || fail "seed parked repo"
+printf '\n## Open questions\n\n1. Which route does the fallback take? Parked for: surveyor\n' >>"$CDIR/plan.md"
+run_build
+[ "$RC" -eq 1 ] || fail "an unruled parked question refuses the build (rc=$RC): $(first_line)"
+expect_verdict "TKT tkt-build PARKED n=1 log=*" "unruled parked question"
+grep -Fq 'question 1 parked for surveyor has no ruling: 1. Which route does the fallback take? Parked for: surveyor' <<<"$OUT" || fail "PARKED names the question and role: $OUT"
+grep -Fq "tkt-plan $S park-ok 1 <issue comment URL>" <<<"$OUT" || fail "PARKED names the ruling route: $OUT"
+grep -q '^job|' "$T/calls.log" && fail "an unruled parked question dispatches no tkt-job"
+printf '{"body":"route A","issue_url":"https://api.github.com/repos/o/r/issues/528","author_association":"MEMBER"}\n' >"$T/comment.json"
+bash "$REAL_BIN/tkt-plan" "$S" park-ok 1 https://github.com/o/r/issues/528#issuecomment-77 >/dev/null 2>"$CDIR/park.err" || fail "park-ok records the ruling: $(cat "$CDIR/park.err")"
+rm -f "$T/comment.json"
+run_build
+[ "$RC" -eq 0 ] || fail "a ruled parked question lets the build proceed (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "ruled parked question"
 # --- a missing verdict refuses; --no-verifier records or refreshes skipped ---
 setup_case verdict-none
 bash "$TKT_STATE" "$S" set plan_verdict "" || fail "clear plan verdict"

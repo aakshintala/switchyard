@@ -21,7 +21,7 @@ __EXTRA__
 
 ## Plan file
 
-Write the plan to `__PLAN__`, with every section step 2 lists under its own heading. Its final section must be `## Open questions`, listing every design or acceptance choice the ticket leaves open, or `none`.
+Write the plan to `__PLAN__`, with every section step 2 lists under its own heading. Its final section must be `## Open questions`, listing every design or acceptance choice the ticket leaves open, or `none`. A question meant for a role's ruling ends with `Parked for: surveyor` or `Parked for: flywheel`; any other open question stops `tkt-plan verify` at `QUESTIONS`.
 
 ## Report
 
