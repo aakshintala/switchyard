@@ -235,7 +235,7 @@ while :; do
   case "$review_status" in
     skipped)
       internal_stop 'tkt-drive: measurement outcome is complete; there is no PR to ship' 0 ;;
-    gate-failed)
+    gate-failed|gate-retry)
       tool=tkt-build; args=(--from gate) ;;
     pending)
       tool=tkt-build ;;

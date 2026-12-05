@@ -454,13 +454,18 @@ for findings_case in p3-only p1 p2 p2-p3 p3-tab; do
 done
 
 # Every documented or fallback review_status takes a non-shipping route.
-for status in missing pending gate-failed ready done skipped other; do
+for status in missing pending gate-failed gate-retry ready done skipped other; do
   reset_case "status-$status"
   if [ "$status" != missing ]; then state_set "$STATE" review_status "$status"; fi
   state_set "$STATE" reviewed 0000000000000000000000000000000000000001
   state_journal "$STATE" 'tkt-build APPROVE'
   run_drive
   [ "$(grep -c '^tkt-ship|' "$TEST_CALLS" || true)" -eq 0 ] || fail "$status review_status called tkt-ship"
+  case "$status" in
+    gate-failed|gate-retry)
+      grep -q '^tkt-build|.* --from gate$' "$TEST_CALLS" || fail "$status review_status did not rerun tkt-build --from gate: $(cat "$TEST_CALLS")"
+      [ "$(grep -c '^tkt-fix|' "$TEST_CALLS" || true)" -eq 0 ] || fail "$status review_status started a fix round" ;;
+  esac
   assert_no_merge
 done
 

@@ -1383,6 +1383,23 @@ run_build --from gate --no-verifier
 [ "$RC" -ne 0 ] || fail "gate-stopped: failing gate must stop build"
 expect_state review_status gate-failed "gate-stopped"
 
+# --- a gate that exits 75 (tkt-gate RETRY) records gate-retry, not gate-failed ---
+setup_case gate-retry
+bash "$TKT_STATE" "$S" set plan_verdict skipped >/dev/null || fail "gate-retry: seed no-verifier skip"
+bash "$TKT_STATE" "$S" set plan_verdict_base "$H" >/dev/null || fail "gate-retry: seed no-verifier base"
+sed 's/`true`/`exit 75`/' "$CDIR/plan.md" >"$CDIR/plan.tmp" && mv "$CDIR/plan.tmp" "$CDIR/plan.md"
+credit_line="tkt-fix gate PASS head=$H cmd=$(printf '%064d' 0)"
+bash "$TKT_STATE" "$S" journal "tkt-gate PASS head=$H tip=pushed" >/dev/null || fail "gate-retry: seed earlier PASS"
+bash "$TKT_STATE" "$S" journal "$credit_line" >/dev/null || fail "gate-retry: seed earlier credit"
+run_build --from gate --no-verifier
+[ "$RC" -eq 75 ] || fail "gate-retry exits 75 (rc=$RC): $OUT"
+expect_verdict "TKT tkt-build RETRY rc=75 log=*" "gate-retry"
+expect_state review_status gate-retry "gate-retry"
+grep -Fqx "rerun: tkt-gate $S --expect-head $H" <<<"$OUT" || fail "gate-retry: tkt-gate's rerun line passes through: [$OUT]"
+grep -q "tkt-gate PASS head=$H tip=pushed$" "${S%.state}.journal" || fail "gate-retry: the earlier PASS stays"
+grep -Fq "$credit_line" "${S%.state}.journal" || fail "gate-retry: the earlier credit stays"
+grep -q "FAIL" <<<"$OUT" && fail "gate-retry: no FAIL verdict: [$OUT]"
+
 # --- --from review without pr and head derives them from the branch PR ---
 setup_case review-derives-pr
 [ -z "$(bash "$TKT_STATE" "$S" get pr 2>/dev/null || true)" ] || fail "review-derives-pr: PR key starts absent"

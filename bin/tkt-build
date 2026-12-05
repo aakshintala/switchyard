@@ -287,7 +287,11 @@ check_model_quota() {
 forward() {
   local step="$1" inner="$2" rc="$3" err="$4" first words rest
   first="$(head -n 1 <<<"$inner")"
-  if [ "$step" = GATE ]; then tkt set review_status gate-failed; fi
+  # A tkt-gate exit 75 is RETRY: nothing was tested, so the gate is rerun and
+  # no fix round follows. Its rerun line passes through in the digest below.
+  if [ "$step" = GATE ]; then
+    if [ "$rc" -eq 75 ]; then tkt set review_status gate-retry; else tkt set review_status gate-failed; fi
+  fi
   case "$first" in
     "TKT tkt-"*)
       words="$(sed -e 's/^TKT tkt-[^ ]* //' -e 's/ log=[^ ]*$//' <<<"$first")"
@@ -309,7 +313,7 @@ outcome="$(plan_outcome "$plan" 2>/dev/null || true)"
 last_review_status="$(tkt get review_status 2>/dev/null || true)"
 # A completed lane may have opened the branch PR before the state saved its
 # keys. Refuse the default replay and name the continuation after the last
-# recorded review status: gate for pending/failed or unknown, review after ready/done.
+# recorded review status: gate for pending/failed/retry or unknown, review after ready/done.
 if [ "$from_given" -eq 0 ] && [ "$from" = lane ] && [ "$outcome" != measurement ] && \
   { [ -z "$(tkt get pr 2>/dev/null || true)" ] || [ -z "$(tkt get head 2>/dev/null || true)" ]; }; then
   # Deliberately exempt from #2155's auto-clear: keeping job.lane is what stops a lane replay.
