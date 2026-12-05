@@ -86,7 +86,7 @@ emit() {
 base_of() {
   b="$(plan_base "$1")"; [ -n "$b" ] || { echo "tkt-plan: no Base line in $1" >&2; exit 2; }
   # A short or non-hex Base is refused here, before any state write (#2374).
-  ok=0; case "$b" in *[!0-9a-f]*) ;; *) [ "${#b}" -eq 40 ] && ok=1 ;; esac
+  ok=0; case "$b" in *[!0-9a-fA-F]*) ;; *) [ "${#b}" -eq 40 ] && ok=1 ;; esac
   [ "$ok" -eq 1 ] || { echo "tkt-plan: plan $1 Base line is not a full 40-hex sha: $b" >&2; exit 2; }
   printf '%s\n' "$b"
 }
