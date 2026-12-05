@@ -1055,6 +1055,22 @@ want "CURRENT " 0 specmissing
 setup partrev ONE AGAINST
 run_start --closing "Part of #9"
 want "CURRENT " 0 partrev
+# A --closing keyword other than Resolves exits 2 with the repair line, before any state.
+for kwcase in "Fixes:Fixes #42" "Closes:Closes #42" "fix:fix #42"; do
+  kw="${kwcase%%:*}"
+  setup "closing-kw-$kw" ONE AGAINST
+  run_start --closing "${kwcase#*:}"
+  [ "$RC" -eq 2 ] || fail "closing-kw-$kw: exit $RC, want 2"
+  grep -qxF "tkt-start: --closing must use Resolves, not '$kw': use --closing 'Resolves #<n>' (or 'Part of #<n>' for a part that isn't the last)" "$CDIR/stderr" \
+    || fail "closing-kw-$kw: stderr misses the refusal: $(cat "$CDIR/stderr")"
+  [ ! -e "$RUN/widget-42.state" ] || fail "closing-kw-$kw: state must not be written"
+done
+for okcase in "Resolves #42" "resolves #42" "Resolves acme/widget#42" "Part of #42"; do
+  setup closing-ok ONE AGAINST
+  run_start --closing "$okcase"
+  want "CURRENT " 0 "closing-ok [$okcase]"
+  grep -qxF "closing=$okcase" "$RUN/widget-42.state" || fail "closing-ok [$okcase]: state misses closing"
+done
 # a non-numeric --issue exits 2 naming it, before any state or worktree.
 setup numissue ONE AGAINST
 run_start --issue abc
@@ -1647,9 +1663,8 @@ want "SKIPPED filing=" 0 part-closing-warning
   || fail "part-closing-warning: stderr misses the warning: $(cat "$CDIR/stderr")"
 setup part-closing-fixed ONE AGAINST
 run_start --no-preflight --part 2 --closing 'Fixed #42'
-want "SKIPPED filing=" 0 part-closing-fixed
-[ "$(grep -ci 'warning.*--part.*closing' "$CDIR/stderr")" -gt 0 ] \
-  || fail "part-closing-fixed: stderr misses the warning: $(cat "$CDIR/stderr")"
+[ "$RC" -eq 2 ] || fail "part-closing-fixed: exit $RC, want 2"
+grep -qF "not 'Fixed'" "$CDIR/stderr" || fail "part-closing-fixed: stderr misses the refusal: $(cat "$CDIR/stderr")"
 setup part-closing-no-warning ONE AGAINST
 printf 'Batch part.\n\nPart of #42\n' >"$CDIR/spec.md"
 run_start --no-preflight --part 2 --spec "$CDIR/spec.md" --closing 'Part of #42'
