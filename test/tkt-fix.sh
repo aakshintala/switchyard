@@ -191,6 +191,12 @@ if [ "\$(cat "$T/jobmode")" = precondition ]; then
   echo "TKT tkt-job PRECONDITION model=fix-model build needs fix-model:xhigh"
   exit 2
 fi
+# Like the real tkt-job, a state write failing after dispatch exits 4 with the
+# job started but its id not recorded.
+if [ "\$(cat "$T/jobmode")" = dispatch-unrecorded ]; then
+  echo "TKT tkt-job DISPATCH-UNRECORDED id=\$jobid slot=\$slot"
+  exit 4
+fi
 [ -n "\$slot" ] && "$TKT_STATE" "\$state" set "job.\$slot" "\$stored_jobid" >/dev/null
 wt="\$("$TKT_STATE" "\$state" get worktree)"
 commit_as_job() {
@@ -5479,6 +5485,21 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 922 2>"$T/stderr")" || run_r
 [ "$run_rc" = 0 ] || fail "roundgrant-precondition-retry retry exited $run_rc: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-precondition-retry retry did not finish FIX-OK: $out"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-precondition-retry retry did not count round 3"
+fi
+
+# A job dispatched but not recorded (tkt-job exit 4) may still be running, so
+# the grant stays spent and the slot stays open: no rollback, no close_slot.
+if want roundgrant-dispatch-unrecorded; then
+setup_case roundgrant-dispatch-unrecorded
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 923 'grants: round 3'
+printf 'dispatch-unrecorded' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 923 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" != 0 ] || fail "roundgrant-dispatch-unrecorded exited 0: $out"
+grep -Fq 'DISPATCH-UNRECORDED' <<<"$out" || fail "roundgrant-dispatch-unrecorded did not pass the verdict through: $out $(cat "$T/stderr")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-dispatch-unrecorded did not keep the granted round 3: $(bash "$TKT_STATE" "$S" get round)"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.4.grant 2>/dev/null || true)" = 923 ] || fail "roundgrant-dispatch-unrecorded cleared the slot's grant marker"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 4 ] || fail "roundgrant-dispatch-unrecorded did not keep fixopen set: $(bash "$TKT_STATE" "$S" get fixopen)"
 fi
 
 # A new grant for a round still open under its recorded grant is round-open, not reused;

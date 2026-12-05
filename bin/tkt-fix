@@ -1788,7 +1788,9 @@ if [ "$recover_unpushed" -eq 0 ]; then
     if [ "$jrc" -eq 2 ] && [ "$grant_dispatch" -eq 1 ]; then
       # tkt-job exits 2 only when it refuses before dispatching a job: after
       # delegate run or resume returns an id, its EXIT handler
-      # (map_post_dispatch_exit) reports any exit 2 as 1. So the grant is
+      # (map_post_dispatch_exit) reports any exit 2 as 4 DISPATCH-UNRECORDED,
+      # which skips this block and the jrc=1 block and is passed through with
+      # round, grant and fixopen kept. So here the grant is
       # unspent: undo what this dispatch wrote. grant.<N> stays, as on
       # an abnormal end above, so the same --ruling works on retry.
       round="$grant_previous_round"

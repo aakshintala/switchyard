@@ -187,15 +187,19 @@ tkt() {
 }
 
 # Exit 2 means "refused before dispatch" (tkt-fix rolls back a round grant on
-# it). Once delegate run or resume returns a job id, a set -e exit 2 (a held
-# tkt-state lock, say) would lie about that, so from then on 2 becomes 1.
+# it) and exit 1 means "the job ended abnormally" (tkt-fix closes the slot).
+# Once delegate run or resume returns a job id, a set -e exit 2 (a held
+# tkt-state lock, say) is neither: the job may still be running and its id may
+# not be in state. So from then on 2 becomes 4, DISPATCH-UNRECORDED, which
+# callers pass through without rollback or slot close.
 dispatched_job=""
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 map_post_dispatch_exit() {
   local rc=$?
   if [ "$rc" -eq 2 ] && [ -n "$dispatched_job" ]; then
-    echo "tkt-job: job $dispatched_job was dispatched; exit 2 after dispatch reported as 1" >&2
-    exit 1
+    printf 'TKT tkt-job DISPATCH-UNRECORDED id=%s slot=%s\n' "$dispatched_job" "$slot"
+    echo "tkt-job: job $dispatched_job was dispatched but a state write after dispatch failed; it may still be running and may not be recorded in job.$slot (exit 4)" >&2
+    exit 4
   fi
 }
 trap map_post_dispatch_exit EXIT
