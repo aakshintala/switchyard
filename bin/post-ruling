@@ -6,12 +6,19 @@
 #        [--remove-label <label>] [--inbox <dir> --sender <name>]
 #        The caller never picks the number. A file whose first non-blank
 #        line holds a `RULING-<issue>-<n>` token, in any markup, exits 2
-#        before any gh call; references later in the body are fine.
+#        before any post; references later in the body are fine. When that
+#        token is already on the issue, the refusal gives the URL of the
+#        first comment holding it instead. A file whose last non-blank
+#        line is `comment: <id>` is step 4's archive copy of a posted
+#        ruling: it exits 2 with that comment's URL before any gh call.
 #        1. Allocate: read every comment (gh api --paginate
 #        repos/R/issues/<issue>/comments) and take the highest n over
 #        every word-bounded `RULING-<issue>-<n>` token; the new id is
 #        RULING-<issue>-<n+1>, or RULING-<issue>-1 when there is none. A
-#        failed read exits 1 with nothing posted.
+#        failed read exits 1 with nothing posted. A body that, minus its
+#        leading id line and trailing whitespace, equals an existing
+#        comment's body minus the same exits 2 with that comment's id and
+#        URL and nothing posted, so a re-post is a no-op.
 #        2. gh issue comment <issue> --repo R --body-file <body>, where the
 #        body is the id line, a blank line, then the redacted file.
 #        3. Confirm: re-read the comments. If another comment with a lower
@@ -39,7 +46,8 @@
 #        created. Prints `RULING id=RULING-<issue>-<n> url=<comment url>
 #        copy=<path>`; on a failed step 5 or 6 the earlier steps stay done
 #        and that line is still printed. Exits 0 done, 1 a step failed,
-#        2 usage.
+#        2 usage, or a refusal: a file naming its own number, an archive
+#        copy, or a ruling already posted.
 set -euo pipefail
 
 usage_text() {
@@ -83,13 +91,47 @@ fi
 [ -f "$file" ] && [ -r "$file" ] \
   || { echo "post-ruling: cannot read file $file" >&2; exit 2; }
 
+comment_url() {
+  printf 'https://github.com/%s/issues/%s#issuecomment-%s' "$repo" "$issue" "$1"
+}
+
+# A file whose last non-blank line is `comment: <id>` is post-ruling's own
+# step 4 archive copy of a ruling already posted; refused before any gh call.
+archived="$(awk 'NF { last = $0 } END { print last }' "$file" \
+  | { grep -E '^comment: [0-9]+$' || true; })"
+if [ -n "$archived" ]; then
+  echo "post-ruling: $file is post-ruling's archive copy of a ruling already posted at $(comment_url "${archived#comment: }"); do not re-post it" >&2
+  exit 2
+fi
+
+# comments: the issue's comments, as gh api's concatenated JSON pages.
+comments() {
+  gh api --paginate "repos/$repo/issues/$issue/comments"
+}
+
+# rulings: one `<comment id> <n>` line per RULING-<issue>-<n> token in any
+# comment body on stdin (from comments). The issue is matched exactly and
+# the token is word-bounded, so RULING-<issue>0-9 never counts.
+rulings() {
+  jq -r --arg re "\\bRULING-$issue-([0-9]+)\\b" \
+    '.[] | .id as $id | (.body // "") | scan($re) | "\($id) \(.[0] | tonumber)"'
+}
+
 # Allocation is the only source of the number: a file that names its own
 # ruling id anywhere in its first non-blank line, markup and all (`# RULING-
-# <issue>-5`, `**RULING-<issue>-5**`), is refused before any gh call.
+# <issue>-5`, `**RULING-<issue>-5**`), is refused before any post. When the
+# token is already on the issue, the refusal names the first comment that
+# holds it.
 first_token="$(awk 'NF { print; exit }' "$file" \
   | { grep -oE "RULING-$issue-[0-9]+" || true; } | head -n 1)"
 if [ -n "$first_token" ]; then
-  echo "post-ruling: the file names its own ruling number ($first_token); post-ruling allocates it: drop the $first_token id from the first line and keep the rest" >&2
+  holder="$({ comments | rulings; } 2>/dev/null \
+    | awk -v n="${first_token##*-}" '$2 == n { print $1 }' | sort -n | head -n 1)" || holder=""
+  if [ -n "$holder" ]; then
+    echo "post-ruling: the file names $first_token, which is already posted at $(comment_url "$holder"); do not re-post it" >&2
+  else
+    echo "post-ruling: the file names its own ruling number ($first_token); post-ruling allocates it: drop the $first_token id from the first line and keep the rest" >&2
+  fi
   exit 2
 fi
 
@@ -111,15 +153,6 @@ if [ -n "$inbox" ]; then
   fi
 fi
 
-# rulings: one `<comment id> <n>` line per RULING-<issue>-<n> token in any
-# comment body on the issue. The issue is matched exactly and the token is
-# word-bounded, so RULING-<issue>0-9 never counts.
-rulings() {
-  gh api --paginate "repos/$repo/issues/$issue/comments" \
-    | jq -r --arg re "\\bRULING-$issue-([0-9]+)\\b" \
-      '.[] | .id as $id | (.body // "") | scan($re) | "\($id) \(.[0] | tonumber)"'
-}
-
 comment_body="$(mktemp "${TMPDIR:-/tmp}/post-ruling-body.XXXXXX")" || {
   echo "post-ruling: cannot create a temporary comment body" >&2
   exit 1
@@ -135,10 +168,11 @@ build_body() {
 }
 
 # Step 1: allocate one more than the highest number on the issue.
-found="$(rulings)" || {
+existing="$(comments)" || {
   echo "post-ruling: cannot read the comments on $repo issue $issue; nothing posted" >&2
   exit 1
 }
+found="$(rulings <<<"$existing")"
 n=0
 while read -r _ m; do
   [ -n "$m" ] || continue
@@ -152,6 +186,16 @@ build_body || {
   echo "post-ruling: cannot redact the comment body" >&2
   exit 1
 }
+# Idempotent: a body that, minus its leading id line and trailing
+# whitespace, matches an existing comment's body the same way is refused.
+dup="$(jq -r --rawfile mine "$comment_body" --arg re "\\ARULING-$issue-[0-9]+\n\n?" '
+  def norm: sub($re; "") | sub("\\s+\\z"; "");
+  ($mine | norm) as $m | .[] | select((.body // "" | norm) == $m) | .id' <<<"$existing" \
+  | head -n 1)" || dup=""
+if [ -n "$dup" ]; then
+  echo "post-ruling: this ruling is already posted as comment $dup at $(comment_url "$dup"); nothing posted, do not re-post it" >&2
+  exit 2
+fi
 comment_out="$(gh issue comment "$issue" --repo "$repo" --body-file "$comment_body")" || {
   echo "post-ruling: gh issue comment failed for $repo issue $issue" >&2
   exit 1
@@ -172,7 +216,7 @@ case "$cid" in
 esac
 renumbers=0
 while [ -z "$unconfirmed" ]; do
-  found="$(rulings)" || { unconfirmed="cannot re-read the comments"; break; }
+  found="$(comments | rulings)" || { unconfirmed="cannot re-read the comments"; break; }
   clash=0; other_max=0
   while read -r other m; do
     [ -n "$m" ] || continue
