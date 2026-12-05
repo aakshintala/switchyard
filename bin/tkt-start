@@ -54,6 +54,12 @@ done
 while [[ $files == *,,* ]]; do files="${files//,,/,}"; done
 files="${files#,}"; files="${files%,}"
 for v in run repo issue spec branch worktree workflow_doc closing; do [ -n "${!v}" ] || { echo "tkt-start: missing required flag: --${v//_/-}" >&2; exit 2; }; done
+# pr-closes counts only Resolves lines, so ship-pr would refuse any other closing keyword at the end.
+if kw="$(printf '%s\n' "$closing" | head -n 1 | grep -oiE '^[[:space:]]*(close[sd]?|fix(e[sd])?|resolved?)([^[:alpha:]]|$)')"; then
+  kw="$(printf '%s' "$kw" | grep -oE '[[:alpha:]]+')"
+  echo "tkt-start: --closing must use Resolves, not '$kw': use --closing 'Resolves #<n>' (or 'Part of #<n>' for a part that isn't the last)" >&2
+  exit 2
+fi
 if [ "$split_given" -eq 1 ]; then
   case "$split" in
     ""|*[[:space:]]*) echo "tkt-start: --split needs a non-blank label with no whitespace or newline" >&2; exit 2 ;;
