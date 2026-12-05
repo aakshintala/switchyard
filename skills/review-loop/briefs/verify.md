@@ -35,7 +35,7 @@ A new finding is a P1 or P2 defect on a line the repair diff added or changed, o
 
 A repair that detects a bad state at entry (a drift or precondition check) and stops there fixes a finding about detection; a finding about recovering from that state stays open until a path recovers.
 
-Wait for every background command to finish before you give your verdict. A turn after the verdict is a final message too, so it follows the next paragraph in full.
+Wait for every background command to finish before you give your verdict. On pi, give `bash` no `timeout` for a gate, a test run or a wait: it kills the command even after it becomes a job (exit 143); wait on the job with the `jobs` tool, `action: "wait"`. A turn after the verdict is a final message too, so it follows the next paragraph in full.
 
 The verdict line starts with `FIX-OK` or `FIX-INCOMPLETE` itself, with no `VERDICT:` prefix.
 
