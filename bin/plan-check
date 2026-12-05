@@ -224,9 +224,23 @@ check_citation() {
     *::*)
       symbol="${citation#*::}"
       content="$(git -C "$dir" show "$rev:$RES")"
-      if ! grep -Fq -- "${symbol%()}" <<<"$content" && ! seen "s:$citation:$symbol"; then
-        unresolved "missing symbol: $citation does not contain $symbol (plan line $CUR_LN): correct the citation (the symbol must appear somewhere in ${citation%%::*} at the base)"
-      fi
+      case "$symbol" in
+        *::*)
+          # Qualified path: source writes `impl Type { fn method`, so check each segment.
+          local seg missing=""
+          while IFS= read -r seg; do
+            seg="${seg%()}"
+            [ -n "$seg" ] || continue
+            if ! grep -Fq -- "$seg" <<<"$content"; then missing="$seg"; break; fi
+          done < <(awk '{ n = split($0, a, "::"); for (i = 1; i <= n; i++) print a[i] }' <<<"$symbol")
+          if [ -n "$missing" ] && ! seen "s:$citation:$symbol"; then
+            unresolved "missing symbol: $citation does not contain $missing (plan line $CUR_LN): correct the citation (a qualified path such as Type::method is checked one segment at a time; each segment must appear somewhere in ${citation%%::*} at the base)"
+          fi ;;
+        *)
+          if ! grep -Fq -- "${symbol%()}" <<<"$content" && ! seen "s:$citation:$symbol"; then
+            unresolved "missing symbol: $citation does not contain $symbol (plan line $CUR_LN): correct the citation (the symbol must appear somewhere in ${citation%%::*} at the base)"
+          fi ;;
+      esac
       return 0 ;;
   esac
 }
