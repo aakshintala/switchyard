@@ -508,11 +508,22 @@ fn no_claude_off_does_not_refuse_a_claude_model() {
 #[test]
 fn resume_refuses_a_claude_model_when_no_claude_is_set_even_with_a_ruling() {
     let e = Env::new("no-claude-resume");
-    let id = e.run("first");
-    let _ = e.wait_terminal(&id);
+    let id = "no-claude-resume";
+    e.write_record(
+        id,
+        &serde_json::json!({
+            "status": "DONE",
+            "resume": {
+                "model": "composer-2.5",
+                "backend": "cursor",
+                "sessionId": "session-1",
+                "cwd": e.dir
+            }
+        }),
+    );
     let before = std::fs::read_dir(e.jobs_dir()).unwrap().count();
     let unruled = e.delegate_env_raw(
-        &["resume", &id, "--model", "claude-haiku-5-5"],
+        &["resume", id, "--model", "claude-haiku-5-5"],
         Some("follow up"),
         &[("DELEGATE_NO_CLAUDE", "1")],
     );
@@ -520,7 +531,7 @@ fn resume_refuses_a_claude_model_when_no_claude_is_set_even_with_a_ruling() {
     let ruled = e.delegate_env_raw(
         &[
             "resume",
-            &id,
+            id,
             "--model",
             "claude-haiku-5-5",
             "--model-ruling",

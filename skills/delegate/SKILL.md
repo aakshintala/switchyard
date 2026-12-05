@@ -38,8 +38,6 @@ Muse backend: no subscription backs it (the Muse subscription ends 2026-12-22, #
 
 No-fiber switch: set `DELEGATE_NO_FIBER=1`, or `"noFiber": true` in the host profile, to refuse `fiber/*` models on this host. A fiber job's tools see the hub's environment, not the caller's, so yard's write block fails open there. `run`, `resume` and `session start` exit 2 before anything starts. Only `1` turns the env switch on; `0` does not override a profile `true`.
 
-No-claude switch: set `DELEGATE_NO_CLAUDE=1`, or `"noClaude": true` in the host profile, to refuse `claude-*` and `fiber/claude/*` models, with or without `--model-ruling`. `run`, `resume`, `session start` and `model-check` exit 2. The env rules match the no-fiber switch.
-
 ## Briefs
 
 Every brief carries exactly one of these lines, verbatim:
