@@ -41,6 +41,7 @@ Git:
 - A rebase resolution combining two changes gets a scoped verify; SHAs come from `git rev-parse`, and `review-pr --head` takes all 40 characters.
 
 Models and reviews:
+- `delegate run` takes the brief on stdin or with `--prompt-file`: `delegate run --model M --cwd W < brief.md`. A bare path argument is not the brief. Cat the brief into your transcript before the command, so the command reviewer has seen what you hand over.
 - Implementation: lanes, fix rounds and rebases use the pool's model with `delegate run --gate`. Escalate an unresolved finding to flywheel as a ruling, not a bigger model. The plan carries the hard part: files, interfaces, tests, guards.
 - Command forms in briefs you write: the forms docs/workflow.md "Rules by path" names (`cargo fmt --check -p <crate>`). Bug tickets (not `test-only`, which has no red commit): the red commit (failing test) lands first, then the fix commit, then run `scripts/bug-red`; it refuses a single-commit branch.
 - Mechanical jobs (rebase conflicts and compile-fixes, fmt, clippy, mutant-killing tests, renames, moves, repeated edits): `delegate run --gate --model M`, with M from the pool.
