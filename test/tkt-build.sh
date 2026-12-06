@@ -1887,6 +1887,8 @@ scope_file="$CDIR/run/switchyard-528-part2-part-scope.md"
 grep -qx 'Part: 2' "$scope_file" || fail "part2-findings: scope file names the part"
 grep -qx 'Review this PR as part 2 only: work the ticket assigns to later parts is out of scope and is not a finding.' "$scope_file" || fail "part2-findings: scope file has the out-of-scope line"
 grep -qx 'src/a.txt' "$scope_file" || fail "part2-findings: scope file lists the fence"
+grep -qx 'Plan Files:' "$scope_file" || fail "part2-findings: scope file has the Plan Files label"
+grep -qxF -- '- `src/a.txt`' "$scope_file" || fail "part2-findings: scope file has the plan Files line"
 [ "$(grep -c '^review-start|' "$T/calls.log")" -eq 3 ] || fail "part2-findings: three starts"
 
 # --- findings-overwrite guard: an existing destination the state did not

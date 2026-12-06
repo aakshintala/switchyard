@@ -644,7 +644,10 @@ spec_issue="$(tkt get spec_issue 2>/dev/null || true)"
 part="$(tkt get part 2>/dev/null || true)"
 if [ -n "$part" ]; then
   part_scope="$run/$namebase$part_suffix-part-scope.md"
+  plan_file="$(tkt get plan 2>/dev/null || true)"; plan_files=""
+  [ -r "$plan_file" ] && plan_files="$(awk '/^## Files/{p=1;print;next} p&&/^##? /{exit} p' "$plan_file")"
   { printf 'Part: %s\n\nFence:\n' "$part"; tkt list fence 2>/dev/null || true
+    [ -z "$plan_files" ] || printf '\nPlan Files:\n%s\n' "$plan_files"
     printf '\nReview this PR as part %s only: work the ticket assigns to later parts is out of scope and is not a finding.\n' "$part"; } >"$part_scope"
   context_args+=(--context "$part_scope")
 fi
