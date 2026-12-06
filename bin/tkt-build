@@ -642,13 +642,16 @@ r0="$(tkt get review_ids 2>/dev/null || true)"; rh="$(tkt get review_head 2>/dev
 spec_issue="$(tkt get spec_issue 2>/dev/null || true)"
 # A part ticket tells every reviewer its part and fence, so work for later parts is not a finding.
 part="$(tkt get part 2>/dev/null || true)"
+# A part with a recorded range base is reviewed on its own commits only (review-pr --base).
+part_base="$(tkt get base 2>/dev/null || true)"
 if [ -n "$part" ]; then
   part_scope="$run/$namebase$part_suffix-part-scope.md"
   plan_file="$(tkt get plan 2>/dev/null || true)"; plan_files=""
   [ -r "$plan_file" ] && plan_files="$(awk '/^## Files/{p=1;print;next} p&&/^##? /{exit} p' "$plan_file")"
   { printf 'Part: %s\n\nFence:\n' "$part"; tkt list fence 2>/dev/null || true
     [ -z "$plan_files" ] || printf '\nPlan Files:\n%s\n' "$plan_files"
-    printf '\nReview this PR as part %s only: work the ticket assigns to later parts is out of scope and is not a finding.\n' "$part"; } >"$part_scope"
+    printf '\nReview this PR as part %s only: work the ticket assigns to later parts is out of scope and is not a finding.\n' "$part"
+    [ -z "$part_base" ] || printf '\nThe diff is %s..%s: this part'\''s commits only.\n' "$part_base" "$head"; } >"$part_scope"
   context_args+=(--context "$part_scope")
 fi
 # A RESTART slot holds no reusable job: a collect that reported
@@ -666,6 +669,7 @@ n=0; for ax in standards spec overbuild; do n=$((n+1))
   esac
   if [ -n "$role_ruling" ]; then start_args+=(--model-ruling "$role_ruling"); fi
   if [ -n "$spec_issue" ]; then start_args+=(--spec "$spec_issue"); fi
+  if [ -n "$part_base" ]; then start_args+=(--base "$part_base"); fi
   if [ "${#context_args[@]}" -gt 0 ]; then start_args+=("${context_args[@]}"); fi
   rc=0; one="$("$reviewpr" "${start_args[@]}" 2>"$tmpd/start-$ax-err")" || rc=$?
   [ "$rc" -eq 0 ] || { [ -n "$rids" ] && { tkt set review_ids "$rids"; tkt set review_head "$head"; }; emit "REVIEW-INCOMPLETE" "$rc" "$(tail -n 20 "$tmpd/start-$ax-err")"; }

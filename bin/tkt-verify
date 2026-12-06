@@ -76,6 +76,10 @@ review_verdict_lib="$script_dir/lib/review-verdict.sh"
 if [ ! -r "$review_verdict_lib" ]; then echo "tkt-verify: cannot read shared lib: $review_verdict_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$review_verdict_lib"
+review_range_lib="$script_dir/lib/review-range.sh"
+if [ ! -r "$review_range_lib" ]; then echo "tkt-verify: cannot read shared lib: $review_range_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$review_range_lib"
 pr_body_lib="$script_dir/lib/pr-body.sh"
 if [ ! -r "$pr_body_lib" ]; then echo "tkt-verify: cannot read shared lib: $pr_body_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -513,6 +517,9 @@ if [ -n "$issue" ]; then set_namebase "$repo" "$issue"; else namebase="${repo##*
 part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
 history_file="$(history_path "$knum")"
 vargs=(run "$pr" --repo "$repo" --cwd "$worktree" --head "$head" --model "$verifymodel" --verify "$verify_findings" --since "$verify_since")
+# A part with a recorded range base verifies within that range (review-pr --base).
+part_base="$(t get base 2>/dev/null || true)"
+if [ -n "$part_base" ]; then vargs+=(--base "$part_base"); fi
 verify_ruling="$(t get ruling.verify 2>/dev/null || true)"
 if [ -n "$verify_ruling" ]; then vargs+=(--model-ruling "$verify_ruling"); fi
 for ruling_index in "${!ruling_ids[@]}"; do vargs+=(--context "${ruling_bodies[$ruling_index]}"); done
@@ -590,7 +597,7 @@ record_fix_ok() {
 
 refuse_adoption() {
   local failed_check="$1" refused_head="$2" next_command
-  next_command="$(printf '%q ' "$reviewpr" run "$pr" --repo "$repo" --cwd "$worktree" --model "$verifymodel" --verify "$findings" --since "$refused_head" --head "$head")"
+  next_command="$(printf '%q ' "$reviewpr" run "$pr" --repo "$repo" --cwd "$worktree" --model "$verifymodel" --verify "$findings" --since "$refused_head" --head "$head" ${part_base:+--base "$part_base"})"
   next_command="${next_command% }"
   emit "VERIFY-FAIL rc=2" 1 "FIX-OK adoption refused: failed check: $failed_check" "next command: $next_command"
 }
@@ -677,9 +684,18 @@ adopt_posted_fix_ok() {
   [ "$state_head" = "$head" ] \
     && { [ "$refusal_head" = "$head" ] || git -C "$worktree" merge-base --is-ancestor "$refusal_head" "$head"; } \
     || refuse_adoption "header head $refusal_head does not equal state head $state_head and validated worktree/origin/PR head $head" "$refusal_head"
-  expected_pid="$(git -C "$worktree" diff "origin/main...$head" | git patch-id --stable | awk '{print $1}')"
+  if [ -n "$part_base" ]; then
+    # A part's verify posts its range's patch-id; read only that part's rows.
+    local main_tip
+    main_tip="$(git -C "$worktree" rev-parse --verify origin/main 2>/dev/null)" \
+      || refuse_adoption "could not resolve origin/main for part range $part_base..$head" "$refusal_head"
+    expected_pid="$(review_range_diff "$worktree" "$part_base" "$head" "$main_tip" | git patch-id --stable | awk '{print $1}')"
+  else
+    expected_pid="$(git -C "$worktree" diff "origin/main...$head" | git patch-id --stable | awk '{print $1}')"
+  fi
   expected_pid="${expected_pid:-none}"
   rows="$(review_comment_rows "$repo" "$pr")" || refuse_adoption "could not read trusted review-pr comments" "$refusal_head"
+  rows="$(review_rows_for_base "$rows" "$part_base")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     IFS=$'\t' read -r created comment_id header body64 <<<"$row"

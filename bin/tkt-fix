@@ -1402,6 +1402,9 @@ run_scoped_verify() {
     fi
   fi
   vargs=(run "$pr" --repo "$repo" --cwd "$worktree" --head "$new_head" --model "$verifymodel" --verify "$verify_history" --since "$verify_since")
+  # A part with a recorded range base verifies within that range (review-pr --base).
+  part_base="$(t get base 2>/dev/null || true)"
+  if [ -n "$part_base" ]; then vargs+=(--base "$part_base"); fi
   verify_ruling="$(t get ruling.verify 2>/dev/null || true)"
   if [ -n "$verify_ruling" ]; then vargs+=(--model-ruling "$verify_ruling"); fi
   if [ -n "$concerns_file" ]; then vargs+=(--context "$concerns_file"); fi

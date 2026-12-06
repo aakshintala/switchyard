@@ -10,14 +10,21 @@
 # review; the reason is printed and stored in the posted comment header. A
 # comment fetch failure exits 1; rerun once the API is reachable.
 # Usage:
-#   review-pr start <pr> --repo OWNER/NAME --cwd CLONE [--issue N]... [--spec N] [--state PATH] --model M [--overbuild-model M2] [--axes LIST] [--context PATH]... [--workflow-doc PATH] [--head SHA] [--full-rereview REASON]
+#   review-pr start <pr> --repo OWNER/NAME --cwd CLONE [--issue N]... [--spec N] [--state PATH] --model M [--overbuild-model M2] [--axes LIST] [--context PATH]... [--workflow-doc PATH] [--head SHA] [--base SHA] [--full-rereview REASON]
 #     LIST is standards[,spec][,overbuild], default standards,spec: one job per
 #     axis. Review mode fetches the diff and tickets into each review worktree;
 #     review and verify never fetch or stage the PR body.
 #     --state supplies the ticket state whose fence is shown to reviewers.
 #     --overbuild-model is required only when overbuild is listed.
 #     --full-rereview is review mode only; it skips the comment check.
-#   review-pr start <pr> --repo OWNER/NAME --cwd CLONE --model M --verify FINDINGS_FILE --since SHA [--ruling COMMENT_ID]... [--context PATH]... [--workflow-doc PATH] [--head SHA]
+#     --base SHA (full 40-hex, an ancestor of the head) reviews one part of a
+#     shared PR: the diff is SHA..head (SHA replayed onto the head's merge-base
+#     when main was merged inside the range), each posted header ends
+#     ", base SHA", the earlier-review check and verify's posted rounds read
+#     only rows with that base, and a merge in the range with a non-empty
+#     --remerge-diff is added as context. Without --base those reads skip
+#     rows that carry a base.
+#   review-pr start <pr> --repo OWNER/NAME --cwd CLONE --model M --verify FINDINGS_FILE --since SHA [--ruling COMMENT_ID]... [--context PATH]... [--workflow-doc PATH] [--head SHA] [--base SHA]
 #     --ruling fetches a recorded issue comment, requires refutes: evidence,
 #     and stages the comment under .review-context/ruling-<id>.md.
 #     --since is the reviewed head; verify diffs from its repair base on current base.
@@ -79,10 +86,10 @@ set -euo pipefail
 # verdict: loud failure, never UNFINISHED.
 
 usage() {
-  echo "usage: review-pr start <pr> --repo OWNER/NAME --cwd CLONE [--issue N]... [--spec N] [--state PATH] --model M [--overbuild-model M2] [--axes standards[,spec][,overbuild]] [--context PATH]... [--workflow-doc PATH] [--head SHA] [--model-ruling URL] [--full-rereview REASON]" >&2
-  echo "       review-pr start <pr> --repo OWNER/NAME --cwd CLONE --model M --verify FINDINGS_FILE --since SHA [--ruling COMMENT_ID]... [--context PATH]... [--workflow-doc PATH] [--head SHA]" >&2
+  echo "usage: review-pr start <pr> --repo OWNER/NAME --cwd CLONE [--issue N]... [--spec N] [--state PATH] --model M [--overbuild-model M2] [--axes standards[,spec][,overbuild]] [--context PATH]... [--workflow-doc PATH] [--head SHA] [--model-ruling URL] [--base SHA] [--full-rereview REASON]" >&2
+  echo "       review-pr start <pr> --repo OWNER/NAME --cwd CLONE --model M --verify FINDINGS_FILE --since SHA [--ruling COMMENT_ID]... [--context PATH]... [--workflow-doc PATH] [--head SHA] [--base SHA]" >&2
   echo "       review-pr run <same args as start>" >&2
-  echo "       review-pr run <pr> --repo OWNER/NAME --cwd CLONE --model M --verify FINDINGS_FILE --since SHA [--ruling COMMENT_ID]... [--context PATH]... [--workflow-doc PATH] [--head SHA]" >&2
+  echo "       review-pr run <pr> --repo OWNER/NAME --cwd CLONE --model M --verify FINDINGS_FILE --since SHA [--ruling COMMENT_ID]... [--context PATH]... [--workflow-doc PATH] [--head SHA] [--base SHA]" >&2
   echo "       review-pr collect <job-id>... [--findings-out PATH]" >&2
   exit 2
 }
@@ -101,6 +108,7 @@ if [ ! -r "$namebase_lib" ]; then echo "review-pr: cannot read shared lib: $name
 . "$namebase_lib"
 . "$script_dir/lib/verify-section.sh"
 . "$script_dir/lib/review-verdict.sh"
+. "$script_dir/lib/review-range.sh"
 . "$script_dir/lib/findings-history.sh"
 . "$script_dir/lib/ruling-comment.sh"
 . "$script_dir/lib/ruling-refutes.sh"
@@ -295,11 +303,13 @@ ci_state() {
 }
 
 last_review_header() {
-  # last_review_header REPO PR: print "<head> <patch-id>" for the newest
-  # valid review-pr comment header, or nothing when no comment matches.
-  local repo="$1" pr="$2" rows api_rc=0 last pid headv
+  # last_review_header REPO PR [BASE]: print "<head> <patch-id>" for the newest
+  # valid review-pr comment header with part base BASE (none: no base), or
+  # nothing when no comment matches.
+  local repo="$1" pr="$2" part="${3:-}" rows api_rc=0 last pid headv
   rows="$(review_comment_rows "$repo" "$pr")" || api_rc=$?
   if [ "$api_rc" -ne 0 ]; then return 1; fi
+  rows="$(review_rows_for_base "$rows" "$part")"
   [ -n "$rows" ] || return 0
   last="$(printf '%s\n' "$rows" | cut -f3 | { grep -E '^review-pr: patch-id ([0-9a-f]+|none), (run [^,]*, )?head [0-9a-f]{40}(,.*)?$' || true; } | tail -n 1)"
   [ -n "$last" ] || return 0
@@ -324,12 +334,14 @@ verify_comment_has_fix_ok() {
 }
 
 verify_posted_rounds() {
-  # verify_posted_rounds REPO PR SINCE: print sorted comments from the newest
-  # matching --since comment onward, and refuse a stale base behind FIX-OK.
-  local repo="$1" pr="$2" since="$3" rows row created id header body64 comment_head comment_since
+  # verify_posted_rounds REPO PR SINCE [BASE]: print sorted comments with part
+  # base BASE (none: no base) from the newest matching --since comment onward,
+  # and refuse a stale base behind FIX-OK.
+  local repo="$1" pr="$2" since="$3" part="${4:-}" rows row created id header body64 comment_head comment_since
   local since_index=-1 start_index i body
   local -a comment_rows=()
   rows="$(review_comment_rows "$repo" "$pr")" || return 1
+  rows="$(review_rows_for_base "$rows" "$part")"
   while IFS= read -r row; do
     [ -n "$row" ] && comment_rows[${#comment_rows[@]}]="$row"
   done <<<"$rows"
@@ -516,7 +528,7 @@ cmd_start() {
 
   repo=""; clone=""; issues=(); issue_count=0; specn=""; model=""; omodel=""; model_ruling=""
   verify=""; since=""; since_full=""; wdoc=""; head=""; axes=""; axes_given=""; context_files=(); ticket_state=""; ruling_requested=()
-  patch_id=""
+  patch_id=""; part_base=""
   full_rereview=""; full_rereview_given=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -562,6 +574,7 @@ cmd_start() {
       --context) [ $# -ge 2 ] || usage; context_files[${#context_files[@]}]="$2"; shift 2;;
       --workflow-doc) [ $# -ge 2 ] || usage; wdoc="$2"; shift 2;;
       --head) [ $# -ge 2 ] || usage; head="$2"; shift 2;;
+      --base) [ $# -ge 2 ] || usage; part_base="$2"; shift 2;;
       --full-rereview) [ $# -ge 2 ] || usage; full_rereview="$2"; full_rereview_given="1"; shift 2;;
       *) usage;;
     esac
@@ -711,6 +724,10 @@ cmd_start() {
       exit 2
     fi
   fi
+  if [ -n "$part_base" ] && ! printf '%s' "$part_base" | grep -Eq '^[0-9a-f]{40}$'; then
+    echo "review-pr: --base needs the full 40-character commit SHA, not $part_base" >&2
+    exit 2
+  fi
   # An issue number would otherwise wait out the --head loop below.
   if ! pr_err="$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null)"; then
     case "$pr_err" in
@@ -838,16 +855,52 @@ cmd_start() {
     exit 1
   fi
 
+  if [ -n "$part_base" ]; then
+    if ! git -C "$clone" cat-file -e "$part_base^{commit}" 2>/dev/null; then
+      git -C "$clone" fetch origin "$part_base" >&2 || true
+    fi
+    if ! git -C "$clone" cat-file -e "$part_base^{commit}" 2>/dev/null; then
+      echo "review-pr: --base $part_base is not a commit in $clone or on origin" >&2
+      exit 2
+    fi
+    if ! git -C "$clone" merge-base --is-ancestor "$part_base" "$sha"; then
+      echo "review-pr: --base $part_base is not an ancestor of head $sha" >&2
+      exit 2
+    fi
+  fi
+
   pr_diff="$run_dir/pr.diff"
   # GitHub's PR diff is a merge-base (three-dot) diff. On ordinary text-only
   # PRs its stable patch-id matches the patch-id of that diff text (covered
   # by test/review-pr.sh). Pin diff drivers and rename detection so local Git
   # config cannot change the review input; binary and mode-only changes may
-  # still differ in presentation from GitHub's patch format.
-  if ! git -C "$clone" diff --no-ext-diff --no-textconv --find-renames \
+  # still differ in presentation from GitHub's patch format. A part review
+  # (--base) reads only the part's own range, with the same pinned flags.
+  if [ -n "$part_base" ]; then
+    if ! review_range_diff "$clone" "$part_base" "$sha" "$base_tip" >"$pr_diff"; then
+      echo "review-pr: could not diff part range $part_base..$sha of PR $pr" >&2
+      exit 1
+    fi
+  elif ! git -C "$clone" diff --no-ext-diff --no-textconv --find-renames \
     "$base_tip...$sha" >"$pr_diff"; then
     echo "review-pr: could not fetch the diff of PR $pr" >&2
     exit 1
+  fi
+  if [ -n "$part_base" ]; then
+    # A merge in the part's range shows its conflict resolution to reviewers.
+    # A clean merge's --remerge-diff is its header line alone and adds nothing.
+    while IFS= read -r range_merge; do
+      [ -n "$range_merge" ] || continue
+      remerge_file="$run_dir/remerge-${range_merge:0:12}.diff"
+      if ! git -C "$clone" show --remerge-diff --no-ext-diff --no-textconv \
+        --format='merge %H%n' "$range_merge" >"$remerge_file"; then
+        echo "review-pr: git show --remerge-diff failed for merge $range_merge (git 2.36 or later is needed)" >&2
+        exit 1
+      fi
+      if [ "$(grep -c . "$remerge_file")" -gt 1 ]; then
+        context_files[${#context_files[@]}]="$remerge_file"
+      fi
+    done < <(git -C "$clone" rev-list --merges "$part_base..$sha")
   fi
   patch_id="$(git patch-id --stable <"$pr_diff" | awk '{print $1}')"
   if [ -z "$patch_id" ] && [ -n "$head" ]; then patch_id="none"; fi
@@ -864,7 +917,7 @@ cmd_start() {
 
   if [ "$mode" = "review" ] && [ -z "$full_rereview_given" ]; then
     prior=""
-    if ! prior="$(last_review_header "$repo" "$pr")"; then
+    if ! prior="$(last_review_header "$repo" "$pr" "$part_base")"; then
       echo "review-pr: could not read PR comments (gh api failed); not starting a review. Rerun once the API is reachable." >&2
       exit 1
     fi
@@ -879,7 +932,7 @@ cmd_start() {
           refuse="1"
         fi
         if [ -n "$refuse" ]; then
-          echo "review-pr: PR $pr already has a review for head $prior_head (patch-id $prior_pid); a bare re-run reviews the whole PR again. Run the scoped verify: review-pr run $pr --repo $repo --cwd $clone --model $model --verify <findings file> --since $prior_head   (a re-plan or take-back may override with --full-rereview <reason>)" >&2
+          echo "review-pr: PR $pr already has a review for head $prior_head (patch-id $prior_pid); a bare re-run reviews the whole PR again. Run the scoped verify: review-pr run $pr --repo $repo --cwd $clone --model $model --verify <findings file> --since $prior_head${part_base:+ --base $part_base}   (a re-plan or take-back may override with --full-rereview <reason>)" >&2
           exit 2
         fi
       fi
@@ -940,9 +993,14 @@ cmd_start() {
       exit 1
     fi
     since_full="$(git -C "$clone" rev-parse --verify "$since^{commit}")"
+    if [ -n "$part_base" ] && { ! git -C "$clone" merge-base --is-ancestor "$part_base" "$since_full" \
+      || ! git -C "$clone" merge-base --is-ancestor "$since_full" "$sha"; }; then
+      echo "review-pr: --since is outside part range: $since_full is not within $part_base..$sha" >&2
+      exit 2
+    fi
     verify_round_records=""
     verify_round_rc=0
-    verify_round_records="$(verify_posted_rounds "$repo" "$pr" "$since_full")" || verify_round_rc=$?
+    verify_round_records="$(verify_posted_rounds "$repo" "$pr" "$since_full" "$part_base")" || verify_round_rc=$?
     if [ "$verify_round_rc" -eq 2 ]; then exit 2; fi
     if [ "$verify_round_rc" -ne 0 ]; then
       echo "review-pr: could not read PR comments (gh api failed); not starting a verify. Rerun once the API is reachable." >&2
@@ -1034,28 +1092,18 @@ cmd_start() {
     if [ "$old_mb" = "$new_mb" ]; then
       repair_base="$since_full"
     else
-      if merge_output="$(git -C "$clone" merge-tree --write-tree --no-messages \
-        --merge-base="$old_mb" "$new_mb" "$since_full")"; then
-        merge_status=0
-      else
-        merge_status=$?
-      fi
-      if [ "$merge_status" -gt 1 ]; then
-        echo "review-pr: could not replay --since $since_full onto $new_mb" >&2
-        exit 1
-      fi
-      replay_tree="${merge_output%%$'\n'*}"
-      if ! git -C "$clone" cat-file -e "$replay_tree^{tree}" 2>/dev/null; then
-        echo "review-pr: git merge-tree returned no replay tree for --since $since_full" >&2
-        exit 1
-      fi
-      repair_base="$(printf '%s\n' 'review-pr repair base' | \
-        GIT_AUTHOR_NAME=review-pr GIT_AUTHOR_EMAIL=review-pr@localhost \
-        GIT_COMMITTER_NAME=review-pr GIT_COMMITTER_EMAIL=review-pr@localhost \
-        git -C "$clone" commit-tree "$replay_tree" -p "$new_mb" -p "$since_full")"
-      if [ "$merge_status" -eq 1 ]; then
-        echo "review-pr: $since_full does not replay cleanly onto $new_mb; the repair diff includes the rebase's conflict resolution" >&2
-      fi
+      replay_status=0
+      repair_base="$(replay_onto "$clone" "$new_mb" "$old_mb" "$since_full")" || replay_status=$?
+      case "$replay_status" in
+        0) ;;
+        1) echo "review-pr: $since_full does not replay cleanly onto $new_mb; the repair diff includes the rebase's conflict resolution" >&2 ;;
+        3)
+          echo "review-pr: git merge-tree returned no replay tree for --since $since_full" >&2
+          exit 1 ;;
+        *)
+          echo "review-pr: could not replay --since $since_full onto $new_mb" >&2
+          exit 1 ;;
+      esac
     fi
     echo "review-pr: repair base $repair_base ($since_full replayed onto $new_mb)" >&2
     since="$repair_base"
@@ -1194,6 +1242,7 @@ cmd_start() {
       printf 'sha=%s\n' "$sha"
       printf 'patch_id=%s\n' "$patch_id"
       if [ -n "$since_full" ]; then printf 'since=%s\n' "$since_full"; fi
+      if [ -n "$part_base" ]; then printf 'base=%s\n' "$part_base"; fi
       if [ -n "$full_rereview_given" ]; then
         printf 'full_rereview=%s\n' "$full_rereview"
       fi
@@ -1665,6 +1714,9 @@ cmd_collect() {
     group_patch_id="$(state_get "$first_state" patch_id)"
     group_full_rereview="$(state_get "$first_state" full_rereview)"
     group_since="$(state_get "$first_state" since)"
+    group_base="$(state_get "$first_state" base)"
+    # A part review names its range base before the free-text full-rereview reason.
+    group_base_field="${group_base:+, base $group_base}"
     body="$tmp/comment-$gi.md"
     group_dropped_body_findings=0
     for jid in ${group_state_ids[$gi]}; do
@@ -1685,16 +1737,16 @@ cmd_collect() {
       if [ -z "$group_run_id" ]; then group_run_id="state-${group_state_ids[$gi]%% *}"; fi
       if [ -n "$group_since" ]; then
         if [ -n "$group_full_rereview" ]; then
-          printf 'review-pr: patch-id %s, head %s, since %s, full-rereview: %s\n' \
-            "${group_patch_id:-none}" "${group_sha:-unknown}" "$group_since" "$group_full_rereview"
+          printf 'review-pr: patch-id %s, head %s, since %s%s, full-rereview: %s\n' \
+            "${group_patch_id:-none}" "${group_sha:-unknown}" "$group_since" "$group_base_field" "$group_full_rereview"
         else
-          printf 'review-pr: patch-id %s, head %s, since %s\n' "${group_patch_id:-none}" "${group_sha:-unknown}" "$group_since"
+          printf 'review-pr: patch-id %s, head %s, since %s%s\n' "${group_patch_id:-none}" "${group_sha:-unknown}" "$group_since" "$group_base_field"
         fi
       elif [ -n "$group_full_rereview" ]; then
-        printf 'review-pr: patch-id %s, run %s, head %s, full-rereview: %s\n' \
-          "${group_patch_id:-none}" "$group_run_id" "${group_sha:-unknown}" "$group_full_rereview"
+        printf 'review-pr: patch-id %s, run %s, head %s%s, full-rereview: %s\n' \
+          "${group_patch_id:-none}" "$group_run_id" "${group_sha:-unknown}" "$group_base_field" "$group_full_rereview"
       else
-        printf 'review-pr: patch-id %s, run %s, head %s\n' "${group_patch_id:-none}" "$group_run_id" "${group_sha:-unknown}"
+        printf 'review-pr: patch-id %s, run %s, head %s%s\n' "${group_patch_id:-none}" "$group_run_id" "${group_sha:-unknown}" "$group_base_field"
       fi
       printf 'dropped-body-findings=%s\n\n' "$group_dropped_body_findings"
       for jid in ${group_state_ids[$gi]}; do

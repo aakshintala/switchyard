@@ -19,6 +19,8 @@ The loop for one PR. Reviews run on models from a different family than the one 
 
 A bare `review-pr run`/`start` on a PR that already carries a `review-pr` comment for an earlier head at a different patch-id exits 2 before starting any job and prints the scoped verify command with `--since` set to the last reviewed head. A rerun with the same patch-id is not refused, nor is a retry of the same head. When the comment fetch fails, the start exits 1 with `could not read PR comments`; rerun once the API is reachable. `--full-rereview <reason>` (a single line, never with `--verify`) overrides the refusal for the full pair step 3 allows after round 1; the reason is printed and stored in the posted comment header.
 
+A part of a ticket built as commits on one shared draft PR is reviewed on its own range: `--base <sha>` (the full SHA the part started from, an ancestor of the head) makes `start`, `run` and a `--verify` read `<base>..<head>` in place of the PR's merge-base diff. When main was merged inside the range, the base is first replayed onto the head's merge-base, so main's changes stay out of the diff, and each merge in the range whose `--remerge-diff` is not empty reaches the reviewers as a `.review-context/remerge-<sha>.diff` context file showing its conflict resolution. Every header posted with `--base` carries `, base <sha>`, and the earlier-review refusal and the verify's posted rounds read only rows with the same base: one part's review never refuses another's, and a review without `--base` ignores part rows. A verify's `--since` must lie inside the part's range. `tkt-build`, `tkt-fix` and `tkt-verify` pass `--base` from state `base` when it is set.
+
 ```
 ~/.agents/bin/review-pr collect <job-id>...
 ```

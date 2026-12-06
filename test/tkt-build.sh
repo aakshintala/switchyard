@@ -1890,6 +1890,19 @@ grep -qx 'src/a.txt' "$scope_file" || fail "part2-findings: scope file lists the
 grep -qx 'Plan Files:' "$scope_file" || fail "part2-findings: scope file has the Plan Files label"
 grep -qxF -- '- `src/a.txt`' "$scope_file" || fail "part2-findings: scope file has the plan Files line"
 [ "$(grep -c '^review-start|' "$T/calls.log")" -eq 3 ] || fail "part2-findings: three starts"
+! grep '^review-start|' "$T/calls.log" | grep -q -- '--base' || fail "part2-findings: no state base, no --base"
+! grep -q '^The diff is ' "$scope_file" || fail "part2-findings: no state base, no range line"
+
+# --- #2414: a state base reviews the part's own range ---
+setup_case part-base
+part_base_sha=0123456789abcdef0123456789abcdef01234567
+bash "$TKT_STATE" "$S" set part 2 || fail "part-base: set part"
+bash "$TKT_STATE" "$S" set base "$part_base_sha" || fail "part-base: set base"
+run_build
+[ "$RC" -eq 0 ] || fail "part-base exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$(grep '^review-start|' "$T/calls.log" | grep -F -c -- "--base $part_base_sha")" -eq 3 ] || fail "part-base: every review start receives --base"
+scope_file="$CDIR/run/switchyard-528-part2-part-scope.md"
+grep -qxF "The diff is $part_base_sha..$H: this part's commits only." "$scope_file" || fail "part-base: scope file names the range"
 
 # --- findings-overwrite guard: an existing destination the state did not
 # write is refused with exit 2 and left byte-identical, before collect runs ---
