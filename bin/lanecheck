@@ -495,6 +495,71 @@ PY
   done
 )
 
+# Move a retired ticket's lane state on the Box (run/fiber-N.* and run/fiber-N-*)
+# into run/stale/N-<ts>/, the move muselaunch.sh asks for by hand when it refuses
+# a relaunch for stale state (switchyard#2417). Reuses retire_pi_pidfiles' host
+# and run-dir logic. `fiber-N.` and `fiber-N-` are matched exactly, so
+# fiber-N0* is never touched. A live pid in any matching *.pid keeps everything
+# in place. A failure is a warning only: the retire has already happened.
+stale_box_files() {
+  local ticket=$1 boxssh box_run_arg cmd out
+  case "$ticket" in ""|*[!0-9]*) return 0;; esac
+  if [ "$FW_LOCAL_BOX" = 1 ]; then
+    boxssh=${FW_BOX_LOCAL:-$script_dir/box-local.sh}
+  else
+    boxssh=${BOX_SSH:-${FW_SSH:-ssh}}
+  fi
+  if [ -n "${FW_BOX_RUN:-}" ]; then
+    printf -v box_run_arg '%q' "$FW_BOX_RUN"
+    cmd="FW_RUN=$box_run_arg python3 -I - $ticket"
+  else
+    cmd="env -u FW_RUN -u RUN_DIR python3 -I - $ticket"
+  fi
+  if out=$("$boxssh" -o BatchMode=yes -o ConnectTimeout=10 "$BOX" "$cmd" 2>&1 <<'PY'
+import os, sys, time
+
+ticket = sys.argv[1]
+run = (os.environ.get("FW_RUN") or os.environ.get("FW_BOX_RUN") or
+       os.path.expanduser("~/work/fiber-worktrees/flywheel/run"))
+names = sorted(n for n in os.listdir(run)
+               if n.startswith(f"fiber-{ticket}.") or n.startswith(f"fiber-{ticket}-"))
+for n in names:
+    if not n.endswith(".pid") or not os.path.isfile(os.path.join(run, n)):
+        continue
+    try:
+        pid = int(open(os.path.join(run, n)).read().strip())
+        if pid <= 0:
+            raise ValueError
+        os.kill(pid, 0)
+    except PermissionError:
+        pid = "?"
+    except (OSError, ValueError):
+        continue
+    print(f"stale files kept for #{ticket}: pid {pid} in {n} is alive")
+    raise SystemExit(0)
+if not names:
+    raise SystemExit(0)
+dest = os.path.join(run, "stale", f"{ticket}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
+failed = False
+for n in names:
+    try:
+        os.makedirs(dest, exist_ok=True)
+        os.replace(os.path.join(run, n), os.path.join(dest, n))
+    except OSError as exc:
+        print(f"WARNING: cannot move Box {n} to run/stale: {exc}")
+        failed = True
+    else:
+        print(f"moved to stale: {os.path.join(dest, n)}")
+raise SystemExit(1 if failed else 0)
+PY
+  ); then
+    [ -z "$out" ] || printf '%s\n' "$out"
+  else
+    echo "WARNING: could not move Box lane files for #$ticket to run/stale; the retire stands" >&2
+    [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/  /' >&2
+  fi
+}
+
 if [ "${1:-}" = done ]; then
   refuse_missing_ledger "retire lanes"
   shift
@@ -1064,6 +1129,8 @@ PY
       [ -e "$g" ] || continue
       mv "$g" "$R/done/" && echo "fence retired: $(basename "$g")"
     done
+    # Only on a retire that happened now: a no-op rerun stays a no-op.
+    [ "$already_retired" = 1 ] || stale_box_files "$t"
     # Retiring the roster line and grant records used to leave open-ticket
     # claims behind when no later reap ran. `done` prunes the known holder
     # names here; reap handles missed cleanup using the roster's done stamp.
