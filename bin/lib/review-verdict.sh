@@ -29,8 +29,26 @@ review_header_value() {
       -e 's/^review-pr: patch-id [^,]*, head \([0-9a-f]\{40\}\).*/\1/p' ;;
     run) printf '%s' "$header" | sed -n 's/^review-pr: patch-id [^,]*, run \([^,]*\), head .*/\1/p' ;;
     since) printf '%s' "$header" | sed -n 's/.*,[[:space:]]since[[:space:]]\([0-9a-f]\{40\}\)\(,.*\)\{0,1\}$/\1/p' ;;
+    # A part review (review-pr --base) names its range base right after the
+    # head and since fields, before any free-text full-rereview reason.
+    base) printf '%s' "$header" | sed -n -E \
+      's/^review-pr: patch-id [^,]*, (run [^,]*, )?head [0-9a-f]{40}(, since [0-9a-f]{40})?, base ([0-9a-f]{40})(, .*)?$/\3/p' ;;
     *) return 2 ;;
   esac
+}
+
+# review_rows_for_base ROWS BASE: print the review_comment_rows rows whose
+# header base is BASE. An empty BASE keeps only rows with no base, so a
+# whole-PR review never reads a part review's rows, nor a part another part's.
+review_rows_for_base() {
+  local rows="$1" base="$2" row created id header body64
+  [ -n "$rows" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    IFS=$'\t' read -r created id header body64 <<<"$row"
+    [ "$(review_header_value base "$header")" = "$base" ] || continue
+    printf '%s\n' "$row"
+  done <<<"$rows"
 }
 
 # review_verdict REPO PR PATCH_ID: print the newest trusted review-pr verdict for

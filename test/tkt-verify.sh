@@ -528,6 +528,43 @@ run_verify
 [ "$(read_state fixslot)" = 2 ] || fail "recorded since-base adoption did not allocate the next slot"
 grep -Fq "tkt-verify ADOPT FIX-OK head=$HEAD since=$OLD comment=506" "${S%.state}.journal" || fail "recorded since-base adoption journal is missing"
 
+# #2414: with a state base, adoption reads only that part's rows and checks the
+# range patch-id; the verify it would run gets --base.
+write_part_comment() {
+  local id="$1" comment_base="$2" header
+  header="review-pr: patch-id $(git -C "$WT" diff "$OLD" "$HEAD" | git patch-id --stable | awk '{print $1}'), head $HEAD, since $OLD${comment_base:+, base $comment_base}"
+  jq -n --argjson id "$id" --arg header "$header" \
+    '[{id:$id,created_at:"2026-11-14T00:00:00Z",author_association:"OWNER",body:($header + "\n\n## verify (test)\n\nFIX-OK all findings repaired")}]' \
+    >"$T/comments.json"
+}
+setup_case adopt-part-base
+set_state base "$OLD"
+printf 'behind\n' >"$T/vermode"
+write_part_comment 520 "$OLD"
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+run_verify
+[ "$RC" = 0 ] || fail "part adoption exited $RC: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-OK 'part adoption'
+grep -Fq -- "--since $OLD --base $OLD" "$T/calls.log" || fail "part verify did not get --base: $(cat "$T/calls.log")"
+grep -Fq "tkt-verify ADOPT FIX-OK head=$HEAD since=$OLD comment=520" "${S%.state}.journal" || fail "part adoption journal is missing"
+# A whole-PR FIX-OK row is not this part's proof.
+setup_case adopt-part-base-ignores-pr-row
+set_state base "$OLD"
+printf 'behind\n' >"$T/vermode"
+write_part_comment 521 ""
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+run_verify
+[ "$RC" = 1 ] || fail "part adoption of a whole-PR row exited $RC, want VERIFY-FAIL: $OUT"
+grep -Fq -- "--base $OLD" <<<"$OUT" || fail "part refusal next command lacks --base: $OUT"
+# A part row is not proof for a whole-PR verify.
+setup_case adopt-pr-ignores-part-row
+printf 'behind\n' >"$T/vermode"
+write_part_comment 522 "$OLD"
+printf '%s\n' "$HEAD" >"$REFUSAL_HEAD"
+run_verify
+[ "$RC" = 1 ] || fail "whole-PR adoption of a part row exited $RC, want VERIFY-FAIL: $OUT"
+! grep -q '^review-pr|.*--base' "$T/calls.log" || fail "whole-PR verify got --base"
+
 # A granted adoption still consumes the granted round like an ordinary FIX-OK.
 setup_case adopt-granted
 set_state round 2

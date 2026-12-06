@@ -3903,4 +3903,215 @@ grep -Fq 'P2 finding Y: last posted round' "$T/state/prompt-verify.md" || \
   fail "unmatched --since includes the last posted comment"
 bash "$REVIEW" collect job-verify >/dev/null 2>&1 || fail "unmatched --since verify collects"
 
+# --- #2414: review_header_value reads base beside since and full-rereview
+B40=0123456789abcdef0123456789abcdef01234567
+H40=1123456789abcdef0123456789abcdef01234567
+S40=2123456789abcdef0123456789abcdef01234567
+(
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/../bin/lib/review-verdict.sh"
+  hdr="review-pr: patch-id abc, run r1, head $H40, base $B40, full-rereview: why, base $S40"
+  [ "$(review_header_value base "$hdr")" = "$B40" ] || fail "base field read before a free-text reason"
+  [ "$(review_header_value head "$hdr")" = "$H40" ] || fail "head read from a header with base"
+  [ "$(review_header_value run "$hdr")" = "r1" ] || fail "run read from a header with base"
+  [ "$(review_header_value patch-id "$hdr")" = "abc" ] || fail "patch-id read from a header with base"
+  vhdr="review-pr: patch-id abc, head $H40, since $S40, base $B40"
+  [ "$(review_header_value base "$vhdr")" = "$B40" ] || fail "base read after since"
+  [ "$(review_header_value since "$vhdr")" = "$S40" ] || fail "since read before base"
+  [ "$(review_header_value head "$vhdr")" = "$H40" ] || fail "verify head read with base"
+  [ -z "$(review_header_value base "review-pr: patch-id abc, run r1, head $H40, full-rereview: x, base $B40")" ] || \
+    fail "a base inside the free-text reason is not a base field"
+  [ -z "$(review_header_value base "review-pr: patch-id abc, run r1, head $H40")" ] || fail "no base on a whole-PR header"
+  rows="$(printf '1\t1\treview-pr: patch-id a, run r, head %s\tx\n1\t2\treview-pr: patch-id a, run r, head %s, base %s\ty\n' "$H40" "$H40" "$B40")"
+  [ "$(review_rows_for_base "$rows" "" | cut -f2)" = "1" ] || fail "empty base keeps only base-less rows"
+  [ "$(review_rows_for_base "$rows" "$B40" | cut -f2)" = "2" ] || fail "a base keeps only its own rows"
+) || exit 1
+
+# --- #2414 golden: without --base the posted header, diff and state are unchanged
+reset_with_approvals
+start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --model M --axes standards >/dev/null 2>"$T/golden-stderr.txt" || \
+  { cat "$T/golden-stderr.txt" >&2; fail "golden review starts"; }
+golden_wt="$(worktree_for standards)"
+[ "$(shasum -a 256 <"$golden_wt/.review-context/pr.diff")" = "$(shasum -a 256 <"$T/diff.txt")" ] || \
+  fail "golden pr.diff is byte-identical to the merge-base diff fixture"
+! grep -q '^base=' "$T/tmp/review-pr/job-standards" || fail "golden state carries no base"
+golden_run="$(basename "$(sed -n 's/^run_dir=//p' "$T/tmp/review-pr/job-standards")")"
+find "$golden_wt/.review-context" -name 'remerge-*' | grep -q . && fail "golden review adds no remerge context"
+bash "$REVIEW" collect job-standards >/dev/null 2>&1 || fail "golden review collects"
+[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $EXPECTED_PID, run $golden_run, head $FAKE_SHA" ] || \
+  fail "golden header is byte-identical: [$(head -1 "$T/state/comment.md")]"
+
+# --- #2414 fixtures: two parts on one PR, built in the clone
+git -C "$T/clone" config user.email t@t
+git -C "$T/clone" config user.name t
+git -C "$T/clone" checkout -q -b parts-2414 "$MAIN_SHA"
+printf 'part one\n' >"$T/clone/early.txt"
+git -C "$T/clone" add early.txt
+git -C "$T/clone" commit -qm 'part 1'
+PART1_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+printf 'part two\n' >"$T/clone/part2.txt"
+git -C "$T/clone" add part2.txt
+git -C "$T/clone" commit -qm 'part 2'
+PART2_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+printf 'part two repaired\n' >"$T/clone/part2.txt"
+git -C "$T/clone" commit -qam 'part 2 repair'
+PART2_FIX_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+git -C "$T/clone" checkout -q main
+PART1_PID="$(git -C "$T/clone" diff "$MAIN_SHA" "$PART1_SHA" | git patch-id --stable | awk '{print $1}')"
+PART2_PID="$(git -C "$T/clone" diff "$PART1_SHA" "$PART2_SHA" | git patch-id --stable | awk '{print $1}')"
+PART2_FIX_PID="$(git -C "$T/clone" diff "$PART1_SHA" "$PART2_FIX_SHA" | git patch-id --stable | awk '{print $1}')"
+
+# --- #2414: --base reviews only the part's own range
+reset_with_approvals
+printf '%s\n' "$PART2_SHA" >"$T/state/heads.txt"
+start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$PART2_SHA" --base "$PART1_SHA" \
+  >/dev/null 2>"$T/base-stderr.txt" || { cat "$T/base-stderr.txt" >&2; fail "part review starts"; }
+base_wt="$(worktree_for standards)"
+grep -q '^+++ b/part2.txt$' "$base_wt/.review-context/pr.diff" || fail "part diff holds the part's file"
+! grep -q 'early.txt' "$base_wt/.review-context/pr.diff" || fail "part diff leaves out a file changed before the base"
+[ "$(sed -n 's/^patch_id=//p' "$T/tmp/review-pr/job-standards")" = "$PART2_PID" ] || fail "part patch-id is the range diff's"
+[ "$(sed -n 's/^base=//p' "$T/tmp/review-pr/job-standards")" = "$PART1_SHA" ] || fail "part state records its base"
+base_run="$(basename "$(sed -n 's/^run_dir=//p' "$T/tmp/review-pr/job-standards")")"
+bash "$REVIEW" collect job-standards >/dev/null 2>&1 || fail "part review collects"
+[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $PART2_PID, run $base_run, head $PART2_SHA, base $PART1_SHA" ] || \
+  fail "part header ends with its base: [$(head -1 "$T/state/comment.md")]"
+
+# --- #2414: a part review is not refused by another part's review
+reset_with_approvals
+printf '%s\n' "$PART2_SHA" >"$T/state/heads.txt"
+plant_comment "2026-10-09T10:00:00Z" 301 "review-pr: patch-id $PART1_PID, run r1, head $PART1_SHA, base $MAIN_SHA
+
+## standards (M)
+
+VERDICT standards: APPROVE"
+start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$PART2_SHA" --base "$PART1_SHA" \
+  >/dev/null 2>"$T/part2-stderr.txt" || { cat "$T/part2-stderr.txt" >&2; fail "part 2 is not refused by part 1's review"; }
+bash "$REVIEW" collect job-standards >/dev/null 2>&1 || fail "part 2 review collects"
+# A rerun of part 1 at a new head with a different patch-id is refused, with --base in the command.
+reset_with_approvals
+printf '%s\n' "$PART2_SHA" >"$T/state/heads.txt"
+plant_comment "2026-10-09T10:00:00Z" 301 "review-pr: patch-id $PART1_PID, run r1, head $PART1_SHA, base $MAIN_SHA
+
+## standards (M)
+
+VERDICT standards: APPROVE"
+err="$(start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$PART2_SHA" --base "$MAIN_SHA" 2>&1 >/dev/null)"; st=$?
+[ "$st" -eq 2 ] || fail "a part 1 rerun at a new head is refused (got $st): [$err]"
+grep -Fq -- "--since $PART1_SHA --base $MAIN_SHA" <<<"$err" || fail "the refusal's verify command keeps --base: [$err]"
+[ ! -e "$T/state/runs.txt" ] || fail "the part refusal starts no job"
+
+# --- #2414: a review without --base ignores part rows
+reset_with_approvals
+printf '%s\n' "$PART2_SHA" >"$T/state/heads.txt"
+plant_comment "2026-10-09T10:00:00Z" 301 "review-pr: patch-id $PART1_PID, run r1, head $PART1_SHA, base $MAIN_SHA
+
+## standards (M)
+
+VERDICT standards: APPROVE"
+start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$PART2_SHA" \
+  >/dev/null 2>"$T/bare-stderr.txt" || { cat "$T/bare-stderr.txt" >&2; fail "a bare review is not refused by a part review"; }
+bash "$REVIEW" collect job-standards >/dev/null 2>&1 || fail "bare review beside part rows collects"
+
+# --- #2414: verify with --base keeps --since inside the range and reads only the part's rounds
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+printf '%s\n' "$PART2_FIX_SHA" >"$T/state/heads.txt"
+printf 'P1 finding part2: repair part two\n' >"$T/findings.txt"
+write_record verify DONE "FIX-OK all repaired
+STATUS: DONE" 0
+err="$(start_review 8 --repo O/N --cwd "$T/clone" --model M --verify "$T/findings.txt" \
+  --since "$MAIN_SHA" --head "$PART2_FIX_SHA" --base "$PART1_SHA" 2>&1 >/dev/null)"; st=$?
+[ "$st" -eq 2 ] || fail "a --since outside the part range exits 2 (got $st)"
+grep -Fq -- '--since is outside part range' <<<"$err" || fail "the range refusal names the cause: [$err]"
+[ ! -e "$T/state/runs.txt" ] || fail "the range refusal starts no job"
+plant_comment "2026-10-09T10:00:00Z" 311 "review-pr: patch-id $PART2_PID, run r2, head $PART2_SHA, base $PART1_SHA
+
+## standards (M)
+
+P1 finding part2: repair part two
+VERDICT standards: CHANGES"
+plant_comment "2026-10-09T12:00:00Z" 312 "review-pr: patch-id $PART1_PID, head $PART1_SHA, since $MAIN_SHA, base $MAIN_SHA
+
+## verify (M)
+
+FIX-OK other part repaired
+STATUS: DONE"
+start_review 8 --repo O/N --cwd "$T/clone" --model M --verify "$T/findings.txt" \
+  --since "$PART2_SHA" --head "$PART2_FIX_SHA" --base "$PART1_SHA" >/dev/null 2>"$T/pverify-stderr.txt" || \
+  { cat "$T/pverify-stderr.txt" >&2; fail "another part's FIX-OK does not trip behind FIX-OK"; }
+grep -Fq 'P1 finding part2: repair part two' "$T/state/prompt-verify.md" || fail "part verify reads its own posted round"
+! grep -Fq 'FIX-OK other part repaired' "$T/state/prompt-verify.md" || fail "part verify leaves out another part's rounds"
+[ "$(sed -n 's/^patch_id=//p' "$T/tmp/review-pr/job-verify")" = "$PART2_FIX_PID" ] || fail "part verify patch-id is the range diff's"
+bash "$REVIEW" collect job-verify >/dev/null 2>&1 || fail "part verify collects"
+[ "$(head -1 "$T/state/comment.md")" = "review-pr: patch-id $PART2_FIX_PID, head $PART2_FIX_SHA, since $PART2_SHA, base $PART1_SHA" ] || \
+  fail "part verify header carries since then base: [$(head -1 "$T/state/comment.md")]"
+
+# --- #2414: a bad --base (short, unknown, not an ancestor) exits 2 before any worktree
+for bad in abc1234 "$B40" "$NEW_SHA"; do
+  reset_with_approvals
+  printf '%s\n' "$PART2_SHA" >"$T/state/heads.txt"
+  err="$(start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$PART2_SHA" --base "$bad" 2>&1 >/dev/null)"; st=$?
+  [ "$st" -eq 2 ] || fail "--base $bad exits 2 (got $st): [$err]"
+  grep -Fq -- "--base" <<<"$err" || fail "--base $bad refusal names the flag: [$err]"
+  [ "$(git -C "$T/clone" worktree list | grep -c 'wt-')" = "0" ] || fail "--base $bad creates no worktree"
+  [ ! -e "$T/state/runs.txt" ] || fail "--base $bad starts no job"
+done
+
+# --- #2414: merges inside the range (main advances here, so these cases run last)
+git -C "$T/origin" checkout -q main
+printf 'main side\n' >"$T/origin/main.txt"
+git -C "$T/origin" add main.txt
+git -C "$T/origin" commit -qm 'main advances'
+git -C "$T/clone" fetch -q origin main
+MAIN2_SHA="$(git -C "$T/clone" rev-parse FETCH_HEAD)"
+git -C "$T/clone" checkout -q -b parts-merge-2414 "$PART2_SHA"
+git -C "$T/clone" merge -q --no-edit "$MAIN2_SHA"
+CLEAN_MERGE_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+printf 'part three\n' >"$T/clone/part3.txt"
+git -C "$T/clone" add part3.txt
+git -C "$T/clone" commit -qm 'part 3'
+PART3_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+git -C "$T/clone" checkout -q main
+PART3_PID="$(git -C "$T/clone" diff "$CLEAN_MERGE_SHA" "$PART3_SHA" | git patch-id --stable | awk '{print $1}')"
+
+reset_with_approvals
+printf '%s\n' "$PART3_SHA" >"$T/state/heads.txt"
+start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$PART3_SHA" --base "$PART2_SHA" \
+  >/dev/null 2>"$T/clean-merge-stderr.txt" || { cat "$T/clean-merge-stderr.txt" >&2; fail "part review over a clean main merge starts"; }
+merge_wt="$(worktree_for standards)"
+grep -q '^+++ b/part3.txt$' "$merge_wt/.review-context/pr.diff" || fail "replayed part diff holds the part's file"
+! grep -q 'main.txt' "$merge_wt/.review-context/pr.diff" || fail "a main merge inside the range stays out of the part diff"
+! grep -q 'part2.txt' "$merge_wt/.review-context/pr.diff" || fail "replayed part diff leaves out the earlier part"
+[ "$(sed -n 's/^patch_id=//p' "$T/tmp/review-pr/job-standards")" = "$PART3_PID" ] || fail "replayed part patch-id is the part's own"
+find "$merge_wt/.review-context" -name 'remerge-*' | grep -q . && fail "a clean merge adds no remerge context"
+grep -q 'remerge-' "$T/state/prompt-standards.md" && fail "a clean merge lists no remerge context"
+bash "$REVIEW" collect job-standards >/dev/null 2>&1 || fail "clean-merge part review collects"
+
+git -C "$T/origin" checkout -q main
+printf 'main edit\n' >"$T/origin/file.txt"
+git -C "$T/origin" commit -qam 'main edits file'
+git -C "$T/clone" fetch -q origin main
+MAIN3_SHA="$(git -C "$T/clone" rev-parse FETCH_HEAD)"
+git -C "$T/clone" checkout -q -b parts-conflict-2414 "$PART3_SHA"
+printf 'part edit\n' >"$T/clone/file.txt"
+git -C "$T/clone" commit -qam 'part edits file'
+git -C "$T/clone" merge -q --no-edit "$MAIN3_SHA" >/dev/null 2>&1 && fail "fixture merge conflicts"
+printf 'resolved\n' >"$T/clone/file.txt"
+git -C "$T/clone" add file.txt
+git -C "$T/clone" commit -qm 'merge main, resolved'
+CONFLICT_MERGE_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+git -C "$T/clone" checkout -q main
+
+reset_with_approvals
+printf '%s\n' "$CONFLICT_MERGE_SHA" >"$T/state/heads.txt"
+start_review 8 --repo O/N --cwd "$T/clone" --model M --axes standards --head "$CONFLICT_MERGE_SHA" --base "$PART3_SHA" \
+  >/dev/null 2>"$T/conflict-merge-stderr.txt" || { cat "$T/conflict-merge-stderr.txt" >&2; fail "part review over a conflicted merge starts"; }
+conflict_wt="$(worktree_for standards)"
+remerge_name="remerge-${CONFLICT_MERGE_SHA:0:12}.diff"
+[ -f "$conflict_wt/.review-context/$remerge_name" ] || fail "a conflicted merge adds its remerge context"
+grep -q '^+resolved$' "$conflict_wt/.review-context/$remerge_name" || fail "the remerge context shows the resolution"
+grep -Fq ".review-context/$remerge_name" "$T/state/prompt-standards.md" || fail "the brief lists the remerge context"
+! grep -q 'main.txt' "$conflict_wt/.review-context/pr.diff" || fail "conflicted part diff leaves out main's changes"
+bash "$REVIEW" collect job-standards >/dev/null 2>&1 || fail "conflicted-merge part review collects"
+
 echo "review-pr: all cases passed"

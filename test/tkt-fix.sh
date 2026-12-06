@@ -4010,7 +4010,17 @@ grep -qxF "concerns=$CF" <<<"$out" || fail "B1 digest lacks concerns=$CF: $out"
 printf 'fix job is unsure about X\n' | cmp - "$CF" || fail "B1 concerns file text"
 grep -qF -- "--context $CF" "$T/calls.log" || fail "B1 verify got no --context: $(cat "$T/calls.log")"
 grep -q "review-pr|run 7" "$T/calls.log" || fail "B1 verify did not run: $(cat "$T/calls.log")"
+! grep -q '^review-pr|.*--base' "$T/calls.log" || fail "B1 verify without a state base got --base"
 [ "$(bash "$TKT_STATE" "$S" get round)" = "1" ] || fail "B1 round not 1"
+
+# #2414: a state base passes --base to the scoped verify.
+setup_case base-fix
+part_base_sha=0123456789abcdef0123456789abcdef01234567
+bash "$TKT_STATE" "$S" set base "$part_base_sha" || fail "B1 base: set base"
+printf 'done' >"$T/jobmode"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "B1 base exited $?: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=" || fail "B1 base bad verdict: $(head -n 1 <<<"$out")"
+grep -q "^review-pr|run 7 .*--base $part_base_sha" "$T/calls.log" || fail "B1 base verify got no --base: $(cat "$T/calls.log")"
 fi
 
 # B2. A later clean round carries no stale context: the verify has no --context.
