@@ -621,7 +621,9 @@ fn session_start_refuses_a_claude_model_when_no_claude_is_set_even_with_a_ruling
         let refused = h.invoke_with(&args, None, "", &[("DELEGATE_NO_CLAUDE", "1")], None);
         assert_json_error(&refused, 2, "usage");
         assert!(
-            String::from_utf8_lossy(&refused.stderr).contains("claude-*"),
+            String::from_utf8_lossy(&refused.stderr).contains(
+                "claude-* and fiber/claude/* models are refused on this host (DELEGATE_NO_CLAUDE or host-profile noClaude)",
+            ),
             "{ruling:?}: {}",
             String::from_utf8_lossy(&refused.stderr)
         );

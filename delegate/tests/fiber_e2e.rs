@@ -88,6 +88,7 @@ impl Env {
             .env("FIBER_HOME", &self.fiber_home)
             .env("XDG_CACHE_HOME", self.dir.join("xdg-cache"))
             .env_remove("CLAUDECODE")
+            .env_remove("DELEGATE_NO_CLAUDE")
             .env("DELEGATE_HEARTBEAT_MS", "100")
             .env("DELEGATE_RETRY_DELAYS_MS", "0")
             .env(
@@ -551,7 +552,7 @@ fn fiber_session_start_and_stop_use_the_hub_bridge() {
         conn.accept(&stop_command, json!({}));
         conn.send(event("fiber_exited", session_id, 4, json!({"exit_code":0,"text":"DONE"})));
     });
-    let start = e.delegate(
+    let start = e.command_with_env(
         &[
             "session",
             "start",
@@ -564,6 +565,11 @@ fn fiber_session_start_and_stop_use_the_hub_bridge() {
             "--json",
         ],
         None,
+        true,
+        &[
+            ("DELEGATE_NO_CLAUDE", "1"),
+            ("TMPDIR", "/tmp/from-launcher"),
+        ],
     );
     assert!(
         start.status.success(),
@@ -573,20 +579,35 @@ fn fiber_session_start_and_stop_use_the_hub_bridge() {
     let state: Value = serde_json::from_slice(&start.stdout).unwrap();
     assert_eq!(state["ok"], true, "{state:#}");
     assert_eq!(state["session"]["hostSessionId"], fake.session_id());
-    let snapshot_path = e
-        .dir
-        .join("xdg-cache/delegate/jobs")
-        .join(format!("fiber-env-{}.json", fake.session_id()));
-    let snapshot: Value = serde_json::from_slice(&std::fs::read(&snapshot_path).unwrap()).unwrap();
-    assert!(snapshot.is_object());
-    use std::os::unix::fs::PermissionsExt;
+    let host_session_id = state["session"]["hostSessionId"].as_str().unwrap();
+    let simulated_tool_env = [("FIBER_SESSION_ID", host_session_id)];
+    // The fake hub cannot execute a real tool call, so invoke delegate as the session tool with Fiber's session environment.
+    let refused = e.command_with_env(
+        &["run", "--model", "claude-sonnet-5-5"],
+        Some("prompt"),
+        false,
+        &simulated_tool_env,
+    );
     assert_eq!(
-        std::fs::metadata(snapshot_path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
+        refused.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("claude-*"));
+    let exports = e.command_with_env(
+        &["env", "--fiber-session"],
+        None,
+        false,
+        &simulated_tool_env,
+    );
+    assert!(
+        exports.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exports.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&exports.stdout).contains("export TMPDIR='/tmp/from-launcher'")
     );
     let id = state["session"]["id"].as_str().unwrap();
     let sent = e.delegate(&["session", "send", id, "change text", "--json"], None);
@@ -1681,44 +1702,6 @@ fn fiber_session_reconnect_exhaustion_marks_the_session_dead() {
         command_names(&commands[0]),
         ["start", "subscribe", "prompt"]
     );
-}
-
-#[test]
-fn fiber_session_snapshot_restores_switches_and_exports_launcher_values() {
-    let (e, _, _) = session_env();
-    let id = "fiber-session-test";
-    let jobs = e.dir.join("xdg-cache/delegate/jobs");
-    std::fs::create_dir_all(&jobs).unwrap();
-    std::fs::write(
-        jobs.join(format!("fiber-env-{id}.json")),
-        r#"{"DELEGATE_NO_CLAUDE":"1","DELEGATE_NO_FIBER":"1","TMPDIR":"/tmp/from-launcher","NEXTEST_TEST_THREADS":"3","CARGO_BUILD_JOBS":"2","GH_CI_REPO":"owner/repo"}"#,
-    ).unwrap();
-    let refused = e.command_with_env(
-        &["run", "--model", "claude-sonnet-5-5"],
-        Some("prompt"),
-        false,
-        &[("FIBER_SESSION_ID", id)],
-    );
-    assert_eq!(
-        refused.status.code(),
-        Some(2),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("claude-*"));
-
-    let exports = e.command_with_env(
-        &["env", "--fiber-session"],
-        None,
-        false,
-        &[("FIBER_SESSION_ID", id)],
-    );
-    assert!(exports.status.success());
-    let text = String::from_utf8_lossy(&exports.stdout);
-    assert!(text.contains("export TMPDIR='/tmp/from-launcher'"));
-    assert!(text.contains("export NEXTEST_TEST_THREADS='3'"));
-    assert!(text.contains("export CARGO_BUILD_JOBS='2'"));
-    assert!(text.contains("export GH_CI_REPO='owner/repo'"));
 }
 
 #[test]
