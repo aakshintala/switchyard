@@ -311,9 +311,16 @@ impl<W: Write> Bridge<W> {
                 let link = hub::spawn_session(self.model.clone(), cwd, self.socket.clone());
                 match link.recv(Duration::from_secs(60)) {
                     Ok(HubSessionLine::Ready(id)) => {
-                        self.session_id = id.clone();
-                        self.link = Some(link);
-                        Ok(json!({"session":{"sessionId":id}}))
+                        if let Err(error) = crate::fiber_env::save(&id) {
+                            Err((
+                                -32000,
+                                format!("could not save Fiber session environment: {error}"),
+                            ))
+                        } else {
+                            self.session_id = id.clone();
+                            self.link = Some(link);
+                            Ok(json!({"session":{"sessionId":id}}))
+                        }
                     }
                     Ok(HubSessionLine::Lost(error)) | Err(error) => Err((-32000, error)),
                     Ok(HubSessionLine::Line(_)) => {

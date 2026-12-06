@@ -8,6 +8,7 @@ pub mod cli;
 pub mod cli_info;
 pub mod config;
 pub mod doctor;
+pub mod fiber_env;
 pub mod finalize;
 pub mod gate;
 pub mod git;

@@ -1893,6 +1893,12 @@ fn session_loop(
         }
     };
     rest.session_id = Some(session_id.clone());
+    if let Err(error) = crate::fiber_env::save(&session_id) {
+        let _ = lines.send(HubSessionLine::Lost(format!(
+            "could not save Fiber session environment: {error}"
+        )));
+        return;
+    }
     lock(&shared.out).session_id = Some(session_id.clone());
     let sub_id = new_command_id();
     if !lock(&shared.out).send_checked(&subscribe_command(&sub_id, &session_id)) {
