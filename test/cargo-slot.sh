@@ -756,7 +756,7 @@ cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$M/slots" CARGO_SLOT_MAX_WAIT=1 CARG
 rc=$?
 exec 4>&-
 [ "$rc" = 75 ] || fail "CARGO_SLOT_MAX_WAIT=1 with every slot held: exit $rc, want 75"
-[ "$(tail -n 1 "$R/shim.err")" = "cargo-slot: no slot within 1 s; rerun: cargo build --features 'a b'" ] ||
+[ "$(tail -n 1 "$R/shim.err")" = "cargo-slot: no slot within 1 s: all slots are busy (contention, not a failure; nothing ran). Run the same command again in a new shell call: cargo build --features 'a b'; do not report BLOCKED for this." ] ||
   fail "wait limit stderr is [$(cat "$R/shim.err")], want the rerun line last"
 [ ! -e "$R/started" ] || fail "cargo ran after the wait limit"
 release "$M/h"

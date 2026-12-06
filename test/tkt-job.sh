@@ -39,7 +39,7 @@ log="$T/gate-retry.log"
 case "\$(cat "$T/gate-recheck-mode")" in
   pass) printf 'gate passed\\n' >"\$log"; printf 'TKT tkt-gate PASS head=%s log=%s\\n' "\$head" "\$log"; exit 0 ;;
   fail) printf 'gate still fails\\n' >"\$log"; printf 'TKT tkt-gate FAIL rc=9 log=%s\\n' "\$log"; exit 1 ;;
-  retry) printf 'cargo-slot: no slot within 540 s; rerun: cargo test\\n' >"\$log"; printf 'TKT tkt-gate RETRY rc=75 log=%s\\n' "\$log"; exit 75 ;;
+  retry) printf 'cargo-slot: no slot within 540 s: all slots are busy (contention, not a failure; nothing ran). Run the same command again in a new shell call: cargo test; do not report BLOCKED for this.\\n' >"\$log"; printf 'TKT tkt-gate RETRY rc=75 log=%s\\n' "\$log"; exit 75 ;;
 esac
 exit 2
 EOF

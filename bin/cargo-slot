@@ -253,7 +253,7 @@ def acquire_slot(directory, n, limit, args):
                     sys.stderr = open(os.devnull, "w")
                 last_n = n_elapsed
             if limit is not None and elapsed >= limit:
-                fail(75, "no slot within %d s; rerun: %s" % (limit, shlex.join(["cargo"] + args)))
+                fail(75, "no slot within %d s: all slots are busy (contention, not a failure; nothing ran). Run the same command again in a new shell call: %s; do not report BLOCKED for this." % (limit, shlex.join(["cargo"] + args)))
     except KeyboardInterrupt:
         sys.exit(130)
 
