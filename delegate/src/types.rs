@@ -222,6 +222,8 @@ pub struct ResolvedModel {
 pub struct HostProfile {
     pub default: Option<String>,
     pub models: Option<std::collections::HashMap<String, ModelEntry>>,
+    /// Explicit `allowed` flags set by host-profile model rows; rows that omit it are absent.
+    pub model_allowed: std::collections::HashMap<String, bool>,
     pub gate: Option<String>,
     pub idle_ms: Option<Option<f64>>,
     pub tool_idle_ms: Option<Option<f64>>,

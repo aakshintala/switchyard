@@ -54,11 +54,13 @@ pub fn models_table(config: &Config) -> String {
     let tiers: Vec<String> = rows.iter().map(|(_, e)| e.tiers.join(",")).collect();
     let allowed: Vec<String> = rows
         .iter()
-        .map(|(_, e)| {
-            if e.allowed {
-                "yes".to_string()
-            } else {
-                String::new()
+        .map(|(id, e)| {
+            let host = config.profile.model_allowed.contains_key(*id);
+            match (e.allowed, host) {
+                (true, true) => "yes (host)".to_string(),
+                (true, false) => "yes".to_string(),
+                (false, true) => "no (host)".to_string(),
+                (false, false) => String::new(),
             }
         })
         .collect();

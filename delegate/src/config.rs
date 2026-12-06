@@ -227,14 +227,20 @@ fn decode_host_profile(raw: Option<&Value>) -> Result<HostProfile, String> {
     }
     if let Some(models) = obj.get("models") {
         let mut models = models.clone();
+        let mut allowed = std::collections::HashMap::new();
         if let Some(rows) = models.as_object_mut() {
-            for row in rows.values_mut() {
-                if let Some(row) = row.as_object_mut() {
-                    row.remove("allowed");
+            for (k, row) in rows.iter_mut() {
+                if let Some(a) = row
+                    .as_object_mut()
+                    .and_then(|row| row.remove("allowed"))
+                    .and_then(|a| a.as_bool())
+                {
+                    allowed.insert(k.clone(), a);
                 }
             }
         }
         profile.models = Some(decode_models(&models, "host-profile.models")?);
+        profile.model_allowed = allowed;
     }
     if let Some(g) = opt_str(obj, "gate", "host-profile")? {
         profile.gate = Some(g);
@@ -314,7 +320,11 @@ pub fn load_config(
     if let Some(pm) = &profile.models {
         for (k, v) in pm {
             let mut entry = v.clone();
-            entry.allowed = models.get(k).is_some_and(|bundled| bundled.allowed);
+            entry.allowed = profile
+                .model_allowed
+                .get(k)
+                .copied()
+                .unwrap_or_else(|| models.get(k).is_some_and(|bundled| bundled.allowed));
             models.insert(k.clone(), entry);
         }
     }
@@ -497,44 +507,38 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    #[test]
-    fn host_profile_rows_preserve_bundled_allowed_and_cannot_allow_new_rows() {
+    fn profile_pool(profile_models: Value) -> HashMap<String, bool> {
+        let row = |allowed: Option<bool>| {
+            let mut r = serde_json::json!({
+                "label": "Row", "backend": "claude",
+                "price": { "input": 2, "output": 2, "cacheRead": 0, "cacheWrite": 0 }
+            });
+            if let Some(a) = allowed {
+                r["allowed"] = a.into();
+            }
+            r
+        };
+        let bundled = |allowed: bool| {
+            let mut r = row(Some(allowed));
+            r["tiers"] = serde_json::json!(["standard"]);
+            r
+        };
         let mut files = HashMap::new();
         files.insert(
             "/models.json".into(),
             serde_json::json!({
-                "default": "claude-haiku-5-5",
-                "models": {
-                    "claude-haiku-5-5": {
-                        "label": "Bundled Haiku",
-                        "backend": "claude",
-                        "allowed": true,
-                        "tiers": ["standard"],
-                        "price": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0 }
-                    }
-                }
+                "default": "on",
+                "models": { "on": bundled(true), "off": bundled(false) }
             })
             .to_string(),
         );
+        let mut pm = serde_json::Map::new();
+        for (k, v) in profile_models.as_object().unwrap() {
+            pm.insert(k.clone(), row(v.as_bool()));
+        }
         files.insert(
             "/profile.json".into(),
-            serde_json::json!({
-                "models": {
-                    "claude-haiku-5-5": {
-                        "label": "Profile Haiku",
-                        "backend": "claude",
-                        "allowed": false,
-                        "price": { "input": 2, "output": 2, "cacheRead": 0, "cacheWrite": 0 }
-                    },
-                    "profile-only": {
-                        "label": "Profile only",
-                        "backend": "claude",
-                        "allowed": "ignored",
-                        "price": { "input": 2, "output": 2, "cacheRead": 0, "cacheWrite": 0 }
-                    }
-                }
-            })
-            .to_string(),
+            serde_json::json!({ "models": pm }).to_string(),
         );
         let cfg = load_config(LoadConfigOpts {
             models_path: "/models.json".into(),
@@ -542,8 +546,32 @@ mod tests {
             read_file: Some(reader(files)),
         })
         .unwrap();
-        assert!(cfg.models["claude-haiku-5-5"].allowed);
-        assert!(!cfg.models["profile-only"].allowed);
+        cfg.models
+            .into_iter()
+            .map(|(k, v)| (k, v.allowed))
+            .collect()
+    }
+
+    #[test]
+    fn host_profile_allowed_adds_enables_and_removes_pool_rows() {
+        // value true/false sets allowed; null means the row omits the field.
+        let pool = profile_pool(serde_json::json!({
+            "new-true": true,
+            "new-omitted": null,
+            "off": true,
+            "on": false
+        }));
+        assert!(pool["new-true"]);
+        assert!(!pool["new-omitted"]);
+        assert!(pool["off"]);
+        assert!(!pool["on"]);
+    }
+
+    #[test]
+    fn host_profile_omitted_allowed_keeps_bundled_value() {
+        let pool = profile_pool(serde_json::json!({ "on": null, "off": null }));
+        assert!(pool["on"]);
+        assert!(!pool["off"]);
     }
 
     #[test]
