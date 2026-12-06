@@ -2326,6 +2326,21 @@ if printf '%s' "$out" | grep -q '^STALL 4271' \
 else
   fail "a-claude-lanes-wake-is-sendmessage-not-delegate-session-send ($out)"
 fi
+# A stopped lane whose report says PART_DONE k/n with k<n has parts to go: LIVE.
+# k=n is the ordinary done status and a malformed count is an unknown one; both
+# keep the stopped-lane STALL row (#2413).
+for c in "PD1 1/3 LIVE" "PD2 3/3 STALL" "PD3 4/3 STALL" "PD4 0/3 STALL" "PD5 x/3 STALL"; do
+  set -- $c
+  r=$(newrun "$1"); boxlane "$r" 4271 fiber-4271-build
+  printf '[{"name":"fiber-4271-build","state":"done","status":"idle"}]' > "$T/cagents"
+  rep "$r" 4271 "STATUS: PART_DONE $2 — part landed."
+  out=$(FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 bash "$BIN/lanecheck" 2>&1)
+  if printf '%s' "$out" | grep -q "^$3 4271"; then
+    ok "part-done-$2-is-$3"
+  else
+    fail "part-done-$2-is-$3 ($out)"
+  fi
+done
 # Ticket comments from any role use the same report-identity/time answer rule
 # as archived rulings. The comment must be fetched only for an open ask, and a
 # failed fetch must leave that ask visible.

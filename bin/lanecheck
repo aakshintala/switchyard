@@ -2678,6 +2678,14 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
             and re.match(r"^STATUS\s*:\s*PLANNED\b", rep[1], re.I)
             and not open_ask and lane_started is not None
             and newest_lane is not None and newest_lane[0] > lane_started)
+        # `STATUS: PART_DONE k/n` with 1 <= k < n is a lane between parts of a
+        # split ticket: more parts follow, so it is LIVE, not a stalled lane.
+        # k = n is the ordinary done report; k > n or a non-positive or
+        # non-integer count is unknown and gets no special case (#2413).
+        pd = (re.match(r"^STATUS\s*:\s*PART_DONE\s+([1-9]\d*)/([1-9]\d*)\b", rep[1], re.I)
+              if fresh and rep is not None else None)
+        if pd and int(pd.group(1)) < int(pd.group(2)):
+            working = True
         if open_ask:
             blind += (f"  ASK-OPEN it reported \"{rep[1]}\" and {why} — read "
                       f"{rep[4]}, then `{ruled_cmd}`. The lane "
