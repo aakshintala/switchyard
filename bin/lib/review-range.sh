@@ -1,5 +1,16 @@
 # Shared review ranges for review-pr and tkt-verify.
 
+# range_merge_clean CLONE MERGE: succeed when MERGE carries no unreviewed
+# conflict resolution, i.e. its --remerge-diff is the header line alone
+# (review-pr adds remerge context only past that line). Fail 1 when the merge
+# carries a resolution, 2 when git cannot show it.
+range_merge_clean() {
+  local clone="$1" merge="$2" lines
+  lines="$(git -C "$clone" show --remerge-diff --no-ext-diff --no-textconv \
+    --format='merge %H%n' "$merge" | grep -c .)" || return 2
+  [ "$lines" -le 1 ]
+}
+
 # replay_onto CLONE NEW_MB OLD_MB COMMIT: replay COMMIT's changes since OLD_MB
 # onto NEW_MB and print the replayed commit (parents NEW_MB and COMMIT).
 # Returns 0 for a clean replay, 1 when the replay holds conflict markers (the

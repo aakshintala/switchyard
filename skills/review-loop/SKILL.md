@@ -5,7 +5,7 @@ description: "Review, repair and verify a PR until it can merge: reviews from a 
 
 The loop for one PR. Reviews run on models from a different family than the one that wrote most of the PR, at the same rung or higher; pick them per the `delegate` skill. When a pick lands on that family, swap it and say so on the PR.
 
-**Identity.** Local checks use the workflow doc's subset as a speedup; for Fiber, run `scripts/check --rules-by-path`. CI on the exact head plus the review verdict gates the merge. A verdict covers the `git patch-id --stable` of the PR's diff: a rebase that keeps the patch keeps its verdict, and any other change needs a new one. CI covers the head SHA: a green run on an older SHA never satisfies merge.
+**Identity.** Local checks use the workflow doc's subset as a speedup; for Fiber, run `scripts/check --rules-by-path`. CI on the exact head plus the review verdict gates the merge. A verdict covers the `git patch-id --stable` of the PR's diff: a rebase that keeps the patch keeps its verdict, and any other change needs a new one. On a parts ticket (state `part`), `ship-pr` instead accepts the PR only when every part range carries its own approving `, base` verdict and the ranges chain from the merge-base to the reviewed head, with a clean merge of main as an accepted link. CI covers the head SHA: a green run on an older SHA never satisfies merge.
 
 **Counter.** Each PR has one fix counter. A fix round is one fix dispatch plus its scoped verify, and adds one. With a state file it is the key `round`, which `tkt-fix` keeps. Read the planning and fix budgets with `tkt-state <state> get verifier_round` and `tkt-state <state> get round`; an absent key is zero.
 

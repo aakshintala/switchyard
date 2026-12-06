@@ -2661,4 +2661,189 @@ total=0; while IFS= read -r s; do total=$((total + s)); done <"$ST/sleeps.txt"
 [ -e "$HOLD" ] || fail "ship-pr leaves the hold file alone"
 rm -f "$HOLD"
 
+# ===== parts-as-commits chain (#2415): each part range carries its own
+# ===== approving verdict, chaining the merge-base to --reviewed.
+range_pid() { git -C "$WT" diff "$1" "$2" | git patch-id --stable | awk '{print $1}'; }
+parts_state() {
+  printf 'part=%s\nplan=takeover test\noutside_plan=feature.txt\n' "$1" >"$S/parts-state"
+}
+parts_commit() {
+  printf '%s\n' "$1" >>"$WT/feature.txt"
+  git -C "$WT" commit -qam "$2"
+}
+# part_review ID CREATED RUN BASE HEAD PID: one approved part verdict object.
+part_review() {
+  jq -nc --argjson id "$1" --arg created "$2" --arg run "$3" --arg base "$4" --arg head "$5" --arg pid "$6" \
+    '{id:$id,created_at:$created,author_association:"OWNER",body:("review-pr: patch-id "+$pid+", run "+$run+", head "+$head+", base "+$base+"\n\n## standards (test)\n\nVERDICT standards: APPROVE\n\n## spec (test)\n\nVERDICT spec: APPROVE")}'
+}
+part_changes_review() {
+  jq -nc --argjson id "$1" --arg created "$2" --arg run "$3" --arg base "$4" --arg head "$5" --arg pid "$6" \
+    '{id:$id,created_at:$created,author_association:"OWNER",body:("review-pr: patch-id "+$pid+", run "+$run+", head "+$head+", base "+$base+"\n\n## standards (test)\n\nVERDICT standards: CHANGES\n\nP1 test: rework the helper\n\n## spec (test)\n\nVERDICT spec: APPROVE")}'
+}
+chain_ship() { run 7 --repo O/N --reviewed "$HEAD0" --worktree "$WT" --ticket-state "$S/parts-state"; }
+
+# A 3-part chain with an approving verdict per range merges.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p3 'part 3'; P3="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$P3"
+R1="$(range_pid "$M0" "$P1")"; R2="$(range_pid "$P1" "$P2")"; R3="$(range_pid "$P2" "$P3")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_review 502 2026-11-04T11:00:00Z parts-r2 "$P1" "$P2" "$R2"
+  part_review 503 2026-11-04T12:00:00Z parts-r3 "$P2" "$P3" "$R3"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 0 "3-part chain merges"
+[ "$(tail -n 1 <<<"$OUT")" = "merged $MERGE_SHA" ] || fail "3-part chain still merges: [$OUT]"
+
+# A missing middle verdict refuses naming that range.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p3 'part 3'; P3="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$P3"
+R1="$(range_pid "$M0" "$P1")"; R3="$(range_pid "$P2" "$P3")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_review 503 2026-11-04T12:00:00Z parts-r3 "$P2" "$P3" "$R3"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 5 "missing middle verdict refuses"; expect_refused REVIEW "missing middle verdict"
+no_merge "missing middle verdict"
+grep -Fq "parts chain gap: $P1 -> $P2: gap in the chain" <<<"$ERR" || fail "missing middle names its range: [$ERR]"
+
+# A middle verdict of CHANGES refuses naming that range.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p3 'part 3'; P3="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$P3"
+R1="$(range_pid "$M0" "$P1")"; R2="$(range_pid "$P1" "$P2")"; R3="$(range_pid "$P2" "$P3")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_changes_review 502 2026-11-04T11:00:00Z parts-r2 "$P1" "$P2" "$R2"
+  part_review 503 2026-11-04T12:00:00Z parts-r3 "$P2" "$P3" "$R3"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 5 "CHANGES middle verdict refuses"; expect_refused REVIEW "CHANGES middle verdict"
+no_merge "CHANGES middle verdict"
+grep -Fq "parts chain gap: $P1 -> $P2: no approving verdict for that range (verdict: changes)" <<<"$ERR" || fail "CHANGES middle names its range: [$ERR]"
+
+# A chain that stops before the head refuses naming the gap to --reviewed.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p3 'part 3, unreviewed'; P3="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$P3"
+R1="$(range_pid "$M0" "$P1")"; R2="$(range_pid "$P1" "$P2")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_review 502 2026-11-04T11:00:00Z parts-r2 "$P1" "$P2" "$R2"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 5 "gap to the head refuses"; expect_refused REVIEW "gap to the head"
+no_merge "gap to the head"
+grep -Fq "parts chain gap: $P2 -> $P3: gap in the chain" <<<"$ERR" || fail "head gap names its range: [$ERR]"
+
+# A clean merge of main between parts is an accepted link with no verdict.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+advance_main other.txt o
+git -C "$WT" fetch -q origin
+git -C "$WT" merge --no-edit origin/main -m 'merge main' || fail "clean merge fixture merges"
+M="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" rev-parse --verify -q "$M^2" >/dev/null || fail "clean merge fixture is a merge"
+parts_commit p3 'part 3'; P3="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$P3"
+NEWMAIN="$(git --git-dir="$ORIGIN" rev-parse refs/heads/main)"
+[ "$(git -C "$WT" merge-base origin/main "$P3")" = "$NEWMAIN" ] || fail "merge moved the merge-base: [$NEWMAIN]"
+R1="$(range_pid "$M0" "$P1")"; R2="$(range_pid "$P1" "$P2")"; R3="$(range_pid "$M" "$P3")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_review 502 2026-11-04T11:00:00Z parts-r2 "$P1" "$P2" "$R2"
+  part_review 503 2026-11-04T12:00:00Z parts-r3 "$M" "$P3" "$R3"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 0 "clean merge-of-main link merges"
+[ "$(tail -n 1 <<<"$OUT")" = "merged $MERGE_SHA" ] || fail "clean merge link still merges: [$OUT]"
+
+# A merge of main with an unreviewed conflict resolution refuses.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+printf 'mainline\n' >"$C/feature.txt"
+git -C "$C" add feature.txt && git -C "$C" commit -qm 'main feature.txt' && git -C "$C" push -q origin main
+git -C "$WT" fetch -q origin
+if git -C "$WT" merge --no-edit origin/main >/dev/null 2>&1; then fail "conflict fixture conflicts"; fi
+printf 'resolved\n' >"$WT/feature.txt"; git -C "$WT" add feature.txt
+git -C "$WT" commit -qm 'merge main, resolve the conflict'
+M="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$M"
+R1="$(range_pid "$M0" "$P1")"; R2="$(range_pid "$P1" "$P2")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_review 502 2026-11-04T11:00:00Z parts-r2 "$P1" "$P2" "$R2"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 5 "conflicted merge link refuses"; expect_refused REVIEW "conflicted merge link"
+no_merge "conflicted merge link"
+grep -Fq "parts chain gap: $P2 -> $M: merge with an unreviewed remerge-diff" <<<"$ERR" || fail "conflicted merge names its link: [$ERR]"
+grep -Fq "start the next part's base before the merge" <<<"$ERR" || fail "conflicted merge tells the lane the fix: [$ERR]"
+
+# A fix commit after CI fails at the head is an ordinary range ending at --reviewed.
+setup
+M0="$(git -C "$WT" merge-base origin/main HEAD)"
+parts_commit p1 'part 1'; P1="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p2 'part 2'; P2="$(git -C "$WT" rev-parse HEAD)"
+parts_commit p3 'part 3'; P3="$(git -C "$WT" rev-parse HEAD)"
+parts_commit cifix 'fix the CI failure'; F="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin feature
+HEAD0="$F"
+R1="$(range_pid "$M0" "$P1")"; R2="$(range_pid "$P1" "$P2")"; R3="$(range_pid "$P2" "$P3")"; R4="$(range_pid "$P3" "$F")"
+{ part_review 501 2026-11-04T10:00:00Z parts-r1 "$M0" "$P1" "$R1"
+  part_review 502 2026-11-04T11:00:00Z parts-r2 "$P1" "$P2" "$R2"
+  part_review 503 2026-11-04T12:00:00Z parts-r3 "$P2" "$P3" "$R3"
+  part_review 504 2026-11-04T13:00:00Z parts-r4 "$P3" "$F" "$R4"; } | jq -cs '.' >"$ST/review-comments"
+parts_state 3
+chain_ship
+expect 0 "CI-fix range merges"
+[ "$(tail -n 1 <<<"$OUT")" = "merged $MERGE_SHA" ] || fail "CI-fix range still merges: [$OUT]"
+
+# A parts ticket with no part verdicts ships on the whole-PR verdict as before.
+setup
+parts_commit p1 'part 1'
+git -C "$WT" push -q origin feature
+HEAD0="$(git -C "$WT" rev-parse HEAD)"
+parts_state 2
+chain_ship
+expect 0 "parts state without part verdicts falls back to the whole verdict"
+[ "$(tail -n 1 <<<"$OUT")" = "merged $MERGE_SHA" ] || fail "fallback still merges: [$OUT]"
+
+# A head whose message contains [skip ci] refuses on every PR.
+setup
+git -C "$WT" commit -q --amend -m 'feature [skip ci]'
+git -C "$WT" push -q --force-with-lease origin feature
+HEAD0="$(git -C "$WT" rev-parse HEAD)"
+ship
+expect 5 "skip-ci head refuses"; expect_refused SHIP "skip-ci head"
+no_merge "skip-ci head"
+grep -Fqx "ship-pr: head $HEAD0 carries [skip ci]: CI will not run. Push a commit without it, have it reviewed, then rerun ship-pr" <<<"$ERR" || fail "skip-ci head message: [$ERR]"
+
+# A PR body containing [skip ci] refuses, since the squash message is the body.
+setup
+printf 'Resolves #97\n\n[skip ci] test note\n' >"$ST/body"
+ship
+expect 5 "skip-ci body refuses"; expect_refused SHIP "skip-ci body"
+no_merge "skip-ci body"
+grep -Fq 'PR body contains [skip ci]' <<<"$ERR" || fail "skip-ci body message: [$ERR]"
+
 echo "ship-pr: all cases passed"
