@@ -640,6 +640,14 @@ if [ "$haiku_exempt_pending" = 1 ]; then
 fi
 r0="$(tkt get review_ids 2>/dev/null || true)"; rh="$(tkt get review_head 2>/dev/null || true)"; rids=""; [ "$ruling_given" -eq 1 ] || { [ "$rh" = "$head" ] && rids="$r0"; }
 spec_issue="$(tkt get spec_issue 2>/dev/null || true)"
+# A part ticket tells every reviewer its part and fence, so work for later parts is not a finding.
+part="$(tkt get part 2>/dev/null || true)"
+if [ -n "$part" ]; then
+  part_scope="$run/$namebase$part_suffix-part-scope.md"
+  { printf 'Part: %s\n\nFence:\n' "$part"; tkt list fence 2>/dev/null || true
+    printf '\nReview this PR as part %s only: work the ticket assigns to later parts is out of scope and is not a finding.\n' "$part"; } >"$part_scope"
+  context_args+=(--context "$part_scope")
+fi
 # A RESTART slot holds no reusable job: a collect that reported
 # BAD-VERDICT or unrestorable UNFINISHED for that axis replaced its id,
 # so this run starts the axis again and keeps the other ids.
