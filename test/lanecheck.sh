@@ -2516,4 +2516,49 @@ else
 fi
 printf '[]' > "$T/cagents"
 
+# switchyard#2417: a retire moves the Box's run/fiber-N.* and run/fiber-N-* into
+# run/stale/N-<ts>/, the move muselaunch asks for by hand. Nothing moves on a
+# refused retire or beside a live pid, and fiber-N0* is never matched.
+mkstale() { # mkstale <boxrun> <ticket>
+  mkdir -p "$1"
+  : > "$1/fiber-$2.state"; : > "$1/fiber-$2-build.log"; : > "$1/fiber-$2-build.pid"
+  : > "$1/fiber-${2}0.state"; : > "$1/fiber-${2}0-build.log"
+}
+: > "$T/prs"
+r=$(newrun st1); lane "$r" 4410 fiber-4410-build abc; br=$T/boxrun-st1; mkstale "$br" 4410
+out=$(FW_RUN=$r FW_BOX_RUN=$br STUB_SSH_EXEC=1 bash "$BIN/lanecheck" done 4410 2>&1); grc=$?
+sd=$(ls -d "$br"/stale/4410-* 2>/dev/null | head -1)
+if [ "$grc" = 0 ] && [ -n "$sd" ] && [ -f "$sd/fiber-4410.state" ] && [ -f "$sd/fiber-4410-build.log" ] \
+   && [ ! -e "$br/fiber-4410.state" ] && [ ! -e "$br/fiber-4410-build.log" ] \
+   && printf '%s' "$out" | grep -qF "moved to stale: $sd/fiber-4410.state"; then
+  ok done-moves-box-lane-files-to-stale
+else
+  fail "done-moves-box-lane-files-to-stale (rc=$grc; $out)"
+fi
+if [ -f "$br/fiber-44100.state" ] && [ -f "$br/fiber-44100-build.log" ] && [ ! -e "$sd/fiber-44100.state" ]; then
+  ok done-stale-move-leaves-fiber-n0-files
+else
+  fail "done-stale-move-leaves-fiber-n0-files"
+fi
+
+r=$(newrun st2); lane "$r" 4411 fiber-4411-build abc; br=$T/boxrun-st2; mkstale "$br" 4411
+printf '4412 tests/4411-x\n' > "$T/prs"
+out=$(FW_RUN=$r FW_BOX_RUN=$br STUB_SSH_EXEC=1 bash "$BIN/lanecheck" done 4411 2>&1); grc=$?
+: > "$T/prs"
+if [ "$grc" = 2 ] && [ -f "$br/fiber-4411.state" ] && [ -f "$br/fiber-4411-build.log" ] && [ ! -d "$br/stale" ]; then
+  ok refused-done-moves-nothing-to-stale
+else
+  fail "refused-done-moves-nothing-to-stale (rc=$grc; $out)"
+fi
+
+r=$(newrun st3); lane "$r" 4413 fiber-4413-build abc; br=$T/boxrun-st3; mkstale "$br" 4413
+printf '%s\n' "$$" > "$br/fiber-4413-build.pid"
+out=$(FW_RUN=$r FW_BOX_RUN=$br STUB_SSH_EXEC=1 bash "$BIN/lanecheck" done 4413 2>&1); grc=$?
+if [ "$grc" = 0 ] && [ -f "$br/fiber-4413.state" ] && [ ! -d "$br/stale" ] \
+   && printf '%s' "$out" | grep -qF 'stale files kept for #4413'; then
+  ok done-with-live-pid-moves-nothing-to-stale
+else
+  fail "done-with-live-pid-moves-nothing-to-stale (rc=$grc; $out)"
+fi
+
 exit "$rc"
