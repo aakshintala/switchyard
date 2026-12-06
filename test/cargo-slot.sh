@@ -1213,5 +1213,13 @@ LOCK_HOLDER=$HOLD_PID
 release "$L"
 wait "$LOCK_HOLDER"
 
+# Acceptance: lock files are group-writable whatever the umask, so a shared
+# setgid CARGO_SLOT_DIR works across users.
+new_run slot-mode
+(umask 022; cargo_as "$R" CARGO_SLOTS=1 CARGO_SLOT_DIR="$T/mode-slots" -- build) ||
+  fail "slot-mode build failed"
+mode=$(stat -c %a "$T/mode-slots/slot-1.lock" 2>/dev/null || stat -f %Lp "$T/mode-slots/slot-1.lock")
+[ "$mode" = 664 ] || fail "slot-1.lock mode $mode, want 664"
+
 echo "cargo-slot: all cases passed"
 cleanup

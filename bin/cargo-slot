@@ -141,12 +141,22 @@ def dead_holder_pid(fd):
     return None
 
 
+def open_lock(path):
+    # 0664 whatever the umask: in a shared CARGO_SLOT_DIR (setgid group dir),
+    # a lock file one user creates must open O_RDWR for the group's others.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
+    st = os.fstat(fd)
+    if st.st_uid == os.getuid() and st.st_mode & 0o777 != 0o664:
+        os.fchmod(fd, 0o664)
+    return fd
+
+
 def reclaim_dead_slot(path, fd, pid):
     # Serialize the path check and rename: another reclaimer may have already
     # moved this inode and installed a new, live lock file at path.
     guard_path = os.path.join(os.path.dirname(path), ".reclaim.lock")
     try:
-        guard_fd = os.open(guard_path, os.O_RDWR | os.O_CREAT, 0o644)
+        guard_fd = open_lock(guard_path)
     except OSError as err:
         fail(1, "cannot open %s: %s" % (guard_path, err.strerror))
     try:
@@ -211,7 +221,7 @@ def acquire_slot(directory, n, limit, args):
                 path = os.path.join(directory, "slot-%d.lock" % k)
                 # flock locks the inode: mv slot-k.lock slot-k.lock.aside frees a slot without touching any process.
                 try:
-                    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+                    fd = open_lock(path)
                 except OSError as err:
                     fail(1, "cannot open %s: %s" % (path, err.strerror))
                 try:
