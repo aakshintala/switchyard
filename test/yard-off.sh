@@ -22,6 +22,15 @@ case "\$(cat "$T/mode")" in
   http500) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
   net) echo "error connecting to api.github.com" >&2; exit 1 ;;
   silent) exit 4 ;;
+  limited)
+    case "\$*" in
+      "api rate_limit"*) echo 1796564520; exit 0 ;;
+    esac
+    printf '{\n  "message": "API rate limit exceeded for user ID 1.",\n  "status": "403"\n}\n'
+    echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1 ;;
+  body403)
+    printf '{\n  "message": "Resource not accessible",\n  "status": "403"\n}\n'
+    echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1 ;;
 esac
 EOF
 chmod +x "$T/bin/gh"
@@ -65,6 +74,21 @@ printf 'silent\n' >"$T/mode"
 run_state acme/widget
 [ "$RC" -eq 1 ] || fail "silent failure: exit $RC, want 1"
 [ "$ERR" = 'gh api exited 4' ] || fail "silent failure: reason [$ERR]"
+
+# A 403 prints a JSON body on stdout; the reason is gh's stderr line, not `{`.
+printf 'body403\n' >"$T/mode"
+run_state acme/widget
+[ "$RC" -eq 1 ] || fail "403: exit $RC, want 1"
+[ -z "$OUT" ] || fail "403: stdout [$OUT], want empty"
+[ "$ERR" = 'gh: Resource not accessible (HTTP 403)' ] || fail "403: reason [$ERR]"
+
+# A rate limit names the reset time so the caller reruns after it.
+printf 'limited\n' >"$T/mode"
+run_state acme/widget
+[ "$RC" -eq 1 ] || fail "rate limit: exit $RC, want 1"
+[ -z "$OUT" ] || fail "rate limit: stdout [$OUT], want empty"
+[ "$ERR" = 'GitHub API rate limited until 13:42Z: rerun after the reset (gh: API rate limit exceeded for user ID 1. (HTTP 403))' ] \
+  || fail "rate limit: reason [$ERR]"
 
 # An empty repo argument refuses without calling gh.
 : >"$T/calls.log"
