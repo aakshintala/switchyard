@@ -737,6 +737,7 @@ printf 'lane is unsure about X\n' | cmp - "$concerns_file" || fail "concerns-lan
 [ "$(grep -c '^gate|' "$T/calls.log")" -eq 1 ] || fail "concerns-lane: gate runs once"
 [ "$(grep -c '^review-start|' "$T/calls.log")" -eq 3 ] || fail "concerns-lane: review pair starts"
 [ "$(grep '^review-start|' "$T/calls.log" | grep -F -c -- "--context $concerns_file")" -eq 3 ] || fail "concerns-lane: every review start receives its context file"
+! grep '^review-start|' "$T/calls.log" | grep -q -- 'part-scope' || fail "no part: no part-scope context"
 grep -q '^review-collect|' "$T/calls.log" || fail "concerns-lane: reviews are collected"
 [ "$(sed -n '2p' <<<"$OUT")" = "concerns=$concerns_file" ] || fail "concerns-lane: digest starts with the concerns path"
 
@@ -1871,6 +1872,7 @@ ffile="$(bash "$TKT_STATE" "$S" get findings)"
 # --- part 2 writes -part2- findings and leaves the part-1 file byte-identical ---
 setup_case part2-findings
 bash "$TKT_STATE" "$S" set part 2 || fail "part2-findings: set part"
+printf "fence=src/a.txt\n" >>"$S"
 printf 'PART1-FINDINGS\n' >"$CDIR/run/switchyard-528-findings-r0.md"
 cp "$CDIR/run/switchyard-528-findings-r0.md" "$T/part1-copy.md"
 run_build
@@ -1880,6 +1882,12 @@ ffile="$(bash "$TKT_STATE" "$S" get findings)"
 [ "$ffile" = "$CDIR/run/switchyard-528-part2-findings-r0.md" ] || fail "part2-findings: findings key is [$ffile]"
 [ -f "$ffile" ] || fail "part2-findings: part2 findings file missing"
 cmp -s "$CDIR/run/switchyard-528-findings-r0.md" "$T/part1-copy.md" || fail "part2-findings: part-1 findings file changed"
+scope_file="$CDIR/run/switchyard-528-part2-part-scope.md"
+[ "$(grep '^review-start|' "$T/calls.log" | grep -F -c -- "--context $scope_file")" -eq 3 ] || fail "part2-findings: every review start receives the part-scope file"
+grep -qx 'Part: 2' "$scope_file" || fail "part2-findings: scope file names the part"
+grep -qx 'Review this PR as part 2 only: work the ticket assigns to later parts is out of scope and is not a finding.' "$scope_file" || fail "part2-findings: scope file has the out-of-scope line"
+grep -qx 'src/a.txt' "$scope_file" || fail "part2-findings: scope file lists the fence"
+[ "$(grep -c '^review-start|' "$T/calls.log")" -eq 3 ] || fail "part2-findings: three starts"
 
 # --- findings-overwrite guard: an existing destination the state did not
 # write is refused with exit 2 and left byte-identical, before collect runs ---
