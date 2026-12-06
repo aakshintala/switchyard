@@ -681,7 +681,10 @@ PY
   elif _prs=$(gh pr list --repo "${FW_REPO:-aakshintala/fiber}" --state open --limit 200 --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"' 2>/dev/null); then
     _prs_ok=1
   fi
+  # An already-retired rerun skips the guards above but still reaches shared
+  # claim/worktree cleanup below, so define those helpers outside that guard.
   # #1986 uses the same ticket-state lookup for the merged and open-PR guards.
+  fi
   state_value_for_ticket() {
     local ticket="$1" key="$2" state_file value
     for state_file in "$R"/*-"$ticket".state "$R/fiber-$ticket.state"; do
@@ -693,6 +696,135 @@ PY
       fi
     done
   }
+  if [ "$FW_LOCAL_BOX" = 1 ]; then
+    worktree_boxssh=${FW_BOX_LOCAL:-$script_dir/box-local.sh}
+  else
+    worktree_boxssh=${BOX_SSH:-${FW_SSH:-ssh}}
+  fi
+  worktree_keep() { printf 'worktree kept: %s (%s)\n' "$1" "$2"; }
+  worktree_host_for_ticket() {
+    local ticket="$1" hosts host_count host
+    hosts=$(awk -F '\t' -v t="$ticket" '$2 == t { print $3 }' "$roster" | sort -u)
+    host_count=$(printf '%s\n' "$hosts" | awk 'NF { n++ } END { print n+0 }')
+    [ "$host_count" = 1 ] || { printf unknown; return; }
+    host=$(printf '%s\n' "$hosts" | head -n 1)
+    case "$host" in
+      mac) printf local ;;
+      box|muse) printf box ;;
+      *) printf unknown ;;
+    esac
+  }
+  worktree_box_path_state() {
+    local path="$1" quoted result
+    printf -v quoted '%q' "$path"
+    result=$("$worktree_boxssh" -o BatchMode=yes "$BOX" \
+      "if [ -e $quoted ]; then printf FOUND; else printf MISSING; fi" 2>/dev/null) || return 2
+    case "$result" in
+      FOUND) return 0 ;;
+      MISSING) return 1 ;;
+      *) return 2 ;;
+    esac
+  }
+  worktree_box_git() {
+    local path="$1" command="$2" quoted
+    printf -v quoted '%q' "$path"
+    "$worktree_boxssh" -o BatchMode=yes "$BOX" "git -C $quoted $command" 2>/dev/null
+  }
+  worktree_seen_paths=("")
+  remove_ticket_worktrees() {
+    local ticket="$1" state_file path repo host_hint host branch status pr_json pr_status quoted prior
+    for state_file in "$R"/*-"$ticket".state "$R/fiber-$ticket.state"; do
+      [ -f "$state_file" ] || continue
+      path=$(sed -n 's/^worktree=//p' "$state_file" | head -n 1)
+      [ -n "$path" ] || continue
+      for prior in "${worktree_seen_paths[@]}"; do
+        [ "$prior" != "$path" ] || continue 2
+      done
+      worktree_seen_paths+=("$path")
+      host_hint=$(worktree_host_for_ticket "$ticket")
+      host=""
+      case "$host_hint" in
+        local)
+          if [ -e "$path" ]; then host=local; else worktree_keep "$path" 'not found'; continue; fi
+          ;;
+        box)
+          if worktree_box_path_state "$path"; then host=box
+          else
+            status=$?
+            if [ "$status" = 1 ]; then worktree_keep "$path" 'not found'
+            else worktree_keep "$path" 'remove failed'; fi
+            continue
+          fi
+          ;;
+        *)
+          if [ -e "$path" ]; then
+            host=local
+          elif worktree_box_path_state "$path"; then
+            host=box
+          else
+            status=$?
+            if [ "$status" = 1 ]; then worktree_keep "$path" 'not found'
+            else worktree_keep "$path" 'remove failed'; fi
+            continue
+          fi
+          ;;
+      esac
+      if [ "$host" = local ]; then
+        branch=$(git -C "$path" branch --show-current 2>/dev/null) || {
+          worktree_keep "$path" 'remove failed'; continue;
+        }
+        status=$(git -C "$path" status --porcelain 2>/dev/null) || {
+          worktree_keep "$path" 'remove failed'; continue;
+        }
+      else
+        branch=$(worktree_box_git "$path" 'branch --show-current') || {
+          worktree_keep "$path" 'remove failed'; continue;
+        }
+        status=$(worktree_box_git "$path" 'status --porcelain') || {
+          worktree_keep "$path" 'remove failed'; continue;
+        }
+      fi
+      if [ -n "$status" ]; then worktree_keep "$path" dirty; continue; fi
+      if [ -z "$branch" ]; then worktree_keep "$path" 'no PR'; continue; fi
+      repo=$(sed -n 's/^repo=//p' "$state_file" | head -n 1)
+      repo=${repo:-${FW_REPO:-aakshintala/fiber}}
+      if pr_json=$(gh pr list --head "$branch" --state all --repo "$repo" --json state,mergedAt 2>/dev/null); then
+        pr_status=$(python3 -I -c 'import json,sys
+try:
+    rows=json.load(sys.stdin)
+except Exception:
+    rows=[]
+if not isinstance(rows,list): rows=[]
+states=[row.get("state") for row in rows if isinstance(row,dict)]
+if any(state == "OPEN" for state in states): print("open")
+elif any(state in ("MERGED","CLOSED") for state in states): print("terminal")
+else: print("none")' <<<"$pr_json") || pr_status=none
+      else
+        pr_status=none
+      fi
+      case "$pr_status" in
+        terminal) ;;
+        open) worktree_keep "$path" 'PR open'; continue ;;
+        *) worktree_keep "$path" 'no PR'; continue ;;
+      esac
+      if [ "$host" = local ]; then
+        if git -C "$path" worktree remove "$path" >/dev/null 2>&1; then
+          printf 'worktree removed: %s\n' "$path"
+        else
+          worktree_keep "$path" 'remove failed'
+        fi
+      else
+        printf -v quoted '%q' "$path"
+        if "$worktree_boxssh" -o BatchMode=yes "$BOX" \
+            "git -C $quoted worktree remove $quoted" >/dev/null 2>&1; then
+          printf 'worktree removed: %s\n' "$path"
+        else
+          worktree_keep "$path" 'remove failed'
+        fi
+      fi
+    done
+  }
+  if [ "$already_retired" != 1 ] || [ -n "$handed_card" ]; then
   handoff_problem_for() {
     local open_pr="$1" handoff_ok p
     handoff_problem=""
@@ -1045,6 +1177,9 @@ except (OSError, subprocess.TimeoutExpired, ValueError):
         echo "  ssh roundhouse-7010-plus-1.local 'PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}'"
       fi
     done
+    # The live-session guard above skips this path until the ticket's final
+    # roster entry retires, just like its fence grants and file claims.
+    remove_ticket_worktrees "$t" || true
   done
   exit 0
 fi
