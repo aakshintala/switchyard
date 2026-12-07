@@ -2137,6 +2137,16 @@ run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md" --model claude
 [ "$RC" -eq 0 ] || fail "ruled Sonnet resume exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 grep -qx "resumemodelruling=$RULING_URL" "$T/stub.log" || fail "ruling.lane reaches delegate resume"
 
+# --- a numbered Verifier slot falls back to ruling.verifier ---
+setup_case ruling-verifier-round
+bash "$TKT_STATE" "$S" set model.verifier-r2-drift claude-sonnet-5-5 || fail "set Sonnet verifier round model"
+bash "$TKT_STATE" "$S" set ruling.verifier "$RULING_URL" || fail "set ruling.verifier"
+reset_stub
+make_record stub-1 DONE none 0 1 0
+run_job --slot verifier-r2-drift --template "$T/tmpl-basic.md"
+[ "$RC" -eq 0 ] || fail "ruling.verifier covers verifier-r2-drift (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -qx "runmodelruling=$RULING_URL" "$T/stub.log" || fail "ruling.verifier reaches delegate run for verifier-r2-drift"
+
 # --- EXTRA quoting the plan Gate warns without refusing the dispatch ---
 setup_case extra-quotes-plan-gate
 reset_stub

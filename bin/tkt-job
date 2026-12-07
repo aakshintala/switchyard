@@ -221,6 +221,17 @@ $(printf '%s\n' "$@")"
 # turn early. A bare id or any non-xhigh effort refuses before dispatch.
 # Only build-phase slots are checked; a resume without --model keeps its
 # stored model and is not checked.
+# A slot's ruling: ruling.<slot>, else for a numbered Verifier round
+# (verifier-r2, verifier-r2-drift, ...) the ruling.verifier that covers them all.
+slot_ruling() {
+  local r
+  r="$(tkt get "ruling.$slot" 2>/dev/null || true)"
+  if [ -z "$r" ]; then
+    case "$slot" in verifier-r*) r="$(tkt get ruling.verifier 2>/dev/null || true)" ;; esac
+  fi
+  printf '%s' "$r"
+}
+
 check_build_model_floor() {
   [ "$phase" = build ] || return 0
   local id="$1" base="${1##*/}" effort needs
@@ -655,7 +666,7 @@ if [ -n "$resume" ]; then
     check_build_model_floor "$model"
     model_args=(--model "$model")
   fi
-  model_ruling="$(tkt get "ruling.$slot" 2>/dev/null || true)"
+  model_ruling="$(slot_ruling)"
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
   prompt_hash="$(shasum -a 256 <"$prompt" | awk '{print $1}')"
@@ -706,7 +717,7 @@ else
   case "$slot" in verifier-r*) wall=(--wall-ms 10800000) ;; esac
   gate_args=()
   if [ -n "$gate" ]; then gate_args=(--gate "$gate"); fi
-  model_ruling="$(tkt get "ruling.$slot" 2>/dev/null || true)"
+  model_ruling="$(slot_ruling)"
   model_ruling_args=()
   if [ -n "$model_ruling" ]; then model_ruling_args=(--model-ruling "$model_ruling"); fi
   jobid="$(CARGO_SLOT_MAX_WAIT="$cargo_slot_max_wait" "$delegate" run --model "$model" --cwd "$worktree" ${gate_args[@]+"${gate_args[@]}"} ${tool_idle[@]+"${tool_idle[@]}"} ${wall[@]+"${wall[@]}"} ${model_ruling_args[@]+"${model_ruling_args[@]}"} --prompt-file "$brief" | head -n 1)"
