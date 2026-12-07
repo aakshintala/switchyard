@@ -17,8 +17,9 @@
 # file read, and the box's is one ssh read. So the detection lives on this side
 # of the wire, in flywheel's own bin, and works while the box is at any SHA.
 #
-# A read, never a write. The pull is the owner's (switchyard#1290): ~/.agents
-# is switchyard's checkout and fixing it from here would hide the skew.
+# A read, never a write: ~/.agents is switchyard's checkout and fixing it from
+# here would hide the skew. The pull is agents-ff.sh's on launch, and
+# switchyard's after each ship.
 set -uo pipefail
 
 script_path=${BASH_SOURCE[0]}
@@ -112,6 +113,6 @@ fi
 # rather than to a defect (switchyard#1305, the REFUSE-in-state note, #1314).
 echo "  Before filing a box lane's tool defect, check it is not one of the above,"
 echo "  and cite the box sha either way."
-echo "  The fix is the owner's, at the top of run/owner-queue.md (switchyard#1290):"
+echo "  The fix (switchyard pulls after each ship; agents-ff.sh on launch):"
 echo "  ssh $host 'git -C ~/.agents pull -q --ff-only'"
 exit 1
