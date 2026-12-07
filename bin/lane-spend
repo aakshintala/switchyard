@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# lane-spend: SPEND and REVIEW lines for a lane report, read from what ran.
+# Usage: lane-spend <worktree> [--since <iso>] [--pr <n> --repo <owner/name>]
+#   Prints one `SPEND <model> <jobs> in=<tok> out=<tok> cache=<tok> usd=<cost>`
+#   row per model from the delegate cost ledger (DELEGATE_COST_LEDGER, else
+#   $XDG_CACHE_HOME/agents/delegate-cost.jsonl, else ~/.cache/agents/...): the
+#   records whose cwd is the worktree or under it, finished at or after --since.
+#   cache= sums cache reads and writes. A field no record sources is left out;
+#   `SPEND none` when no record matches.
+#   With --pr and --repo it also counts review-pr jobs run for that PR (the
+#   `run review-pr.run.<id>` its comments name) and prints one
+#   `REVIEW <axis> <model> [<verdict>]` line per review-pr comment section.
+#   LANE_SPEND_GH overrides the gh command. Exit 2 on bad usage or a gh failure.
+set -euo pipefail
+
+usage() {
+  echo "usage: lane-spend <worktree> [--since <iso>] [--pr <n> --repo <owner/name>]" >&2
+  exit 2
+}
+
+[ $# -ge 1 ] || usage
+wt="$1"; shift
+case "$wt" in ''|-*) usage ;; esac
+since="" pr="" repo=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --since) [ $# -ge 2 ] || usage; since="$2"; shift 2 ;;
+    --pr) [ $# -ge 2 ] || usage; pr="$2"; shift 2 ;;
+    --repo) [ $# -ge 2 ] || usage; repo="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+case "$pr" in *[!0-9]*) usage ;; esac
+{ [ -n "$pr" ] && [ -n "$repo" ]; } || { [ -z "$pr" ] && [ -z "$repo" ]; } || usage
+
+ledger="${DELEGATE_COST_LEDGER:-${XDG_CACHE_HOME:-$HOME/.cache}/agents/delegate-cost.jsonl}"
+comments="[]"
+if [ -n "$pr" ]; then
+  # LANE_SPEND_GH may be a command with arguments, so it is split on purpose.
+  # shellcheck disable=SC2086
+  comments="$(${LANE_SPEND_GH:-gh} pr view "$pr" --repo "$repo" --json comments --jq '[.comments[].body]')" \
+    || { echo "lane-spend: cannot read the comments of PR $pr in $repo" >&2; exit 2; }
+fi
+
+printf '%s' "$comments" | python3 -c '
+import json, os, re, sys
+from datetime import datetime, timezone
+
+wt, since, ledger = sys.argv[1:4]
+bodies = json.load(sys.stdin)
+
+since_ms = None
+if since:
+    try:
+        t = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except ValueError:
+        sys.exit(f"lane-spend: --since is not an ISO time: {since}")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    since_ms = t.timestamp() * 1000
+
+def forms(p):
+    return {os.path.abspath(p).rstrip("/"), os.path.realpath(p).rstrip("/")}
+
+roots = forms(wt)
+runs, reviews = set(), []
+header = re.compile(r"^## (\S+) \(([^,()]+)(?:, model-ruling [^)]*)?\)\s*$")
+for body in bodies:
+    lines = body.splitlines()
+    if not lines or not lines[0].startswith("review-pr:"):
+        continue
+    m = re.search(r"\brun (review-pr\.run\.[^,\s]+)", lines[0])
+    if m:
+        runs.add(m.group(1))
+    cur = None
+    for line in lines[1:]:
+        h = header.match(line)
+        if h:
+            cur = [h.group(1), h.group(2)]
+            reviews.append(cur)
+            continue
+        v = re.match(r"^VERDICT(?: \S+)?: (\S+)", line.strip())
+        if cur is not None and v and len(cur) == 2:
+            cur.append(v.group(1))
+
+def matches(cwd):
+    if not cwd:
+        return False
+    for c in forms(cwd):
+        if any(c == r or c.startswith(r + "/") for r in roots):
+            return True
+        if any(part in runs for part in c.split("/")):
+            return True
+    return False
+
+spend = {}
+try:
+    with open(ledger) as f:
+        rows = f.readlines()
+except FileNotFoundError:
+    rows = []
+for row in rows:
+    try:
+        rec = json.loads(row)
+    except ValueError:
+        continue
+    if not isinstance(rec, dict) or not matches(rec.get("cwd")):
+        continue
+    done = rec.get("finishedAtMs")
+    if since_ms is not None and not (isinstance(done, (int, float)) and done >= since_ms):
+        continue
+    s = spend.setdefault(rec.get("model") or "unknown", {"jobs": 0})
+    s["jobs"] += 1
+    u = rec.get("usage") or {}
+    for key, fields in (("in", ["inputTokens"]), ("out", ["outputTokens"]),
+                        ("cache", ["cacheReadTokens", "cacheWriteTokens"])):
+        for fld in fields:
+            if isinstance(u.get(fld), (int, float)):
+                s[key] = s.get(key, 0) + u[fld]
+    if isinstance(rec.get("costUsd"), (int, float)):
+        s["usd"] = s.get("usd", 0) + rec["costUsd"]
+
+for model, s in sorted(spend.items()):
+    out = ["SPEND %s %d" % (model, s["jobs"])]
+    out += [f"{k}={int(s[k])}" for k in ("in", "out", "cache") if k in s]
+    if "usd" in s:
+        out.append("usd=%.4f" % s["usd"])
+    print(" ".join(out))
+if not spend:
+    print("SPEND none")
+for r in reviews:
+    print("REVIEW " + " ".join(r))
+' "$wt" "$since" "$ledger"
