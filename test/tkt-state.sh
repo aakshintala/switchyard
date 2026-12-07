@@ -245,6 +245,10 @@ for sub in get list set unset add journal require; do
 done
 grep -q '^  unset head$' "$T/err-u1.txt" || fail "usage documents unset head"
 grep -q '^  unset grants$' "$T/err-u1.txt" || fail "usage documents unset grants"
+# a flag in the state-file position is usage, and creates no lock file there
+( cd "$T" && bash "$TKT" --help set k v >/dev/null 2>"$T/err-u5.txt" ); [ "$?" = "2" ] || fail "--help as the state file exits 2"
+grep -q 'usage' "$T/err-u5.txt" || fail "--help as the state file prints usage"
+[ ! -e "$T/--help.flock" ] && [ ! -e "$T/--help.lock" ] || fail "--help as the state file creates no lock file"
 bash "$TKT" "$S" >/dev/null 2>"$T/err-u4.txt"; [ "$?" = "2" ] || fail "a state file without a command exits 2"
 for sub in get list set unset add journal require; do
   grep -q "^  $sub " "$T/err-u4.txt" || fail "a state file without a command lists the $sub subcommand"

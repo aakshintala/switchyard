@@ -71,6 +71,9 @@ usage() {
 }
 
 [ $# -ge 2 ] || usage
+# A state path never starts with "-": `--help` or `-h` here is a flag, not a
+# file, and taking it as one leaves a stray `--help.flock` in the cwd.
+case "$1" in -*) usage ;; esac
 state="$1"
 cmd="$2"
 shift 2
