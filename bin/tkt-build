@@ -221,7 +221,7 @@ quota_refusal() {
 }
 check_model_quota() {
   local model="$1" repair="$2" report="$3" provider row status feed weekly weekly_text include_model=0
-  local today month day codex_window=0
+  local today codex_window=0
   [ "$report" = lane ] || include_model=1
   provider="$(map_lane_provider "$model" 2>/dev/null || true)"
   if [ -z "$provider" ]; then
@@ -249,18 +249,11 @@ check_model_quota() {
   # codex quota can be used up until the reset expiring 2026-12-12 (owner, 2026-12-07): its warning and critical launch through then.
   if [ "$provider" = codex ] && [ "$status" != healthy ]; then
     today="${TKT_BUILD_TODAY:-$(date -u +%F)}"
-    month="${today:5:2}" day="${today:8:2}"
-    case "$today" in
-      [0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]) ;;
-      *) month=bad ;;
-    esac
-    case "$month" in 0[1-9]|1[0-2]) ;; *) month=bad ;; esac
-    case "$day" in 0[1-9]|[12][0-9]|3[01]) ;; *) month=bad ;; esac
-    if [ "$month" = bad ]; then
+    if [[ ! "$today" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
       quota_refusal "PRECONDITION quota=refused" "$model" "$provider" \
-        "status=$status; TKT_BUILD_TODAY is not YYYY-MM-DD: ${TKT_BUILD_TODAY:-$today}" "$repair" "$include_model"
+        "status=$status; TKT_BUILD_TODAY is not YYYY-MM-DD: $today" "$repair" "$include_model"
     fi
-    if [[ "$today" < "2026-12-12" || "$today" == "2026-12-12" ]]; then codex_window=1; fi
+    [[ "$today" > 2026-12-12 ]] || codex_window=1
   fi
   if [ "$status" != healthy ] && { [ "$provider" != muse ] || [ "$status" != warning ]; } \
     && { [ "$codex_window" != 1 ] || { [ "$status" != warning ] && [ "$status" != critical ]; }; }; then
