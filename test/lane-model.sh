@@ -72,6 +72,8 @@ export DELEGATE_JSON="$T/delegate.json" CLAUDE_JSON="$T/claude.json"
 export BOX_DELEGATE_JSON="$T/box-delegate.json" BOX_CLAUDE_JSON="$T/box-claude.json"
 export DELEGATE_FAIL=0 CLAUDE_FAIL=0 QUOTA_FAIL=0
 export BOX_DELEGATE_FAIL=0 BOX_CLAUDE_FAIL=0
+# Cases before the Muse block run on the cutoff day, when fiber/muse is out.
+export LANE_MODEL_TODAY=2026-12-22
 : >"$T/run/roster"
 : >"$T/run/roster-done"
 printf '{"ok":true,"sessions":[]}\n' >"$T/delegate.json"
@@ -90,7 +92,7 @@ run_pick() {
 }
 
 # Highest score wins, with the haiku candidate held back by the >20% floor.
-# Muse has the most headroom but muse/* is deliberately not a candidate.
+# Muse has the most headroom but, from the 2026-12-22 cutoff, no muse/* model is a candidate.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
@@ -328,5 +330,56 @@ QUOTA_FAIL=1 run_pick --explain
 [ "$RC" -eq 2 ] || fail "failed quota exit $RC, want 2"
 [ -z "$OUT" ] || fail "failed quota printed stdout: [$OUT]"
 case "$ERR" in *'quota command failed'*) ;; *) fail "failed quota message unclear: $ERR";; esac
+
+# muse/muse-spark-1.3-contributor is a candidate only before 2026-12-22 (UTC), and
+# needs no quota reading: bin/quota has no Muse line.
+mkdir -p "$T/run"
+: >"$T/run/roster"
+printf '{"ok":true,"sessions":[]}\n' >"$T/delegate.json"
+cat >"$T/quota.json" <<'JSON'
+{"providers":[
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
+  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":80}]},
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+]}
+JSON
+LANE_MODEL_TODAY=2026-12-21 run_pick --explain
+[ "$RC" -eq 0 ] || fail "muse before cutoff exit $RC: $ERR"
+[ "$OUT" = 'muse/muse-spark-1.3-contributor muselaunch' ] || fail "muse not picked before cutoff: [$OUT]"
+grep -q 'model=muse/muse-spark-1.3-contributor provider=muse headroom=100% live lanes=0 score=100' "$T/err" \
+  || fail "muse explain line missing before cutoff: $ERR"
+
+LANE_MODEL_TODAY=2026-12-22 run_pick --explain
+[ "$RC" -eq 0 ] || fail "muse on cutoff exit $RC: $ERR"
+[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "cutoff pick: [$OUT]"
+if grep -q 'model=muse/' "$T/err"; then fail "muse still a candidate on cutoff: $ERR"; fi
+
+# Live Muse lanes divide its assumed headroom like any other candidate.
+printf '2026-12-06T00:00:00Z\t180\tmuse\tfiber-180-build\tmuse-1\n' >"$T/run/roster"
+printf '{"sessions":[{"id":"muse-1","status":"running","model":"muse/muse-spark-1.3-contributor"}]}\n' >"$T/delegate.json"
+LANE_MODEL_TODAY=2026-12-21 run_pick
+[ "$RC" -eq 0 ] || fail "muse load exit $RC: $ERR"
+[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "muse load ignored: [$OUT]"
+
+# A failed quota command leaves Muse usable before the cutoff only.
+: >"$T/run/roster"
+QUOTA_FAIL=1 LANE_MODEL_TODAY=2026-12-21 run_pick
+[ "$RC" -eq 0 ] || fail "muse with failed quota exit $RC: $ERR"
+[ "$OUT" = 'muse/muse-spark-1.3-contributor muselaunch' ] || fail "muse with failed quota: [$OUT]"
+QUOTA_FAIL=1 LANE_MODEL_TODAY=2026-12-22 run_pick
+[ "$RC" -eq 2 ] || fail "failed quota on cutoff exit $RC, want 2"
+
+# A Muse row that reports depleted still excludes it.
+cat >"$T/quota.json" <<'JSON'
+{"providers":[
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
+  {"id":"muse","status":"depleted","quotas":[]}
+]}
+JSON
+LANE_MODEL_TODAY=2026-12-21 run_pick
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "depleted muse picked: [$OUT]"
+
+LANE_MODEL_TODAY=not-a-date run_pick
+[ "$RC" -eq 2 ] || fail "bad LANE_MODEL_TODAY exit $RC, want 2"
 
 echo 'lane-model: ok'
