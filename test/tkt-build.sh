@@ -806,18 +806,29 @@ case "$brief" in "$CDIR/run/"*) ;; *) fail "lane-model: the brief is written und
 
 # --- mapped provider refusals name their provider and stop before dispatch ---
 quota_refusal_case() {
-  local case_name="$1" model="$2" provider="$3" status="${4:-warning}"
+  local case_name="$1" model="$2" provider="$3" status="${4:-warning}" today="${5:-}"
   setup_case "$case_name"
   jq --arg provider "$provider" --arg status "$status" '.providers |= map(if .id == $provider then .status = $status else . end)' \
     "$T/quota-healthy.json" >"$T/quota.json" || fail "$case_name: build $status feed"
-  run_build --lane-model "$model"
+  if [ -n "$today" ]; then TKT_BUILD_TODAY="$today" run_build --lane-model "$model"
+  else run_build --lane-model "$model"; fi
   [ "$RC" -eq 2 ] || fail "$case_name exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
   expect_verdict "TKT tkt-build PRECONDITION quota=refused log=*" "$case_name"
   grep -q "provider=$provider status=$status" <<<"$OUT" || fail "$case_name: refusal names provider and status"
   ! grep -q '^run|id=stub-' "$T/calls.log" || fail "$case_name: refused lane was dispatched"
 }
-quota_refusal_case quota-codex codex/test-model codex
-quota_refusal_case quota-openai openai/test-model codex
+quota_launch_case() {
+  local case_name="$1" model="$2" provider="$3" status="$4" today="$5"
+  setup_case "$case_name"
+  jq --arg provider "$provider" --arg status "$status" '.providers |= map(if .id == $provider then .status = $status else . end)' \
+    "$T/quota-healthy.json" >"$T/quota.json" || fail "$case_name: build $status feed"
+  TKT_BUILD_TODAY="$today" run_build --lane-model "$model"
+  [ "$RC" -eq 0 ] || fail "$case_name exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  grep -q "^quota: provider=$provider status=$status\$" <<<"$OUT" || fail "$case_name: launch report shows status=$status"
+  grep -q '^run|id=stub-' "$T/calls.log" || fail "$case_name: lane was dispatched"
+}
+quota_refusal_case quota-codex codex/test-model codex warning 2026-12-13
+quota_refusal_case quota-openai openai/test-model codex warning 2026-12-13
 quota_refusal_case quota-cursor fiber/cursor/test-model cursor
 quota_refusal_case quota-opencode fiber/opencode-go/test-model opencode-go
 quota_refusal_case quota-claude-prefix fiber/claude/test-model claude
@@ -833,6 +844,22 @@ run_build --lane-model fiber/muse/test-model
 [ "$RC" -eq 0 ] || fail "quota-muse-warning exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 grep -q '^quota: provider=muse status=warning$' <<<"$OUT" || fail "quota-muse-warning: launch report shows status=warning"
 grep -q '^run|id=stub-1|model=fiber/muse/test-model|' "$T/calls.log" || fail "quota-muse-warning: lane dispatches on muse"
+
+# --- codex may run warning or critical through the 12/12 reset (owner, 2026-12-07) ---
+quota_launch_case quota-codex-warning-window codex/test-model codex warning 2026-12-12
+quota_launch_case quota-codex-critical-window codex/test-model codex critical 2026-12-12
+quota_launch_case quota-openai-critical-window openai/test-model codex critical 2026-12-12
+quota_refusal_case quota-codex-depleted-window codex/test-model codex depleted 2026-12-12
+quota_refusal_case quota-codex-critical-after codex/test-model codex critical 2026-12-13
+
+setup_case quota-codex-bad-today
+jq '.providers |= map(if .id == "codex" then .status = "critical" else . end)' \
+  "$T/quota-healthy.json" >"$T/quota.json" || fail "quota-codex-bad-today: build critical feed"
+TKT_BUILD_TODAY=not-a-date run_build --lane-model codex/test-model
+[ "$RC" -eq 2 ] || fail "quota-codex-bad-today exits 2 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-build PRECONDITION quota=refused log=*" "quota-codex-bad-today"
+grep -q "TKT_BUILD_TODAY is not YYYY-MM-DD" <<<"$OUT" || fail "quota-codex-bad-today: refusal names the bad override"
+! grep -q '^run|id=stub-' "$T/calls.log" || fail "quota-codex-bad-today: refused lane was dispatched"
 
 # --- provider missing from the feed and a non-answer both refuse pre-dispatch ---
 setup_case quota-missing-provider
