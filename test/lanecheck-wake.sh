@@ -250,11 +250,13 @@ fi
 
 # A live descendant seen on one tick is WAITING, then a gone descendant wakes
 # the same idle delegate session using the command's recorded journal rc.
+# The turn ends after the journal line, so the tool-finished wake (#2446)
+# does not claim it.
 r=$(newrun tracked)
 lane "$r" 2002 fiber-2002-build sid-2002
 printf 'repo=example/fiber\nissue=2002\njob.lane=job-2002\n' >"$r/fiber-2002.state"
 printf '2026-11-09T00:00:00Z tkt-build DONE rc=7\n' >"$r/fiber-2002.journal"
-set_session sid-2002 2002 turn-tracked completed 2000000
+set_session sid-2002 2002 turn-tracked completed 1794182401000
 set_logs turn-tracked 1900000 2000000 'STATUS: BLOCKED on the job result'
 printf '90 1 01:00:00 delegate __supervise\n100 90 00:30 muse serve\n101 100 00:12 bash /repo/bin/tkt-build %s/fiber-2002.state\n' "$r" >"$T/box-procs"
 out=$(run_lanecheck "$r" 2000); lrc=$?
@@ -274,7 +276,7 @@ if [ "$lrc" -eq 0 ] && printf '%s' "$out" | grep -q '^WAITING 2002 .* tkt-build 
 else
   fail "descendant-process-is-waiting-during-active-turn (rc=$lrc out=$out)"
 fi
-set_session sid-2002 2002 turn-tracked completed 2000000
+set_session sid-2002 2002 turn-tracked completed 1794182401000
 set_processes
 out=$(run_lanecheck "$r" 2001); lrc=$?
 expected='WAKE (lanecheck): ticket #2002, job job-2002 (tkt-build) finished (exit 7). Read job job-2002 output and continue from your brief. End with STATUS.'
@@ -1145,6 +1147,62 @@ if [ "$lrc" -eq 0 ] && printf '%s\n' "$out" | grep -Fqx 'WAITING 7004 hold' \
   ok final-assistant-status-hold-waits-without-wake
 else
   fail "final-assistant-status-hold-waits-without-wake (rc=$lrc out=$out sends=$(cat "$T/send-commands"))"
+fi
+
+# #2446: a tkt-* verdict journaled after the session went idle wakes it once
+# with that line, even with the rolling-hour wake cap already spent.
+r=$(newrun journal-verdict)
+lane "$r" 7101 fiber-7101-build sid-7101
+printf 'repo=example/fiber\nissue=7101\n' >"$r/fiber-7101.state"
+printf '2026-12-07T09:58:00Z tkt-fix verify round=1 slot=1 head=abc\n2026-12-07T10:00:00Z tkt-fix FIX-OK reviewed=abc\n' \
+  >"$r/fiber-7101.journal"
+set_session sid-7101 7101 turn-verdict completed 1796637540000
+set_logs turn-verdict 1796637500000 1796637540000 'STATUS: RUNNING tkt-fix'
+set_processes
+python3 - "$r/lanecheck-wake.json" <<'PY'
+import json, sys
+key = "\t".join(("7101", "muse", "fiber-7101-build", "sid-7101"))
+actions = [{"at": 1796637600, "id": "silent:a"}, {"at": 1796637600, "id": "silent:b"}]
+json.dump({"version": 1, "lanes": {key: {"running": [], "finished": [], "actions": actions,
+                                         "handled": ["silent:a", "silent:b"]}}},
+          open(sys.argv[1], "w"))
+PY
+: >"$T/send-commands"
+rm -f "$T/last-send"
+out=$(run_lanecheck "$r" 1796637660); lrc=$?
+expected='WAKE (lanecheck): ticket #7101, tkt-fix finished: 2026-12-07T10:00:00Z tkt-fix FIX-OK reviewed=abc. Act on it.'
+if [ "$lrc" -eq 0 ] && grep -Fqx "$expected" "$T/last-send" \
+   && [ "$(grep -c 'delegate session send' "$T/send-commands" || true)" -eq 1 ] \
+   && printf '%s\n' "$out" | grep -q '^WAKE 7101 .*tkt-fix finished: .*outside the rolling-hour cap'; then
+  ok journal-verdict-after-idle-wakes-once-outside-cap
+else
+  fail "journal-verdict-after-idle-wakes-once-outside-cap (rc=$lrc out=$out sent=$(cat "$T/last-send" 2>/dev/null))"
+fi
+: >"$T/send-commands"
+out=$(run_lanecheck "$r" 1796637720); lrc=$?
+if [ "$lrc" -eq 0 ] && [ ! -s "$T/send-commands" ] \
+   && ! printf '%s\n' "$out" | grep -q '^WAKE 7101'; then
+  ok journal-verdict-same-line-not-woken-again
+else
+  fail "journal-verdict-same-line-not-woken-again (rc=$lrc out=$out sends=$(cat "$T/send-commands"))"
+fi
+
+# A session still in its turn is not woken by a new verdict line.
+r=$(newrun journal-verdict-working)
+lane "$r" 7102 fiber-7102-build sid-7102
+printf 'repo=example/fiber\nissue=7102\n' >"$r/fiber-7102.state"
+printf '2026-12-07T10:00:00Z tkt-build APPROVE\n' >"$r/fiber-7102.journal"
+cat >"$T/dsess" <<'EOF'
+{"ok":true,"sessions":[{"id":"sid-7102","status":"running","activeTurnId":"turn-active","turnCount":5,"hostPid":100,"supervisorPid":90,"lastTurn":{"turnId":"turn-old","terminal":"completed","endedAt":1796637540000}}]}
+EOF
+set_processes
+: >"$T/send-commands"
+out=$(run_lanecheck "$r" 1796637660); lrc=$?
+if [ "$lrc" -eq 0 ] && [ ! -s "$T/send-commands" ] \
+   && ! printf '%s\n' "$out" | grep -q '^WAKE 7102'; then
+  ok journal-verdict-running-session-not-woken
+else
+  fail "journal-verdict-running-session-not-woken (rc=$lrc out=$out sends=$(cat "$T/send-commands"))"
 fi
 
 exit "$rc"

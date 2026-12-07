@@ -2246,6 +2246,35 @@ def job_exit_code(command, args, ticket, store):
     return "unknown"
 
 
+# A tkt-* verdict line: `<stamp> tkt-<tool> <VERDICT> ...`, the line each
+# tool's emit journals as it exits (FIX-OK, MERGED, PRECONDITION, ...). The
+# uppercase words it excludes are journaled mid-run, not on exit.
+TERMINAL_JOURNAL_RE = re.compile(r"^(\S+)\s+(tkt-[a-z]+)\s+([A-Z][A-Z0-9-]*)(?:\s|$)")
+MID_RUN_VERDICTS = {"ADOPT", "REVERIFY"}
+
+
+def terminal_journal_line(ticket):
+    """(epoch, tool, line) for the ticket journal's newest tkt-* verdict, or None."""
+    state_path = state_path_for(ticket)
+    journal = state_path[:-6] + ".journal" if state_path.endswith(".state") else state_path + ".journal"
+    try:
+        lines = open(journal, errors="replace").read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        match = TERMINAL_JOURNAL_RE.match(line)
+        if not match or match.group(3) in MID_RUN_VERDICTS:
+            continue
+        try:
+            stamp = datetime.datetime.fromisoformat(match.group(1).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            return None
+        return stamp.timestamp(), match.group(2), line.strip()
+    return None
+
+
 def delegate_tool(store, verb, jid, text=None):
     binary = os.environ.get("FW_DELEGATE") or os.path.expanduser("~/.local/bin/delegate")
     if store == "mac" or LOCAL_BOX == "1":
@@ -2766,6 +2795,17 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
         hold_at = hold_timestamp(n, rep, assistant_messages, lane_started)
         held = hold_at is not None and ruled.get(n, 0.0) <= hold_at
         wake_done = False
+        # A tkt-* tool that finished after the session went idle (#2446): the
+        # lane ended its turn mid-command and nothing else wakes it. Deduped by
+        # the journal line itself, and outside the rolling-hour cap.
+        journal_verdict = None
+        ended_at = last_turn.get("endedAt") if isinstance(last_turn, dict) else None
+        if (deleg and not working and isinstance(ended_at, (int, float))
+                and not isinstance(ended_at, bool)):
+            found = terminal_journal_line(n)
+            if (found and found[0] >= int(ended_at // 1000)
+                    and found[2] != lane_record.get("journal_woken")):
+                journal_verdict = found
         retirement = retirement_lanes.get((n, sess))
         retirement_pr = retirement[0] if retirement else None
         retirement_repo = retirement[1] if retirement else ""
@@ -2802,6 +2842,22 @@ for (n, sess), (ts, host, jid) in sorted(entries.items()):
             else:
                 print(f"WAITING {n} retire report with merged PR #{retirement_pr}; "
                       "active, pending, parked or questioned work prevents retirement; no wake sent")
+            wake_done = True
+        elif journal_verdict and not parked and not jobq and n not in pending:
+            _, tool, line = journal_verdict
+            reason = f"{tool} finished: {line}"
+            result = delegate_tool(store, "send", jid,
+                                   f"WAKE (lanecheck): ticket #{n}, {reason}. Act on it.")
+            if result is not None and result.returncode == 5:
+                print(f"WAKE-DEFERRED {n} {host} {sess} — {reason}; action remains pending for the next lanecheck")
+            else:
+                label = "WAKE" if result is not None and result.returncode == 0 else "WAKE-FAILED"
+                print(f"{label} {n} {host} {sess} — {reason} (tool-finished wake, outside the rolling-hour cap)")
+                lane_record["journal_woken"] = line
+                # This wake already covers a tracked tkt-* job that finished.
+                lane_record["finished"] = [job for job in lane_record["finished"]
+                                            if not str(job.get("cmd", "")).startswith("tkt-")]
+                save_wake_state()
             wake_done = True
         elif not working and finished_jobs and deleg and not parked and not jobq:
             job = finished_jobs[0]
