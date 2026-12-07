@@ -36,6 +36,7 @@ pub(crate) const USAGE: &str =
        delegate list --tag T [--running]  (print the ids of jobs run with DELEGATE_TAG=T; --running: only RUNNING jobs)
        delegate models
        delegate doctor
+       delegate env --fiber-session
        delegate version
        delegate run --model muse/MODEL ...  (muse exec; standard and strong rungs)
        delegate session start --model muse/MODEL|fiber/PROVIDER/MODEL[:LEVEL]|PROVIDER/MODEL[:LEVEL] [--model-ruling URL] --brief FILE --inbox DIR [--cwd D] [--json]
@@ -71,6 +72,7 @@ fn usage<T>(msg: impl Into<String>) -> Result<T, Usage> {
 }
 
 pub fn main() -> i32 {
+    crate::fiber_env::restore_for_current_session();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("session") {
         return crate::session::main(&args[1..]);
@@ -94,6 +96,19 @@ pub fn main() -> i32 {
         Some("list") => list(&args[1..]),
         Some("models") => crate::cli_info::models().map_err(Usage),
         Some("doctor") => crate::cli_info::doctor().map_err(Usage),
+        Some("env")
+            if args.get(1).map(String::as_str) == Some("--fiber-session") && args.len() == 2 =>
+        {
+            match crate::fiber_env::export_for_current_session() {
+                Ok(exports) => {
+                    if !exports.is_empty() {
+                        println!("{exports}");
+                    }
+                    Ok(0)
+                }
+                Err(error) => Err(Usage(error)),
+            }
+        }
         Some("version") => Ok(crate::cli_info::version()),
         Some("__supervise") => return supervise(&args[1..]),
         Some(name) => usage(format!(
