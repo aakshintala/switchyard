@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # lane-model: choose a box lane's session model from quota headroom and live load.
 # Candidates: fiber/codex/gpt-6-luna:medium, fiber/opencode-go/muse-spark-1.3-contributor,
-# and claude-haiku-5-5. muse/* needs --model-ruling and is not a candidate.
+# claude-haiku-5-5, and, before 2026-12-22 (UTC), muse/muse-spark-1.3-contributor on the
+# prepaid Muse subscription (#2441). Other muse/* models need --model-ruling.
 # Usage: lane-model [--explain]   (prints '<model> <launcher>')
-# LANE_MODEL_QUOTA, LANE_MODEL_DELEGATE, and LANE_MODEL_CLAUDE override the probes.
+# LANE_MODEL_QUOTA, LANE_MODEL_DELEGATE, and LANE_MODEL_CLAUDE override the probes;
+# LANE_MODEL_TODAY (YYYY-MM-DD) overrides today's UTC date.
 set -euo pipefail
 
 script_path=$0
@@ -88,8 +90,10 @@ python3 - "$work/providers.json" "$work/delegate.json" "$work/claude.json" \
   "$work/box-delegate.json" "$work/box-claude.json" \
   "$run_dir/roster" "$run_dir/roster-done" "$quota_ok" "$quota_error" \
   "$delegate_ok" "$claude_ok" "$box_delegate_ok" "$box_claude_ok" "$explain" <<'PY'
+import datetime
 import json
 import math
+import os
 import sys
 
 (providers_path, delegate_path, claude_path, box_delegate_path, box_claude_path,
@@ -107,6 +111,21 @@ candidates = [
     ("fiber/opencode-go/muse-spark-1.3-contributor", "opencode-go", "muselaunch"),
     ("claude-haiku-5-5", "claude", "boxlaunch"),
 ]
+
+# The Muse subscription is prepaid until 2026-12-22 (#2441). bin/quota has no
+# Muse reading, so Muse is exempt from the headroom requirement: with no
+# reading it counts as full (100%) headroom, still divided by live load.
+MUSE_CUTOFF = datetime.date(2026, 12, 22)
+HEADROOM_EXEMPT = {"muse": 100}
+today_text = os.environ.get("LANE_MODEL_TODAY", "")
+try:
+    today = (datetime.date.fromisoformat(today_text) if today_text
+             else datetime.datetime.now(datetime.timezone.utc).date())
+except ValueError:
+    print(f"lane-model: LANE_MODEL_TODAY is not YYYY-MM-DD: {today_text}", file=sys.stderr)
+    raise SystemExit(2)
+if today < MUSE_CUTOFF:
+    candidates.append(("muse/muse-spark-1.3-contributor", "muse", "muselaunch"))
 
 
 def load_json(path, default):
@@ -264,12 +283,23 @@ for order, (model, provider, launcher) in enumerate(candidates):
     headroom = row.get("headroom") if row else None
     status = row.get("status") if row else None
     unavailable = row.get("unavailable", False) if row else False
-    usable = (quota_ok and row is not None and not unavailable and
+    exempt = provider in HEADROOM_EXEMPT
+    if exempt and not (isinstance(headroom, (int, float)) and math.isfinite(headroom)):
+        headroom = HEADROOM_EXEMPT[provider]
+    usable = (exempt and not unavailable and status not in ("depleted", "critical")) or (
+              quota_ok and row is not None and not unavailable and
               status not in ("depleted", "critical") and
               isinstance(headroom, (int, float)) and math.isfinite(headroom))
     score = headroom / (1 + loads[model]) if usable else None
     reason = ""
-    if not quota_ok:
+    if exempt:
+        if unavailable:
+            reason = "provider unavailable"
+        elif status in ("depleted", "critical"):
+            reason = f"provider {status}"
+        elif not (row and isinstance(row.get("headroom"), (int, float))):
+            reason = "prepaid until 2026-12-22; no quota reading, headroom assumed 100%"
+    elif not quota_ok:
         reason = quota_error or "quota unavailable"
     elif row is None:
         reason = "provider missing"

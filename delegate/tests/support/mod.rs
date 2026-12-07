@@ -92,10 +92,12 @@ pub fn pi_host_fake() -> PathBuf {
         .clone()
 }
 
-/// The bundled catalogue has no `muse/*` row (#2248: no subscription backs the
-/// Muse backend), so muse tests add this test-only row through a host profile.
+/// Muse tests pin their row through this host profile. Until 2026-12-22 the
+/// bundled catalogue also allows `muse/muse-spark-1.3-contributor` (#2441);
+/// the profile keeps it outside the allowed pool, so the ruling tests hold on
+/// either side of that date.
 #[allow(dead_code)] // not every test binary that includes this module runs muse
-pub const MUSE_PROFILE_JSON: &str = r#"{"models":{"muse/muse-spark-1.3-contributor":{"label":"Muse test row","backend":"muse","price":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}}}"#;
+pub const MUSE_PROFILE_JSON: &str = r#"{"models":{"muse/muse-spark-1.3-contributor":{"label":"Muse test row","backend":"muse","allowed":false,"price":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}}}"#;
 
 #[allow(dead_code)] // not every test binary that includes this module runs muse
 static MUSE_PROFILE: OnceLock<PathBuf> = OnceLock::new();

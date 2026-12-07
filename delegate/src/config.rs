@@ -473,6 +473,8 @@ mod tests {
             "claude-haiku-5-5",
             "opencode-go/muse-spark-1.3-contributor",
             "fiber/opencode-go/muse-spark-1.3-contributor",
+            // #2441: prepaid until 2026-12-22, then removed.
+            "muse/muse-spark-1.3-contributor",
         ]
         .into_iter()
         .collect();
@@ -688,7 +690,23 @@ mod tests {
             assert_eq!(models[id].tiers, tiers, "{id}");
         }
         assert!(models["claude-fable-5-1"].tiers.is_empty());
-        assert!(models.keys().all(|id| !id.starts_with("muse/")));
+        // #2441: the prepaid Muse subscription is back in the pool through the
+        // muse CLI until 2026-12-22; this row and its pin go away after that.
+        let muse_rows: Vec<_> = models.keys().filter(|id| id.starts_with("muse/")).collect();
+        assert_eq!(muse_rows, vec!["muse/muse-spark-1.3-contributor"]);
+        let muse = &models["muse/muse-spark-1.3-contributor"];
+        assert_eq!(muse.backend, "muse");
+        assert!(muse.allowed);
+        assert_eq!(muse.tiers, vec!["standard", "strong"]);
+        assert_eq!(
+            (
+                muse.price.input,
+                muse.price.output,
+                muse.price.cache_read,
+                muse.price.cache_write
+            ),
+            (0.0, 0.0, 0.0, 0.0)
+        );
         let fiber_opencode: Vec<_> = models
             .iter()
             .filter(|(id, _)| id.starts_with("fiber/opencode-go/"))
