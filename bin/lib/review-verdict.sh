@@ -51,13 +51,18 @@ review_rows_for_base() {
   done <<<"$rows"
 }
 
-# review_verdict REPO PR PATCH_ID: print the newest trusted review-pr verdict for
+# review_verdict REPO PR PATCH_ID [BASE]: print the newest trusted review-pr verdict for
 # the patch-id. On FIX-INCOMPLETE, return readable P3 findings from that comment.
+# With BASE, read only the rows carrying that part base (a part review's own
+# range, from its `, base <sha>` header); without it, read exactly as before.
 review_verdict() {
-  local repo="$1" pr="$2" reviewed_pid="$3" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64 latest_head latest_since latest_run
+  local repo="$1" pr="$2" reviewed_pid="$3" want_base="${4-unset}" rows tab last created id header verdicts axes axis body64 latest_body64 findings_file parsed row_created row_id row_header row_body64 latest_head latest_since latest_run
   local row_run run_axes carries_standards carries_spec run_index run_position i latest_standards_run latest_spec_run latest_standards_position latest_spec_position standards_body64 spec_body64 parse_body64 parse_axis parsed_verdicts parsed_axes axis_entry parse_index
   local -a axis_list=() run_ids=() run_standards_position=() run_specs_position=() parse_body_list=() parse_axis_list=() parsed_verdict_list=()
   rows="$(review_comment_rows "$repo" "$pr")" || return 1
+  if [ "$want_base" != unset ]; then
+    rows="$(review_rows_for_base "$rows" "$want_base")"
+  fi
   tab="$(printf '\t')"
   last="$(printf '%s\n' "$rows" \
     | { grep -E "^.*${tab}review-pr: patch-id ${reviewed_pid}, (run [^,]*, )?head [0-9a-f]{40}(,.*)?${tab}" || true; } \

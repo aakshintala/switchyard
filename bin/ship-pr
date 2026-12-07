@@ -13,6 +13,10 @@
 #        APPROVE on every axis, FIX-OK from a scoped verify, or FIX-INCOMPLETE
 #        with readable, non-empty P3-only findings; each P3 is filed or matched
 #        to an open issue and linked from the PR immediately before merge;
+#        when --ticket-state records parts (state key part), every part range
+#        needs its own approving verdict (found by its `, base <sha>` header)
+#        chaining the merge-base to --reviewed, with a clean merge of main as
+#        an accepted link and no whole-PR verdict read;
 #        --unverified-fixes permits a no-real-bug fix round after either CHANGES or
 #        FIX-INCOMPLETE; ticket-state guards apply only when --ticket-state is passed: grants cover every counted
 #        round past limit two, and the state Files fence/outside_plan list is
@@ -388,6 +392,8 @@ here="$(cd "$(dirname "$script_path")" && pwd)"
 . "$here/lib/verify-section.sh"
 . "$here/lib/review-verdict.sh"
 # shellcheck disable=SC1091
+. "$here/lib/review-range.sh"
+# shellcheck disable=SC1091
 . "$here/lib/yard-off.sh"
 ticket_state_get() { bash "$here/tkt-state" "$ticket_state" get "$1" 2>/dev/null; }
 ticket_state_list() { bash "$here/tkt-state" "$ticket_state" list "$1" 2>/dev/null; }
@@ -529,6 +535,15 @@ fi
 git -C "$worktree" rev-parse --verify -q "$reviewed^{commit}" >/dev/null \
   || die 2 "--reviewed $reviewed is not a commit in $worktree"
 
+# A [skip ci] head would leave the merge untested, and a [skip ci] PR body
+# would ship as the squash message with the same effect. Both refuse on every
+# PR, not only parts PRs (#2415).
+head_message="$(git -C "$worktree" log -1 --format=%B "$head0")" \
+  || die 2 "cannot read the message of PR head $head0"
+if grep -Fq '[skip ci]' <<<"$head_message"; then
+  refuse SHIP "head $head0 carries [skip ci]: CI will not run. Push a commit without it, have it reviewed, then rerun ship-pr"
+fi
+
 ticket_check_fence
 
 # A draft carries the mutants label when the repo defines one, so mutants
@@ -557,6 +572,9 @@ closes_json="$(gh pr view "$pr" --repo "$repo" --json number,title,commits,body,
   || die 2 "cannot read PR $pr closure metadata"
 # The For running work section is read best-effort for a non-blocking note (#2042: a body never blocks).
 running_body="$(jq -r 'if (.body | type) == "string" then .body else "" end' <<<"$closes_json" 2>/dev/null | tr -d '\r')" || running_body=""
+if grep -Fq '[skip ci]' <<<"$running_body"; then
+  refuse SHIP "PR body contains [skip ci]: the squash message is the PR body, so CI will not run. Remove it, then rerun ship-pr"
+fi
 if [ -z "$ticket_state" ]; then
   pr_body="$(jq -er 'if .body == null then "" elif (.body | type) == "string" then .body else error("PR body is not a string") end' <<<"$closes_json")" \
     || die 2 "cannot read PR $pr body"
@@ -780,8 +798,137 @@ merge_already_in_progress() {
 }
 
 
+# chain_index WANT BASE...: print the index of WANT in BASE..., or fail.
+chain_index() {
+  local want="$1" k=0 b
+  shift
+  for b in "$@"; do
+    if [ "$b" = "$want" ]; then printf '%s' "$k"; return 0; fi
+    k=$((k + 1))
+  done
+  return 1
+}
+
+# Parts-as-commits chain check (#2415). When the ticket state records parts
+# (state key `part`, written by tkt-start --part and already read by tkt-ship),
+# each part range carries its own approving verdict (found by its `, base <sha>`
+# header), and the ranges must chain from the PR's merge-base to --reviewed
+# with no gaps. A clean merge of main between parts (an empty --remerge-diff)
+# is an accepted link with no verdict of its own; a CI-fix range reviewed on
+# its own base is an ordinary link. Returns 0 when the chain holds, 3 when the
+# PR carries no part verdict at all (the caller falls back to the whole-PR
+# verdict); refuses REVIEW naming the first gap otherwise.
+parts_chain_check() {
+  local main_tip mb rows row _created _id header _body64 base link_head link_pid link_verdict
+  local -a chain_base=() chain_head=() chain_state=()
+  local cur link_index next to jump remerge_rc steps=0 budget
+  main_tip="$(git -C "$worktree" rev-parse origin/main)" \
+    || die 1 "cannot read origin/main for the parts chain"
+  mb="$(git -C "$worktree" merge-base origin/main "$reviewed")" \
+    || die 1 "cannot read the merge-base of --reviewed $reviewed for the parts chain"
+  rows="$(review_comment_rows "$repo" "$pr")" \
+    || die 1 "cannot read review-pr comments on PR $pr in $repo"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    IFS=$'\t' read -r _created _id header _body64 <<<"$row"
+    base="$(review_header_value base "$header")"
+    [ -n "$base" ] || continue
+    chain_index "$base" ${chain_base[@]+"${chain_base[@]}"} >/dev/null 2>&1 && continue
+    chain_base+=("$base")
+  done <<<"$rows"
+  [ "${#chain_base[@]}" -gt 0 ] || return 3
+  k=0
+  for base in ${chain_base[@]+"${chain_base[@]}"}; do
+    link_head=""
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      IFS=$'\t' read -r _created _id header _body64 <<<"$row"
+      [ "$(review_header_value base "$header")" = "$base" ] || continue
+      link_head="$(review_header_value head "$header")"
+    done <<<"$rows"
+    [ -n "$link_head" ] || die 1 "cannot read the head of part range $base"
+    link_pid="$(review_range_diff "$worktree" "$base" "$link_head" "$main_tip" \
+      | git patch-id --stable | awk '{print $1}')" \
+      || die 1 "cannot diff part range $base..$link_head"
+    [ -n "$link_pid" ] || link_pid=none
+    link_verdict="$(review_verdict "$repo" "$pr" "$link_pid" "$base")" \
+      || die 1 "cannot read the verdict of part range $base..$link_head"
+    chain_head+=("$link_head")
+    chain_state+=("$link_verdict")
+  done
+  cur="$mb"
+  if [ "$cur" != "$reviewed" ] && ! chain_index "$cur" ${chain_base[@]+"${chain_base[@]}"} >/dev/null; then
+    # Part 1's base is the merge-base as of its review; main may have moved
+    # since, so start from the newest reviewed range already on main's history.
+    jump=""
+    for base in ${chain_base[@]+"${chain_base[@]}"}; do
+      git -C "$worktree" merge-base --is-ancestor "$base" "$cur" || continue
+      if [ -z "$jump" ]; then jump="$base"; continue; fi
+      git -C "$worktree" merge-base --is-ancestor "$jump" "$base" && jump="$base"
+    done
+    [ -z "$jump" ] || cur="$jump"
+  fi
+  budget=$((${#chain_base[@]} + $(git -C "$worktree" rev-list --count "$mb..$reviewed" 2>/dev/null || echo 100) + 5))
+  while :; do
+    [ "$cur" != "$reviewed" ] || return 0
+    steps=$((steps + 1))
+    if [ "$steps" -gt "$budget" ]; then
+      refuse REVIEW "parts chain gap: $cur -> $reviewed: gap in the chain (no part range starts at $cur)"
+    fi
+    if link_index="$(chain_index "$cur" ${chain_base[@]+"${chain_base[@]}"} 2>/dev/null)"; then
+      link_head="${chain_head[$link_index]}"
+      link_verdict="${chain_state[$link_index]}"
+      [ "$link_verdict" = approved ] \
+        || refuse REVIEW "parts chain gap: $cur -> $link_head: no approving verdict for that range (verdict: $link_verdict)"
+      cur="$link_head"
+      continue
+    fi
+    git -C "$worktree" merge-base --is-ancestor "$cur" "$reviewed" \
+      || refuse REVIEW "parts chain gap: $cur -> $reviewed: gap in the chain (no part range starts at $cur)"
+    next="$(git -C "$worktree" rev-list --first-parent --reverse "$cur..$reviewed" | head -n 1)" \
+      || die 1 "cannot list the chain past $cur"
+    [ -n "$next" ] \
+      || refuse REVIEW "parts chain gap: $cur -> $reviewed: gap in the chain (no part range starts at $cur)"
+    if git -C "$worktree" rev-parse --verify -q "$next^2" >/dev/null \
+      && [ "$(git -C "$worktree" rev-parse "$next^1")" = "$cur" ] \
+      && git -C "$worktree" merge-base --is-ancestor "$next^2" origin/main; then
+      remerge_rc=0
+      range_merge_clean "$worktree" "$next" || remerge_rc=$?
+      [ "$remerge_rc" -eq 2 ] && die 1 "cannot read the remerge-diff of merge $next"
+      if [ "$remerge_rc" -eq 0 ]; then
+        cur="$next"
+        continue
+      fi
+      refuse REVIEW "parts chain gap: $cur -> $next: merge with an unreviewed remerge-diff; start the next part's base before the merge so the merge sits inside a reviewed range"
+    fi
+    to="$reviewed"
+    while IFS= read -r link_head; do
+      [ -n "$link_head" ] || continue
+      if chain_index "$link_head" ${chain_base[@]+"${chain_base[@]}"} >/dev/null 2>&1; then
+        to="$link_head"
+        break
+      fi
+    done < <(git -C "$worktree" rev-list --first-parent --reverse "$cur..$reviewed")
+    refuse REVIEW "parts chain gap: $cur -> $to: gap in the chain (no part range starts at $cur)"
+  done
+}
+
 reviewed_patch_id="$(review_patch_id "$reviewed")"
-review_result="$(review_verdict "$repo" "$pr" "$reviewed_patch_id")" \
+ticket_part=""
+[ -z "$ticket_state" ] || ticket_part="$(ticket_state_get part || true)"
+chain_rc=0
+if [ -n "$ticket_part" ]; then
+  parts_chain_check || chain_rc=$?
+fi
+if [ -n "$ticket_part" ] && [ "$chain_rc" -eq 0 ]; then
+  # A parts PR whose ranges chain to --reviewed: every range already carries
+  # its own approving verdict, so no whole-PR verdict is read.
+  review_state=approved
+  review_findings=""
+else
+  [ "$chain_rc" -eq 0 ] || [ "$chain_rc" -eq 3 ] \
+    || die 1 "parts chain check exited $chain_rc"
+  review_result="$(review_verdict "$repo" "$pr" "$reviewed_patch_id")" \
   || die 1 "cannot read review-pr comments on PR $pr in $repo"
 review_state="${review_result%%$'\n'*}"
 review_findings=""
@@ -794,6 +941,7 @@ case "$review_state" in
   incomplete-p3) ;;
   *) refuse REVIEW "invalid or incomplete review-pr verdict for --reviewed patch-id $reviewed_patch_id" ;;
 esac
+fi
 
 file_p3_findings() {
   local body_file links_file redacted_body finding detail issue_json issue_number issue_url title i
