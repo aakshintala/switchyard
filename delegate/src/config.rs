@@ -699,7 +699,12 @@ mod tests {
         assert!(muse.allowed);
         assert_eq!(muse.tiers, vec!["standard", "strong"]);
         assert_eq!(
-            (muse.price.input, muse.price.output, muse.price.cache_read, muse.price.cache_write),
+            (
+                muse.price.input,
+                muse.price.output,
+                muse.price.cache_read,
+                muse.price.cache_write
+            ),
             (0.0, 0.0, 0.0, 0.0)
         );
         let fiber_opencode: Vec<_> = models
