@@ -122,6 +122,10 @@ surveyor_sequence() {
   [ -n "$(get surveyor_sequence)" ]
 }
 
+plan_only() {
+  [ -n "$(get plan_only)" ]
+}
+
 plan_posted() {
   [ "$(last_plan_verdict)" = POSTED ]
 }
@@ -255,6 +259,7 @@ while :; do
       case "$plan_verdict" in
         ok|skipped|lines)
           if plan_posted; then
+            plan_only && internal_stop 'tkt-drive: state plan_only marker stops after tkt-plan post' 1
             tool=tkt-build
           else
             tool=tkt-plan; args=(post)

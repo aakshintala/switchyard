@@ -393,6 +393,26 @@ for marker in owner_held surveyor_sequence; do
   assert_no_merge
 done
 
+# A plan_only marker stops after the plan is posted, in the same run or a
+# later one, and never starts tkt-build.
+for posted in now earlier; do
+  reset_case "plan-only-$posted"
+  bash "$STATE_BIN" "$STATE" set plan_only plan-only-brief || fail 'could not set plan_only marker'
+  if [ "$posted" = earlier ]; then
+    state_set "$STATE" plan_verdict ok
+    state_journal "$STATE" 'tkt-plan POSTED'
+  else
+    printf 'SET\n' >"$TEST_PLAN_VERDICT"
+  fi
+  run_drive
+  [ "$RC" -eq 1 ] || fail "plan_only ($posted) should stop with rc 1 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+  grep -Fq 'state plan_only marker stops after tkt-plan post' "$ERR" || fail "plan_only ($posted) stop reason missing: $(cat "$ERR")"
+  [ "$(head -n 1 "$OUT")" = 'TKT tkt-drive STOP' ] || fail "plan_only ($posted) did not report a bare STOP: $(cat "$OUT")"
+  [ "$posted" = earlier ] || assert_call_count '^tkt-plan|.*post$' 1
+  assert_call_count '^tkt-build|' 0
+  assert_no_merge
+done
+
 # A STOP whose tool verdict carries LANE-ERROR sends one report to the stop inbox.
 reset_case lane-error-report
 printf 'LANE-ERROR id=drive-job-1472\n' >"$TEST_BUILD_VERDICT"
