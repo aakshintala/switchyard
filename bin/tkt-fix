@@ -76,6 +76,38 @@ while [ -L "$script_path" ]; do
   case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+
+# Resolve delegate's abbreviated ids before comparing them with or writing
+# slot state. Preserve non-prefix ids and let job-record report ambiguity.
+resolve_job_id_argument() {
+  local id="$1" output rc record full_id prefix_lower full_lower
+  if [[ ! "$id" =~ ^[0-9a-fA-F]{8,}$ ]]; then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  if output="$(bash "$script_dir/job-record" "$id" 2>&1)"; then
+    record="$output"
+    full_id="${record##*/}"
+    full_id="${full_id%.json}"
+    prefix_lower="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+    full_lower="$(printf '%s' "$full_id" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$full_lower" == "$prefix_lower"* ]]; then
+      printf '%s\n' "$full_id"
+      return 0
+    fi
+  else
+    rc=$?
+    if [ "$rc" -eq 2 ] && [[ "$output" == *"ambiguous job id prefix"* ]]; then
+      printf '%s\n' "$output" >&2
+      return 2
+    fi
+  fi
+  printf '%s\n' "$id"
+}
+if [ -n "$resume" ]; then resume="$(resolve_job_id_argument "$resume")" || exit 2; fi
+if [ -n "$collect_fix_job" ]; then collect_fix_job="$(resolve_job_id_argument "$collect_fix_job")" || exit 2; fi
+if [ -n "$collect_verify_job" ]; then collect_verify_job="$(resolve_job_id_argument "$collect_verify_job")" || exit 2; fi
+
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
 model_family_lib="$script_dir/lib/model-family.sh"

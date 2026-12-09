@@ -2337,7 +2337,49 @@ if [ -z "${CASE:-}" ] || [ "$CASE" = model-fiber-verify ]; then
     || fail "model-fiber-verify passed the invalid fiber/ Claude prefix: $(cat "$T/calls.log")"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since) exit 0;; esac
+# Short delegate ids resolve before slot ownership, collection comparisons and
+# writes, so state and tkt-job continue to use the full id.
+if want fix-prefix-resume; then
+setup_case fix-prefix-resume
+full_job_id=a1b2c3d4-1234-5678-9abc-def012345678
+bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix1 "$full_job_id" >/dev/null
+write_job_record "$full_job_id" "$OLD" "$OLD" "" NEEDS_CONTEXT
+record_test_round 1 "$OLD"
+printf 'answer\n' >"$CDIR/prompt.md"
+out="$(bash "$TKT" "$S" --verify --resume "${full_job_id:0:8}" --prompt "$CDIR/prompt.md" 2>"$T/stderr")" \
+  || fail "prefix resume exited $?: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "prefix resume did not complete: $out"
+grep -Fq "job|$S --slot fix1 --resume $full_job_id" "$T/calls.log" \
+  || fail "prefix resume did not resolve full id before slot_owner and tkt-job: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get job.fix1)" = "$full_job_id" ] || fail "prefix resume did not preserve the full slot id"
+fi
+
+if want fix-prefix-collect-fix; then
+setup_case fix-prefix-collect-fix
+full_job_id=b1c2d3e4-aaaa-bbbb-cccc-000000000000
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix1 "$full_job_id" >/dev/null
+record_test_round 1 "$OLD"
+write_job_record "$full_job_id" "$OLD" "$OLD" "" DONE
+out="$(bash "$TKT" "$S" --verify --collect-fix "${full_job_id:0:8}" 2>"$T/stderr")" \
+  || fail "prefix collect-fix exited $?: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "prefix collect-fix did not complete: $out"
+[ "$(bash "$TKT_STATE" "$S" get job.fix1)" = "$full_job_id" ] || fail "prefix collect-fix changed the full slot id"
+fi
+
+if want fix-prefix-collect-verify; then
+full_job_id=c1d2e3f4-1234-5678-9abc-def012345678
+prepare_legacy_collect_case fix-prefix-collect-verify "$full_job_id" verify slot 1700000000000
+out="$(bash "$TKT" "$S" --collect-verify "${full_job_id:0:8}" 2>"$T/stderr")" \
+  || fail "prefix collect-verify exited $?: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "prefix collect-verify did not complete: $out"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_job)" = "$full_job_id" ] \
+  || fail "prefix collect-verify did not store the full verify id under the newer round"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "prefix collect-verify did not advance the newer round"
+fi
+
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok

@@ -8,6 +8,8 @@
 # Duplicate directories are searched once, at the first position. Prints the
 # winning path, newline-terminated, exit 0; exit 1 with no output when no
 # source holds the record, when the id is empty, or when it holds a slash.
+# A unique prefix of at least 8 hex characters also resolves; an ambiguous
+# prefix prints an error and exits 2.
 # JOB_RECORD_SYSTEM_DIR overrides the system directory; it exists for tests
 # and defaults to /tmp/delegate-jobs.
 # Usage: job-record <id>
@@ -97,6 +99,52 @@ if [ -n "$locator_dir" ]; then
           ;;
       esac
     fi
+  fi
+fi
+
+# Delegate prints abbreviated ids. Resolve a hex prefix only after an exact
+# lookup misses, and count distinct ids rather than duplicate copies in the
+# lookup directories. Locator entries participate only when their target is
+# still a regular file.
+if [[ "$id" =~ ^[0-9a-fA-F]{8,}$ ]]; then
+  prefix="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+  candidates=()
+  for dir in "${seen[@]}"; do
+    for path in "$dir"/*.json; do
+      [ -f "$path" ] || continue
+      candidate="${path##*/}"
+      candidate="${candidate%.json}"
+      candidate_lower="$(printf '%s' "$candidate" | tr '[:upper:]' '[:lower:]')"
+      [[ "$candidate_lower" == "$prefix"* ]] || continue
+      found=0
+      for prior in "${candidates[@]+${candidates[@]}}"; do
+        [ "$prior" = "$candidate" ] && found=1 && break
+      done
+      [ "$found" -eq 1 ] || candidates+=("$candidate")
+    done
+  done
+  if [ -n "$locator_dir" ] && [ -d "$locator_dir" ]; then
+    for locator in "$locator_dir"/*; do
+      [ -f "$locator" ] || continue
+      candidate="${locator##*/}"
+      candidate_lower="$(printf '%s' "$candidate" | tr '[:upper:]' '[:lower:]')"
+      [[ "$candidate_lower" == "$prefix"* ]] || continue
+      record="$(bash "$0" "$candidate" 2>/dev/null)" || continue
+      found=0
+      for prior in "${candidates[@]+${candidates[@]}}"; do
+        [ "$prior" = "$candidate" ] && found=1 && break
+      done
+      [ "$found" -eq 1 ] || candidates+=("$candidate")
+    done
+  fi
+  if [ "${#candidates[@]}" -gt 1 ]; then
+    echo "job-record: ambiguous job id prefix: $id" >&2
+    exit 2
+  fi
+  if [ "${#candidates[@]}" -eq 1 ]; then
+    record="$(bash "$0" "${candidates[0]}" 2>/dev/null)" || exit 1
+    printf '%s\n' "$record"
+    exit 0
   fi
 fi
 exit 1
