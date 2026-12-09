@@ -27,7 +27,8 @@ gate_failure_blocks() {
 # write_gate_script SCRIPT LOG ENV_PREFIX GATE_CMD NOTE: write SCRIPT, a bash
 # script that runs GATE_CMD with ENV_PREFIX in a subshell with errexit inside
 # one redirected block to LOG. On failure it prints the log path and the failing
-# test blocks, then the last 20 log lines, then GATE PASS (or GATE FAIL rc=<n>).
+# test blocks; it then prints the log's `== ` step lines (at most 80) and the last
+# 20 log lines, then GATE PASS (or GATE FAIL rc=<n>).
 # A gate that runs zero tests (nextest's "no tests to run" at exit 0) is a
 # failure too: the script promotes it to rc 4.
 # The gate's exit code is captured before the tail and the verdict echo, so a
@@ -52,6 +53,9 @@ write_gate_script() {
     printf '  echo "gate log: $log"\n'
     printf '  awk '\''%s'\'' "$log"\n' "$gate_block_awk"
     printf 'fi\n'
+    # The step lines (`== selection: ...`, `== <crate>: ...`) show what a pass
+    # covered; the tail alone shows only the last crate's tests.
+    printf 'grep -E "^== " "$log" | head -n 80\n'
     printf 'tail -n 20 "$log"\n'
     printf 'if [ "$rc" -eq 0 ]; then echo "GATE PASS"; else echo "GATE FAIL rc=$rc"; fi\n'
     printf 'exit "$rc"\n'
