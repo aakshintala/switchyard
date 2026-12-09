@@ -710,6 +710,11 @@ collect_verify_precheck() {
   require_heads_at collect_verify_refuse "$recorded_head" "verify $collect_verify_job"
 
   if [ "$legacy" -eq 1 ]; then
+    if [ "$slot_number" -gt "$latest_round" ]; then
+      latest_round=$((latest_round + 1))
+      round="$latest_round"
+      t set round "$round"
+    fi
     t set "fix_round.$latest_round.verify_job" "$collect_verify_job"
     t set "fix_round.$latest_round.verify_head" "$recorded_head"
     t set "fix_round.$latest_round.verify_slot" "$recorded_slot"

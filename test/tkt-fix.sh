@@ -1929,11 +1929,14 @@ legacy_head="$(bash "$TKT_STATE" "$S" get fix_round.3.head)"
 run_rc=0; out="$(bash "$TKT" "$S" --collect-verify legacy-verify-job 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 0 ] || fail "legacy collect-verify exited $run_rc: $out $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$legacy_head" || fail "legacy collect-verify did not apply FIX-OK: $out"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_job)" = legacy-verify-job ] || fail "legacy collect-verify records verify_job on the latest round"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)" = "$legacy_head" ] || fail "legacy collect-verify records the proven verify head"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_slot)" = fix3 ] || fail "legacy collect-verify derives the slot from fixslot"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_job)" = legacy-verify-job ] || fail "legacy collect-verify records verify_job on the newer round"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_head)" = "$legacy_head" ] || fail "legacy collect-verify records the proven verify head"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_slot)" = fix3 ] || fail "legacy collect-verify derives the slot from fixslot"
 [ "$(bash "$TKT_STATE" "$S" get reviewed)" = "$legacy_head" ] || fail "legacy FIX-OK sets reviewed to the proven head"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "legacy collect-verify does not add a round"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "legacy collect-verify advances to the newer round"
+collect_history="$(bash "$TKT_STATE" "$S" get findings_history)"
+[[ "$collect_history" == *'-findings-history-r3.md' ]] || fail "legacy collect-verify writes history for its newer round: $collect_history"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.history)" = "$collect_history" ] || fail "legacy collect-verify records history on its newer round"
 
 # A legacy verify with another role is refused.
 prepare_legacy_collect_case legacy-collect-role legacy-role-job standards slot 1700000000000
@@ -1970,9 +1973,10 @@ legacy_head="$(bash "$TKT_STATE" "$S" get fix_round.3.head)"
 run_rc=0; out="$(bash "$TKT" "$S" --collect-verify legacy-next-second-job 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 0 ] || fail "legacy next-second verify exited $run_rc: $out $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$legacy_head" || fail "legacy next-second verify did not apply FIX-OK: $out"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_job)" = legacy-next-second-job ] || fail "legacy next-second verify records its job"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)" = "$legacy_head" ] || fail "legacy next-second verify records its head"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_slot)" = fix3 ] || fail "legacy next-second verify records its slot"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_job)" = legacy-next-second-job ] || fail "legacy next-second verify records its job under the newer round"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_head)" = "$legacy_head" ] || fail "legacy next-second verify records its head"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_slot)" = fix3 ] || fail "legacy next-second verify records its slot"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "legacy next-second verify advances to the newer round"
 
 # A delegate record without review-pr state must prove the run head itself.
 prepare_legacy_collect_case legacy-collect-no-head legacy-no-head-job verify '' 1700000000000
@@ -1989,9 +1993,9 @@ legacy_head="$(bash "$TKT_STATE" "$S" get fix_round.3.head)"
 run_rc=0; out="$(bash "$TKT" "$S" --collect-verify legacy-record-head-job 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 0 ] || fail "legacy delegate-record head proof exited $run_rc: $out $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$legacy_head" || fail "delegate-record head proof did not apply FIX-OK: $out"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)" = "$legacy_head" ] || fail "delegate-record head proof records the run head"
-[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_slot)" = fix3 ] || fail "delegate-record head proof derives the slot"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "delegate-record head proof does not add a round"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_head)" = "$legacy_head" ] || fail "delegate-record head proof records the run head"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.3.verify_slot)" = fix3 ] || fail "delegate-record head proof derives the slot"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "delegate-record head proof advances to the newer round"
 
 # Without review-pr state, a different delegate head is refused.
 prepare_legacy_collect_case legacy-collect-record-mismatch legacy-record-mismatch-job verify '' 1700000000000 "$OLD"
@@ -2118,6 +2122,7 @@ printf '{"status":"RUNNING","supervisorPid":999999999}\n' >"$TMPDIR/delegate-job
 bash "$TKT_STATE" "$S" set fix_round.1.verify_job dead-verify-job >/dev/null
 expect_verify_only_refused verify-only-dead-running-job 'fix slot fix1 is still open'
 # review-pr state without a delegate record cannot be collected either.
+mkdir -p "$TMPDIR/review-pr"
 printf 'role=verify\n' >"$TMPDIR/review-pr/stale-state-verify-job"
 bash "$TKT_STATE" "$S" set fix_round.1.verify_job stale-state-verify-job >/dev/null
 JOB_RECORD_SYSTEM_DIR="$T/no-system-jobs" expect_verify_only_refused verify-only-stale-review-state 'fix slot fix1 is still open'
@@ -2418,6 +2423,31 @@ done
 [ -z "$(bash "$TKT_STATE" "$S" get job.fix4 2>/dev/null || true)" ] || fail "refused recovery dispatch wrote job.fix4"
 fi
 
+if want collect-verify-round-advance; then
+full_job_id=facefeed-1234-5678-9abc-def012345678
+prepare_legacy_collect_case collect-verify-round-advance "$full_job_id" verify slot 1700000000000
+legacy_head="$(bash "$TKT_STATE" "$S" get fix_round.3.head)"
+bash "$TKT_STATE" "$S" set round 6 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 7 >/dev/null
+bash "$TKT_STATE" "$S" set job.fix7 fix-job-round-7 >/dev/null
+bash "$TKT_STATE" "$S" set grant.7 '955 https://github.com/switchyard/switchyard/issues/529#issuecomment-955' >/dev/null
+record_test_round 7 "$legacy_head"
+printf '2020-01-01T00:00:00Z fix round head write fix7 %s\n' "$legacy_head" >"${S%.state}.journal"
+out="$(bash "$TKT" "$S" --collect-verify "$full_job_id" 2>"$T/stderr")" \
+  || fail "out-of-round legacy collect exited $?: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -Fq "TKT tkt-fix FIX-OK reviewed=$legacy_head" \
+  || fail "out-of-round legacy collect did not apply FIX-OK: $out"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.7.verify_job)" = "$full_job_id" ] \
+  || fail "out-of-round legacy collect did not store verify_job under round 7"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.7.verify_head)" = "$legacy_head" ] \
+  || fail "out-of-round legacy collect did not store verify_head under round 7"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.7.verify_slot)" = fix7 ] \
+  || fail "out-of-round legacy collect did not store verify_slot under round 7"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 7 ] || fail "out-of-round legacy collect did not advance round to 7"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.6.verify_job 2>/dev/null || true)" ] \
+  || fail "out-of-round legacy collect wrote verify metadata under stale round 6"
+fi
+
 if want wrapper-death-findings-recovery; then
 setup_case wrapper-death-findings-recovery
 run_wrapper_death wrapper-death-findings-recovery
@@ -2462,7 +2492,26 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "collect wi
 [ -r "$(bash "$TKT_STATE" "$S" get fix_round.4.findings)" ] || fail "collect without grant did not promote staged findings"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
+if want round-open-stale-grant-hint; then
+setup_case round-open-stale-grant-hint
+bash "$TKT_STATE" "$S" set round 3 >/dev/null
+bash "$TKT_STATE" "$S" set grant.4 '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' >/dev/null
+write_ruling_comment 935 'grants: round 4' 529 OWNER '2026-11-12T00:00:00Z'
+write_ruling_comment 936 'grants: round 4'
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 936 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "stale round-open grant hint exited $run_rc, want 2: $out"
+grep -Fq 'TKT tkt-fix RULING-REFUSED reason=round-open comment=936' <<<"$out" \
+  || fail "stale round-open grant hint did not retain round-open refusal: $out"
+grep -Fq 'post a fresh ruling comment with `grants: round 4`' <<<"$out" \
+  || fail "stale round-open grant hint did not direct the user to a fresh grant: $out"
+! grep -Fq 'or rerun with --ruling 935' <<<"$out" \
+  || fail "stale round-open grant hint recommended its stale grant: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "round-open stale hint changed round"
+! grep -q '^job|' "$T/calls.log" || fail "round-open stale hint dispatched tkt-job"
+fi
+
+mkdir -p "$TMPDIR/review-pr"
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-hint|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
@@ -5656,7 +5705,8 @@ write_ruling_comment 936 'grants: round 4'
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 936 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 2 ] || fail "roundgrant-round-open exited $run_rc, want 2: $out $(cat "$T/stderr")"
 grep -Fq 'TKT tkt-fix RULING-REFUSED reason=round-open comment=936' <<<"$out" || fail "roundgrant-round-open was not refused as round-open: $out"
-grep -Fq 'round 4 is still open under grant.4 (935); resume the blocked fix job with tkt-fix <state> --verify --resume <job id> --prompt <file>, or rerun with --ruling 935' <<<"$out" || fail "roundgrant-round-open hint is missing: $out"
+grep -Fq 'round 4 is still open under grant.4 (935), but that grant predates verdict_at (2026-11-13T00:00:00Z); post a fresh ruling comment with `grants: round 4` and retry with --ruling <new comment id>' <<<"$out" \
+  || fail "roundgrant-round-open stale-grant hint is missing: $out"
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-round-open dispatched a fix job"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-round-open changed round"
 [ "$(bash "$TKT_STATE" "$S" get grant.4)" = '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' ] || fail "roundgrant-round-open changed grant.4"
