@@ -221,6 +221,35 @@ run_rec dir-id "DELEGATE_JOBS_DIR=$T/override"
 [ "$RC" -eq 0 ] || fail "dir-named id skips to the file (rc=$RC)"
 [ "$GOT" = "$T/tmp/delegate-jobs/dir-id.json" ] || fail "dir-named id path: $GOT"
 
+# --- unique hex prefixes of at least 8 characters resolve to the full id ---
+full_id=deadbeef-1234-5678-9abc-def012345678
+plant "$T/override/$full_id.json"
+run_rec deadbeef "DELEGATE_JOBS_DIR=$T/override"
+[ "$RC" -eq 0 ] || fail "unique 8-char prefix exits 0 (rc=$RC)"
+[ "$GOT" = "$T/override/$full_id.json" ] || fail "unique prefix resolves to full id path: $GOT"
+run_rec deadbee "DELEGATE_JOBS_DIR=$T/override"
+[ "$RC" -eq 1 ] || fail "7-char hex prefix is not resolved (rc=$RC)"
+
+# Duplicate copies of one id are one match, while distinct ids are ambiguous.
+plant "$T/tmp/delegate-jobs/$full_id.json"
+run_rec deadbeef "DELEGATE_JOBS_DIR=$T/override"
+[ "$RC" -eq 0 ] || fail "duplicate copies of one prefixed id remain unique (rc=$RC)"
+other_id=deadbeef-aaaa-bbbb-cccc-000000000000
+plant "$T/sys/$other_id.json"
+run_rec deadbeef "DELEGATE_JOBS_DIR=$T/override"
+[ "$RC" -eq 2 ] || fail "ambiguous prefix exits 2 (rc=$RC)"
+[ -z "$GOT" ] || fail "ambiguous prefix prints no path: $GOT"
+grep -Fq 'ambiguous job id prefix' "$T/stderr.txt" || fail "ambiguous prefix explains refusal"
+
+locator_id=cafebabe-aaaa-bbbb-cccc-0123456789ab
+locator_target="$T/cache/delegate/jobs/$locator_id.json"
+mkdir -p "$T/cache/delegate/jobs" "$T/cache/delegate/locators"
+plant "$locator_target"
+printf '%s\n' "$locator_target" >"$T/cache/delegate/locators/$locator_id"
+run_rec cafebabe "DELEGATE_JOBS_DIR=$T/override"
+[ "$RC" -eq 0 ] || fail "unique locator prefix exits 0 (rc=$RC)"
+[ "$GOT" = "$locator_target" ] || fail "unique locator prefix resolves target: $GOT"
+
 # --- empty id and ids with a slash never reach a path join ---
 mkdir -p "$T/override/a" "$LOCATORS/a"
 plant "$T/override/a/b.json"

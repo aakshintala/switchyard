@@ -76,6 +76,38 @@ while [ -L "$script_path" ]; do
   case "$link" in /*) script_path="$link" ;; *) script_path="$link_dir/$link" ;; esac
 done
 script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+
+# Resolve delegate's abbreviated ids before comparing them with or writing
+# slot state. Preserve non-prefix ids and let job-record report ambiguity.
+resolve_job_id_argument() {
+  local id="$1" output rc record full_id prefix_lower full_lower
+  if [[ ! "$id" =~ ^[0-9a-fA-F]{8,}$ ]]; then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  if output="$(bash "$script_dir/job-record" "$id" 2>&1)"; then
+    record="$output"
+    full_id="${record##*/}"
+    full_id="${full_id%.json}"
+    prefix_lower="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+    full_lower="$(printf '%s' "$full_id" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$full_lower" == "$prefix_lower"* ]]; then
+      printf '%s\n' "$full_id"
+      return 0
+    fi
+  else
+    rc=$?
+    if [ "$rc" -eq 2 ] && [[ "$output" == *"ambiguous job id prefix"* ]]; then
+      printf '%s\n' "$output" >&2
+      return 2
+    fi
+  fi
+  printf '%s\n' "$id"
+}
+if [ -n "$resume" ]; then resume="$(resolve_job_id_argument "$resume")" || exit 2; fi
+if [ -n "$collect_fix_job" ]; then collect_fix_job="$(resolve_job_id_argument "$collect_fix_job")" || exit 2; fi
+if [ -n "$collect_verify_job" ]; then collect_verify_job="$(resolve_job_id_argument "$collect_verify_job")" || exit 2; fi
+
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
 model_family_lib="$script_dir/lib/model-family.sh"
@@ -459,8 +491,30 @@ if [ -n "$collect_fix_job" ]; then
     exit 2
   fi
   # A hand-set job.fix<n> alone does not prove a dispatch passed ROUND-LIMIT.
-  # record_round_findings records this key on the dispatch path after ROUND-LIMIT.
+  # If the wrapper died after tkt-job recorded a returned id, the matching
+  # dispatch journal, job record and staged snapshot prove which findings to use.
+  findings_pending_key="fix_round.$knum.findings_pending"
+  findings_source="$(t get "$findings_pending_key" 2>/dev/null || true)"
+  findings_pending_expected="$run/$namebase$part_suffix-fix-round-$knum-findings-pending.md"
   findings="$(t get "fix_round.$knum.findings" 2>/dev/null || true)"
+  if [ -z "$findings" ] && [ "$check_mode" -ne 1 ] \
+    && [ "$findings_source" = "$findings_pending_expected" ] && [ -r "$findings_source" ]; then
+    collect_record="$(bash "$script_dir/job-record" "$collect_fix_job" 2>/dev/null || true)"
+    collect_start="$(t get "fix_round.$knum.start" 2>/dev/null || true)"
+    collect_findings_write="$run/$namebase$part_suffix-fix-round-$knum-findings.md"
+    collect_head_before=""
+    if [ -n "$collect_record" ] && [ -r "$collect_record" ] \
+      && grep -Fq "tkt-job dispatch slot=$slot id=$collect_fix_job" "${state%.state}.journal" 2>/dev/null \
+      && ! grep -Fq "fix round findings write $collect_findings_write" "${state%.state}.journal" 2>/dev/null; then
+      collect_head_before="$(jq -r '.result.changeSet.headBefore // empty' "$collect_record" 2>/dev/null || true)"
+    fi
+    if [ -n "$collect_start" ] && [ "$collect_head_before" = "$collect_start" ] \
+      && [ ! -e "$collect_findings_write" ]; then
+      # Use the staged snapshot for this attempt, but let the normal post-id
+      # record_round_findings path promote it only after collection dispatches.
+      findings="$findings_source"
+    fi
+  fi
   [ -n "$findings" ] || { echo "tkt-fix: missing recorded round findings: fix_round.$knum.findings" >&2; exit 2; }
   [ -r "$findings" ] || { echo "tkt-fix: cannot read recorded round findings: fix_round.$knum.findings=$findings" >&2; exit 2; }
 fi
@@ -656,6 +710,11 @@ collect_verify_precheck() {
   require_heads_at collect_verify_refuse "$recorded_head" "verify $collect_verify_job"
 
   if [ "$legacy" -eq 1 ]; then
+    if [ "$slot_number" -gt "$latest_round" ]; then
+      latest_round=$((latest_round + 1))
+      round="$latest_round"
+      t set round "$round"
+    fi
     t set "fix_round.$latest_round.verify_job" "$collect_verify_job"
     t set "fix_round.$latest_round.verify_head" "$recorded_head"
     t set "fix_round.$latest_round.verify_slot" "$recorded_slot"
@@ -896,6 +955,8 @@ if [ -z "$pr" ] || [ -z "$stored" ]; then
 fi
 # Entry: state head, PR head and worktree HEAD must agree exactly.
 recover_unpushed=0
+recover_close_slot=""
+recover_deferred_head=""
 if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
   prhead="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)" || { echo "tkt-fix: cannot read PR head" >&2; exit 2; }
   actual="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || { echo "tkt-fix: cannot read worktree HEAD: $worktree" >&2; exit 2; }
@@ -1132,11 +1193,42 @@ handle_verify_result() {
   esac
 }
 
-record_round_findings() {
-  local key="fix_round.$knum.findings" path state_arg path_arg
+round_findings_pending_path() {
+  printf '%s/%s%s-fix-round-%s-findings-pending.md\n' "$run" "$namebase" "$part_suffix" "$knum"
+}
+
+stage_round_findings() {
+  local key="fix_round.$knum.findings_pending" path
+  [ "$check_mode" -eq 1 ] && return 0
+  path="$(round_findings_pending_path)"
+  cp "$findings" "$path" || { echo "tkt-fix: cannot stage round findings: $path" >&2; exit 2; }
+  t journal "fix round findings stage fix$knum $path"
+  t set "$key" "$path"
+}
+
+discard_pending_round_findings() {
+  local key="fix_round.$knum.findings_pending" path expected
   path="$(t get "$key" 2>/dev/null || true)"
+  [ -n "$path" ] || return 0
+  expected="$(round_findings_pending_path)"
+  if [ "$path" = "$expected" ]; then rm -f "$path"; fi
+  t journal "fix round findings discard fix$knum"
+  t set "$key" ""
+}
+
+record_round_findings() {
+  local key="fix_round.$knum.findings" pending_key="fix_round.$knum.findings_pending"
+  local path pending source state_arg path_arg expected_pending
+  path="$(t get "$key" 2>/dev/null || true)"
+  pending="$(t get "$pending_key" 2>/dev/null || true)"
+  expected_pending="$(round_findings_pending_path)"
   if [ -n "$path" ]; then
     [ -r "$path" ] || { echo "tkt-fix: recorded round findings are missing: $key=$path" >&2; exit 2; }
+    if [ "$pending" = "$expected_pending" ]; then
+      rm -f "$pending"
+      t set "$pending_key" ""
+      findings="$path"
+    fi
     return 0
   fi
   path="$run/$namebase$part_suffix-fix-round-$knum-findings.md"
@@ -1147,9 +1239,16 @@ record_round_findings() {
     exit 2
   fi
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix round findings" 0; fi
-  cp "$findings" "$path" || { echo "tkt-fix: cannot record round findings: $path" >&2; exit 2; }
+  source="$findings"
+  if [ "$pending" = "$expected_pending" ] && [ -r "$pending" ]; then source="$pending"; fi
+  cp "$source" "$path" || { echo "tkt-fix: cannot record round findings: $path" >&2; exit 2; }
   t journal "fix round findings write $path"
-  t set "fix_round.$knum.findings" "$path"
+  t set "$key" "$path"
+  if [ "$pending" = "$expected_pending" ]; then
+    rm -f "$pending"
+    t set "$pending_key" ""
+    findings="$path"
+  fi
 }
 
 record_round_start() {
@@ -1171,9 +1270,9 @@ record_round_start() {
 }
 
 record_round_head() {
-  local path="$1"
-  t set "fix_round.$knum.head" "$path"
-  t journal "fix round head write fix$knum $path"
+  local path="$1" round_number="${2:-$knum}"
+  t set "fix_round.$round_number.head" "$path"
+  t journal "fix round head write fix$round_number $path"
 }
 
 is_clean_main_merge() {
@@ -1519,6 +1618,11 @@ elif [ -n "$resume" ]; then
   fi
 fi
 record_round_start "$round_start"
+if [ "$recover_unpushed" -eq 1 ]; then
+  # The slot-owner chain and completed delegate record prove this earlier run
+  # returned an id; finish its findings metadata before checking the recovery gate.
+  record_round_findings
+fi
 if [ "$fix_gate_rc" -eq 0 ]; then
   round_start="$(t get "fix_round.$knum.start" 2>/dev/null)" || {
     echo "tkt-fix: cannot read recorded round start: fix_round.$knum.start" >&2
@@ -1533,7 +1637,6 @@ if [ "$fix_gate_rc" -eq 0 ]; then
   if e="$(t get env 2>/dev/null)" && [ -n "$e" ]; then fix_gate_arg="$e $fix_gate_cmd"; fi
   brief_gate_cmd="$fix_gate_cmd"
 fi
-record_round_findings
 fix_handoff_instruction="$(printf '%s\n' \
   'Commit only; do not push, do not run `gh-ci wait`, and report `ready, not pushed`. tkt-fix waits on CI and pushes the fix head.' \
   'Do not run `gh pr edit`.')"
@@ -1552,7 +1655,6 @@ if [ "$recover_unpushed" -eq 1 ]; then
   write_gate_script "$recovery_script" "$recovery_log" "$env_prefix" "$gate_cmd" "tkt-fix: gate before pushing a closed fix job"
   gate_rc=0; (cd "$worktree" && bash "$recovery_script") >"$tmp/recovery-gate.out" 2>"$tmp/recovery-gate.err" || gate_rc=$?
   if [ "$gate_rc" -ne 0 ]; then
-    record_round_head "$recover_new_head"
     commits="$(git -C "$worktree" rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)"
     merges="$(git -C "$worktree" rev-list --count --merges "origin/main..HEAD" 2>/dev/null || echo 0)"
     gate_digest="commits=$commits merges=$merges"$'\n'"gatelog=$recovery_log"
@@ -1569,7 +1671,8 @@ if [ "$recover_unpushed" -eq 1 ]; then
       # carrying the gate-failure digest instead of stopping, and count the
       # grant the way a normal fix dispatch does.
       recover_slot="$knum"
-      close_slot "$knum"
+      recover_close_slot="$knum"
+      recover_deferred_head="$recover_new_head"
       recover_digest_file="$(mktemp "$run/$namebase$part_suffix-fix-round-$recover_slot-recovery-gate-XXXXXX")"
       if ! {
         printf '%s\n' "$gate_digest" && printf '\n' && cat "$findings"
@@ -1587,7 +1690,6 @@ if [ "$recover_unpushed" -eq 1 ]; then
         history_file="$(history_path "$knum")"
         findings="$recover_digest_file"
         record_round_start "$recover_new_head"
-        record_round_findings
       else
         if [ -n "$resume_owner" ]; then
           slot="$resume_owner"; knum="${slot#fix}"
@@ -1608,6 +1710,7 @@ if [ "$recover_unpushed" -eq 1 ]; then
       echo "tkt-fix: recovery gate failed for closed slot fix$recover_slot; dispatching a fix from the unpushed head" >&2
       recover_unpushed=0
     else
+      record_round_head "$recover_new_head"
       printf '%s\n' "pass --ruling <comment id> or --resume <job> to dispatch a fix from the unpushed head" >>"$tmp/gate.out"
       if [ "$grant_accepted" -eq 0 ]; then
         round=$((round + 1)); t set round "$round"; stamp_verdict_at t
@@ -1699,6 +1802,7 @@ if [ "$recover_unpushed" -eq 0 ]; then
         exit 2
       fi
     fi
+    stage_round_findings
     args=(--slot "$slot" --model "$fixmodel" --template "$fbrief" "FINDINGS=@$dispatch_findings" "GATE=$brief_gate_cmd")
     if [ "$takeover" -eq 1 ]; then
       args+=(--gate "$takeover_gate_arg")
@@ -1733,6 +1837,23 @@ if [ "$recover_unpushed" -eq 0 ]; then
   t set fixopen "$knum" # this job's commits may land ahead of head
   if [ "$adopt_pending" -eq 0 ]; then
   jrc=0; TKT_FIX_DISPATCH=1 "$tktjob" "$state" "${args[@]}" >"$tmp/job.out" 2>"$tmp/job.err" || jrc=$?
+  dispatch_job_id="$(sed -n '1s/.* id=\([^ ]*\).*/\1/p' "$tmp/job.out")"
+  if [ -z "$dispatch_job_id" ]; then discard_pending_round_findings; fi
+  if [ -n "$dispatch_job_id" ]; then
+    # Refused tkt-job preconditions have no id. Only a run that returned an
+    # id owns the attempted round's findings and head, or closes its old slot.
+    record_round_findings
+    if [ "$jrc" -ne 0 ]; then
+      aborted_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+      [ -z "$aborted_head" ] || record_round_head "$aborted_head"
+    fi
+    if [ -n "$recover_close_slot" ]; then
+      record_round_head "$recover_deferred_head" "$recover_close_slot"
+      close_slot "$recover_close_slot"
+      recover_close_slot=""
+      recover_deferred_head=""
+    fi
+  fi
   gate_retry_note="$(sed -n '/^gateRetry=/p' "$tmp/job.out" | head -n 1)"
   if [[ "$gate_retry_note" == gateRetry=exit=0\ * ]]; then gate_retry_credited=1; fi
   if [ "$jrc" -ne 0 ] && [ -n "$resume" ] \
@@ -1761,8 +1882,6 @@ if [ "$recover_unpushed" -eq 0 ]; then
         fi
         ;;
     esac
-    aborted_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-    [ -z "$aborted_head" ] || record_round_head "$aborted_head"
     if [ "$jrc" -eq 1 ]; then # an abnormal end closes the slot without a round
       # ...except a failed gate rerun on a collected fix: that judges the round.
       if [[ "$gate_retry_note" == gateRetry=exit=[1-9]* ]]; then
@@ -1783,7 +1902,7 @@ if [ "$recover_unpushed" -eq 0 ]; then
             ;;
         esac
       fi
-      close_slot "$knum"
+      if [ -n "$dispatch_job_id" ]; then close_slot "$knum"; fi
       shead="$(t get head 2>/dev/null || true)"
       whead="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
       if [ -n "$shead" ] && [ "$shead" = "$whead" ]; then t set fixopen 0; fi

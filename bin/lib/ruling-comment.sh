@@ -51,7 +51,7 @@ check_round_grant() {
   local comment_error="${comment_json%.json}.err" next_round grant_value grant_id key_round
   local grant_mode="${5:-fix}" grant_round_expected allow_current=0 current_round_grant
   local created_at verdict_at journal_path journal_line journal_stamp journal_stamp_candidate journal_event
-  local grant_count grant_number body_row
+  local grant_count grant_number body_row existing_grant_id existing_comment_json existing_comment_error existing_created_at stale_grant
   grant_round=""
   grant_url=""
   ruling_comment_failure=""
@@ -87,16 +87,6 @@ check_round_grant() {
     fi
     key_round=$((key_round + 1))
   done
-  grant_value="$("$state_fn" get "grant.$next_round" 2>/dev/null || true)"
-  if [ -n "$grant_value" ] && [ "${grant_value%% *}" != "$comment_id" ]; then
-    # The round grant.<next_round> covers is still open: no verify has advanced
-    # round since that grant was recorded (every fix attempt ended BLOCKED).
-    ruling_comment_failure=round-open
-    ruling_comment_hint="round $next_round is still open under grant.$next_round (${grant_value%% *}); resume the blocked fix job with tkt-fix <state> --verify --resume <job id> --prompt <file>, or rerun with --ruling ${grant_value%% *}"
-    return 1
-  fi
-
-  created_at="$(jq -r 'if (.created_at | type) == "string" then .created_at else "" end' "$comment_json" 2>/dev/null || true)"
   verdict_at="$("$state_fn" get verdict_at 2>/dev/null || true)"
   if [ -z "$verdict_at" ]; then
     journal_path="${state%.state}.journal"
@@ -112,10 +102,39 @@ check_round_grant() {
       done <"$journal_path"
     fi
     verdict_at="$journal_stamp"
-    # A legacy tkt-verify FIX-INCOMPLETE was not journaled. The gap is acceptable:
-    # the grants: round <n> form is new, so no comment that predates this change
-    # can carry it; on a legacy state the form check therefore stands in for the freshness check.
+    # A legacy tkt-verify FIX-INCOMPLETE was not journaled. The grants: round <n>
+    # form is new, so no comment that predates this change can carry it.
   fi
+
+  grant_value="$("$state_fn" get "grant.$next_round" 2>/dev/null || true)"
+  if [ -n "$grant_value" ] && [ "${grant_value%% *}" != "$comment_id" ]; then
+    # The round grant.<next_round> covers is still open: no verify has advanced
+    # round since that grant was recorded (every fix attempt ended BLOCKED).
+    existing_grant_id="${grant_value%% *}"
+    stale_grant=0
+    if [[ "$existing_grant_id" =~ ^[0-9]+$ ]] \
+      && [[ "$verdict_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      existing_comment_json="${comment_json%.json}.grant-${existing_grant_id}.json"
+      existing_comment_error="${comment_json%.json}.grant-${existing_grant_id}.err"
+      if fetch_issue_comment "$existing_grant_id" "$existing_comment_json" "$existing_comment_error" "${pr:-}"; then
+        existing_created_at="$(jq -r 'if (.created_at | type) == "string" then .created_at else "" end' "$existing_comment_json" 2>/dev/null || true)"
+        if [[ "$existing_created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+          && ! (LC_ALL=C; [[ "$existing_created_at" > "$verdict_at" ]]); then
+          stale_grant=1
+        fi
+      fi
+      rm -f "$existing_comment_json" "$existing_comment_error"
+    fi
+    ruling_comment_failure=round-open
+    if [ "$stale_grant" -eq 1 ]; then
+      ruling_comment_hint="round $next_round is still open under grant.$next_round ($existing_grant_id), but that grant predates verdict_at ($verdict_at); post a fresh ruling comment with \`grants: round $next_round\` and retry with --ruling <new comment id>"
+    else
+      ruling_comment_hint="round $next_round is still open under grant.$next_round ($existing_grant_id); resume the blocked fix job with tkt-fix <state> --verify --resume <job id> --prompt <file>, or rerun with --ruling $existing_grant_id"
+    fi
+    return 1
+  fi
+
+  created_at="$(jq -r 'if (.created_at | type) == "string" then .created_at else "" end' "$comment_json" 2>/dev/null || true)"
   if [[ ! "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
     || [[ ! "$verdict_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     ruling_comment_failure=stale
