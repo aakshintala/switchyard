@@ -206,6 +206,7 @@ commit_as_job() {
 }
 if [ "\$(cat "$T/jobmode")" = wrapper-death ]; then
   before="\$("$TKT_STATE" "\$state" get head)"
+  "$TKT_STATE" "\$state" journal "tkt-job dispatch slot=\$slot id=\$jobid" >/dev/null
   kill -KILL "\$PPID"
   IFS= read -r -t 30 wrapper_release < "$T/wrapper-release" || exit 2
   commit_as_job fix.txt "finished-after-wrapper-death"
@@ -2379,7 +2380,89 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "prefix collect-verif
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "prefix collect-verify did not advance the newer round"
 fi
 
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify) exit 0;; esac
+# A recovery dispatch refused before delegate starts must not close a slot or
+# persist the attempted round's findings/head without a job id.
+if want recover-gate-fail-grant-refused; then
+setup_case recover-gate-fail-grant-refused
+set_closed_round 2
+fixture_commit fix.txt "round two fix" "fix: round two fix"
+A="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+write_job_record j2 "$OLD" "$A"
+record_test_round 2 "$A"
+cat >"$CDIR/plan.md" <<'EOF'
+# Plan
+
+## Files
+
+- `base.txt`
+- `fix.txt`
+
+## Gate
+
+`false`
+EOF
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+write_ruling_comment 954 'grants: round 3'
+printf 'precondition' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 954 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "recover-gate-fail-grant-refused exited $run_rc, want 2: $out"
+grep -Fq 'PRECONDITION' <<<"$out" || fail "recovery dispatch refusal was not passed through: $out"
+[ "$(bash "$TKT_STATE" "$S" get fixslot)" = 2 ] || fail "refused recovery dispatch moved fixslot"
+for key in fix_round.3.head fix_round.3.findings fix_round.3.findings_pending fix_round.4.head fix_round.4.findings fix_round.4.findings_pending; do
+  [ -z "$(bash "$TKT_STATE" "$S" get "$key" 2>/dev/null || true)" ] || fail "refused recovery dispatch wrote $key"
+done
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "refused recovery dispatch spent the grant round"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 0 ] || fail "refused recovery dispatch left fixopen set"
+[ -z "$(bash "$TKT_STATE" "$S" get job.fix3 2>/dev/null || true)" ] || fail "refused recovery dispatch wrote job.fix3"
+[ -z "$(bash "$TKT_STATE" "$S" get job.fix4 2>/dev/null || true)" ] || fail "refused recovery dispatch wrote job.fix4"
+fi
+
+if want wrapper-death-findings-recovery; then
+setup_case wrapper-death-findings-recovery
+run_wrapper_death wrapper-death-findings-recovery
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 --no-body 2>"$T/stderr")" \
+  || fail "wrapper-death findings recovery exited $?: $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "wrapper-death findings recovery did not collect FIX-OK: $out"
+[ -r "$(bash "$TKT_STATE" "$S" get fix_round.1.findings)" ] \
+  || fail "wrapper-death findings recovery did not record the proven dispatch findings"
+fi
+
+if want wrapper-death-findings-snapshot; then
+setup_case wrapper-death-findings-snapshot
+run_wrapper_death wrapper-death-findings-snapshot
+write_ruling_comment 923 'refutes: P1 heading from review'
+printf 'P1 state-only decoy\n' >"$CDIR/decoy-findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/decoy-findings.md" >/dev/null
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 --ruling 923 2>"$T/stderr")" \
+  || fail "wrapper-death snapshot collect exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "wrapper-death snapshot did not verify FIX-OK: $out"
+grep -Fq 'P1 heading from review' "$T/verify-input-1.md" || fail "wrapper-death snapshot lost the staged finding"
+! grep -Fq 'P1 state-only decoy' "$T/verify-input-1.md" || fail "wrapper-death snapshot used changed state findings"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.findings_pending 2>/dev/null || true)" ] \
+  || fail "wrapper-death snapshot did not clear its pending metadata"
+fi
+
+if want wrapper-death-grant-refusal; then
+setup_case wrapper-death-grant-refusal
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 920 'grants: round 3'
+run_wrapper_death wrapper-death-grant-refusal --ruling 920
+cp "$S" "$T/state-before-grant-collect"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 --ruling 920 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "collect with consumed grant exited $run_rc, want 2: $out"
+grep -Fq 'TKT tkt-fix RULING-REFUSED reason=bad-grant comment=920' <<<"$out" \
+  || fail "collect with consumed grant did not refuse: $out"
+cmp -s "$S" "$T/state-before-grant-collect" || fail "refusing a grant on collect changed state"
+! grep -q '^job|' "$T/calls.log" || fail "refusing a grant on collect called tkt-job"
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" \
+  || fail "collect without consumed grant exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "collect without grant did not finish FIX-OK: $out"
+[ -r "$(bash "$TKT_STATE" "$S" get fix_round.4.findings)" ] || fail "collect without grant did not promote staged findings"
+fi
+
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
@@ -2670,6 +2753,7 @@ if want no-body-collect; then
   out="$(bash "$TKT" "$S" --verify --collect-fix j1 --no-body 2>"$T/stderr")" \
     || fail "no-body-collect exited $?: $(cat "$T/stderr")"
   cmp -s "$body_file" "$T/body-file-before" || fail "collect changed the existing PR-body file"
+  [ -r "$(bash "$TKT_STATE" "$S" get fix_round.1.findings)" ] || fail "collect did not recover findings after wrapper death"
   ! grep -q '^gh|pr edit ' "$T/calls.log" || fail "collect published a PR body"
   ! grep -Fq 'BODY-SKIPPED' "${S%.state}.journal" || fail "collect with --no-body added a skip journal row"
   ! grep -Fq 'body-skipped=' <<<"$out" || fail "collect with --no-body changed its report"
@@ -3698,7 +3782,11 @@ run_wrapper_death wrapper
 [ "$(bash "$TKT_STATE" "$S" get round)" = 0 ] || fail "wrapper death changed round"
 [ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.head 2>/dev/null || true)" ] || fail "wrapper death recorded fix_round.1.head before collection"
 [ "$(bash "$TKT_STATE" "$S" get fix_round.1.start)" = "$OLD" ] || fail "wrapper death did not record round start"
-[ -r "$(bash "$TKT_STATE" "$S" get fix_round.1.findings)" ] || fail "wrapper death did not record round findings"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.findings 2>/dev/null || true)" ] \
+  || fail "wrapper death wrote round findings before tkt-fix received the job id"
+pending_findings="$(bash "$TKT_STATE" "$S" get fix_round.1.findings_pending)"
+[ -r "$pending_findings" ] || fail "wrapper death lost the staged findings snapshot"
+grep -Fq 'P1 heading from review' "$pending_findings" || fail "staged findings snapshot lost the original finding"
 collected_record="$(bash "$REAL_BIN/job-record" j1)"
 [ -r "$collected_record" ] || fail "job-record did not locate the completed collected job"
 jq -e '.result.status == "DONE" and (.result.text | contains("gate PASS")) and .result.gateResult == null and (.result.changeSet.newCommits | length) == 1' "$collected_record" >/dev/null || fail "wrapper-death fixture does not copy the completed job record shape"
@@ -3708,6 +3796,9 @@ write_ruling_comment 923 'refutes: P1 heading from review'
 : >"$T/calls.log"
 out="$(bash "$TKT" "$S" --verify --collect-fix j1 --ruling 923 2>"$T/stderr")" || fail "collect-fix with refutes ruling exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "collect-fix did not apply the normal verify path: $out"
+[ -r "$(bash "$TKT_STATE" "$S" get fix_round.1.findings)" ] || fail "collect-fix did not recover the dispatched round findings"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.findings_pending 2>/dev/null || true)" ] \
+  || fail "collect-fix did not clear the staged findings snapshot"
 collected_head="$(git -C "$WT" rev-parse HEAD)"
 [ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$collected_head" ] || fail "collect-fix did not record fix_round.1.head"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$collected_head" ] || fail "collect-fix did not record head"
@@ -3725,6 +3816,7 @@ grep -Fq 'refuted: recorded ruling' "$T/verify-input-1.md" || fail "collect-fix 
 # Collect refuses missing or unreadable findings recorded for the dispatched slot.
 setup_case collect-fix-missing-findings
 run_wrapper_death missing-findings
+bash "$TKT_STATE" "$S" journal "fix round findings write $CDIR/run/switchyard-529-fix-round-1-findings.md" >/dev/null
 drop_state_key 'fix_round.1.findings'
 : >"$T/calls.log"
 run_rc=0; bash "$TKT" "$S" --verify --collect-fix j1 >"$T/missing-findings.out" 2>"$T/stderr" || run_rc=$?
