@@ -692,10 +692,12 @@ export GH_HEAD_OID
 realign_refuse() {
   argv_refuse "$REALIGN" 'lane-allow: rule-refused' "$STATE_CMD" "$@"
 }
-argv_refuse "$REALIGN" '' "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW"
+realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
 if (cd "$REALIGN" && "$LANE_DO" "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW"); then
   fail 'lane-do ran a direct tkt-state provenance write'
 fi
+# That refusal is logged; clear it so the log check below sees only its own.
+rm -f "$REFUSAL_LOG"
 # The SHA must be a full 40-hex commit id.
 realign_refuse "$REALIGN_STATE" set head "${REALIGN_NEW:0:12}"
 realign_refuse "$REALIGN_STATE" set head "$(printf '%s' "$REALIGN_NEW" | tr 'a-f' 'A-F')"
