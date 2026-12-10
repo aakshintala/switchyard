@@ -531,7 +531,7 @@ if [ "$local_head" != "$head0" ]; then
   done
 fi
 [ "$local_head" = "$head0" ] \
-  || die 2 "$worktree HEAD is not the PR head $head0; pull or push first"
+  || die 2 "$worktree HEAD is not the PR head $head0; pull origin/$branch or push $branch to origin first"
 git -C "$worktree" rev-parse --verify -q "$reviewed^{commit}" >/dev/null \
   || die 2 "--reviewed $reviewed is not a commit in $worktree"
 
@@ -541,7 +541,7 @@ git -C "$worktree" rev-parse --verify -q "$reviewed^{commit}" >/dev/null \
 head_message="$(git -C "$worktree" log -1 --format=%B "$head0")" \
   || die 2 "cannot read the message of PR head $head0"
 if grep -Fq '[skip ci]' <<<"$head_message"; then
-  refuse SHIP "head $head0 carries [skip ci]: CI will not run. Push a commit without it, have it reviewed, then rerun ship-pr"
+  refuse SHIP "head $head0 carries [skip ci]: CI will not run. Commit without [skip ci], then push $branch to origin, have it reviewed, and rerun ship-pr"
 fi
 
 ticket_check_fence

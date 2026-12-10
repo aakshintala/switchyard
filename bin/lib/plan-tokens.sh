@@ -79,10 +79,12 @@ plan_has_commits_beyond_base() {
   [ "$count" -gt 0 ]
 }
 
-# plan_push_only_hint: the sentence tkt-job and tkt-build print when a lane
-# resume only has to push, which plan_has_commits_beyond_base decides.
+# plan_push_only_hint BRANCH: the sentence tkt-job and tkt-build print when a
+# lane resume only has to push, which plan_has_commits_beyond_base decides.
 plan_push_only_hint() {
-  printf '%s' 'the prompt asks for one push-only action: push the branch and open the PR'
+  local branch="${1:-}"
+  [ -n "$branch" ] || branch='<branch>'
+  printf 'the prompt asks for one push-only action: push %s to origin and open the PR' "$branch"
 }
 
 # plan_outcome PLAN: the first token of the Outcome line with backticks

@@ -1707,7 +1707,7 @@ printf 'select\tcheck\t2026-10-07T12:00:00Z ticket: 77; bug: true\n' >"$T/state/
 printf '%s\n' test-only >"$T/state/issue-77-labels.txt"
 run_failures 123
 [ "$CODE" = "0" ] || fail "red-commit hint exits 0 (got $CODE): [$OUT]"
-grep -qx "ticket #77 no longer has the bug label: rerun the whole run (gh run rerun 123, not --failed) or push" <<<"$OUT" \
+grep -qx "ticket #77 no longer has the bug label: rerun the whole run (gh run rerun 123, not --failed) or push <branch> to origin" <<<"$OUT" \
   || fail "red-commit hint names #77 and run 123: [$OUT]"
 
 # the same failure with the bug label still on the ticket: no hint

@@ -2836,7 +2836,7 @@ HEAD0="$(git -C "$WT" rev-parse HEAD)"
 ship
 expect 5 "skip-ci head refuses"; expect_refused SHIP "skip-ci head"
 no_merge "skip-ci head"
-grep -Fqx "ship-pr: head $HEAD0 carries [skip ci]: CI will not run. Push a commit without it, have it reviewed, then rerun ship-pr" <<<"$ERR" || fail "skip-ci head message: [$ERR]"
+grep -Fqx "ship-pr: head $HEAD0 carries [skip ci]: CI will not run. Commit without [skip ci], then push feature to origin, have it reviewed, and rerun ship-pr" <<<"$ERR" || fail "skip-ci head message: [$ERR]"
 
 # A PR body containing [skip ci] refuses, since the squash message is the body.
 setup

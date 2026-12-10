@@ -835,6 +835,10 @@ expect_verdict "TKT tkt-job BLOCKED id=stub-1 reused=stub-1 log=*" "same-head BL
 grep -Fq 'job.lane was cleared' <<<"$OUT" || fail "same-head BLOCKED clears the collected slot"
 [ -z "$(bash "$TKT_STATE" "$S" get job.lane)" ] || fail "same-head BLOCKED leaves job.lane empty"
 
+# An absent branch name stays explicit in the generated push hint.
+hint_without_branch="$(bash -c '. "$1"; plan_push_only_hint ""' _ "$REAL_BIN/lib/plan-tokens.sh")"
+[ "$hint_without_branch" = 'the prompt asks for one push-only action: push <branch> to origin and open the PR' ] || fail "push-only hint names an empty branch"
+
 # With commits beyond a known plan Base, the reused-job hint resumes only push.
 setup_case same-head-NO-COMMITS-push-only
 reset_stub
@@ -848,7 +852,7 @@ git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m committ
 run_job --slot lane --expect-commits
 [ "$RC" -eq 1 ] || fail "push-only reused NO-COMMITS exits 1"
 grep -Fq "tkt-job $S --slot lane --resume stub-1 --prompt <file> --gate-from-plan" <<<"$OUT" || fail "push-only reused hint names resume"
-grep -Fq 'prompt asks for one push-only action: push the branch and open the PR' <<<"$OUT" || fail "push-only reused hint explains prompt"
+grep -Fq 'prompt asks for one push-only action: push tkt-job to origin and open the PR' <<<"$OUT" || fail "push-only reused hint explains prompt"
 ! grep -Fq "tkt-state --repair <ruling URL> $S set job.lane ''" <<<"$OUT" || fail "push-only reused hint avoids state edit"
 
 for kind in GATE-FAIL-with-commits BLOCKED-with-commits; do

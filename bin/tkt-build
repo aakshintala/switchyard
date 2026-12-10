@@ -118,14 +118,16 @@ repair_hint() {
       printf 'Repair command: correct the plan Gate: line to run gate.script, run tkt-plan %s set <plan-path>, then tkt-plan %s verify when the Verifier applies\n' "$state" "$state" ;;
     pr)
       lane_job="$(tkt get job.lane 2>/dev/null || true)"
+      lane_branch="$(tkt get branch 2>/dev/null || true)"
+      [ -n "$lane_branch" ] || lane_branch='<branch>'
       if [ -n "$lane_job" ]; then
         lane_record="$(bash "$bin_dir/job-record" "$lane_job" 2>/dev/null || true)"
         lane_status="$(jq -r '.status // .result.status // empty' "$lane_record" 2>/dev/null || true)"
         lane_gate_passed="$(jq -r '.result.gateResult.passed == true and .result.gateResult.refused != true' "$lane_record" 2>/dev/null || true)"
         if [ "$lane_status" = DONE ] && [ "$lane_gate_passed" = true ] && plan_has_commits_beyond_base "$worktree" "${base:-}"; then
-          printf 'Repair command: tkt-job %s --slot lane --resume %s --prompt <file> --gate-from-plan; %s, then run tkt-build %s --from gate\n' "$state" "$lane_job" "$(plan_push_only_hint)" "$state"
+          printf 'Repair command: tkt-job %s --slot lane --resume %s --prompt <file> --gate-from-plan; %s, then run tkt-build %s --from gate\n' "$state" "$lane_job" "$(plan_push_only_hint "$lane_branch")" "$state"
         else
-          printf 'Repair command: tkt-job %s --slot lane --resume %s --prompt <file> --gate-from-plan --expect-commits; the resumed lane must finish its push step and open the PR before tkt-build %s --from gate\n' "$state" "$lane_job" "$state"
+          printf 'Repair command: tkt-job %s --slot lane --resume %s --prompt <file> --gate-from-plan --expect-commits; the resumed lane must push %s to origin and open the PR before tkt-build %s --from gate\n' "$state" "$lane_job" "$lane_branch" "$state"
         fi
       else
         printf 'Repair command: tkt-build %s --from lane (create the branch PR, then resume with --from review)\n' "$state"
