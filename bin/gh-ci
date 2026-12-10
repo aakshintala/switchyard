@@ -329,7 +329,7 @@ red_commit_hint() {
   [ -n "$ticket" ] || return 0
   labels=$(gh_call issue view "$ticket" --repo "$REPO" --json labels -q '.labels[].name' 2>/dev/null) || return 0
   case "$(printf '\n%s\n' "$labels")" in *$'\nbug\n'*) return 0;; esac
-  echo "ticket #$ticket no longer has the bug label: rerun the whole run (gh run rerun $run, not --failed) or push"
+  echo "ticket #$ticket no longer has the bug label: rerun the whole run (gh run rerun $run, not --failed) or push <branch> to origin"
 }
 
 cmd_failures() {

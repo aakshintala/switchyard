@@ -1058,7 +1058,7 @@ touch "$T/empty-pr"
 run_build --from gate
 [ "$RC" -eq 2 ] || fail "prempty-resumed-lane exits 2 (rc=$RC)"
 expect_verdict "TKT tkt-build PRECONDITION missing=pr log=*" "prempty-resumed-lane"
-grep -Fqx "Repair command: tkt-job $S --slot lane --resume lane-resumable --prompt <file> --gate-from-plan --expect-commits; the resumed lane must finish its push step and open the PR before tkt-build $S --from gate" <<<"$OUT" \
+grep -Fqx "Repair command: tkt-job $S --slot lane --resume lane-resumable --prompt <file> --gate-from-plan --expect-commits; the resumed lane must push tkt-528 to origin and open the PR before tkt-build $S --from gate" <<<"$OUT" \
   || fail "prempty-resumed-lane: repair hint keeps expect-commits when branch has no commits beyond Base"
 grep -q "^gate|" "$T/calls.log" && fail "prempty-resumed-lane: the gate never runs"
 # A committed branch uses a push-only resume hint only for a DONE lane with a green gate.
@@ -1072,7 +1072,7 @@ jq -n '{status:"DONE",result:{status:"DONE",gateResult:{passed:true,exitCode:0},
 touch "$T/empty-pr"
 DELEGATE_JOBS_DIR="$T/lane-records" run_build --from gate
 [ "$RC" -eq 2 ] || fail "prempty-resumed-lane-committed exits 2 (rc=$RC)"
-grep -Fq -- "--resume lane-resumable --prompt <file> --gate-from-plan; the prompt asks for one push-only action: push the branch and open the PR" <<<"$OUT" || fail "prempty-resumed-lane-committed: push-only hint"
+grep -Fq -- "--resume lane-resumable --prompt <file> --gate-from-plan; the prompt asks for one push-only action: push tkt-528 to origin and open the PR" <<<"$OUT" || fail "prempty-resumed-lane-committed: push-only hint"
 ! grep -Fq -- '--expect-commits' <<<"$OUT" || fail "prempty-resumed-lane-committed: omits expect-commits"
 grep -q "^gate|" "$T/calls.log" && fail "prempty-resumed-lane-committed: the gate never runs"
 
@@ -1112,7 +1112,7 @@ jq -n '{status:"DONE",result:{status:"DONE",gateResult:{passed:false,exitCode:1}
 touch "$T/empty-pr"
 DELEGATE_JOBS_DIR="$T/lane-records" run_build --from gate
 [ "$RC" -eq 2 ] || fail "prempty-resumed-lane-gate-failed exits 2 (rc=$RC)"
-grep -Fq -- "--resume lane-resumable --prompt <file> --gate-from-plan --expect-commits; the resumed lane must finish its push step" <<<"$OUT" || fail "prempty-resumed-lane-gate-failed: expect-commits hint"
+grep -Fq -- "--resume lane-resumable --prompt <file> --gate-from-plan --expect-commits; the resumed lane must push tkt-528 to origin" <<<"$OUT" || fail "prempty-resumed-lane-gate-failed: expect-commits hint"
 ! grep -Fq 'prompt asks only for the push step' <<<"$OUT" || fail "prempty-resumed-lane-gate-failed: no push-only hint"
 grep -q "^gate|" "$T/calls.log" && fail "prempty-resumed-lane-gate-failed: the gate never runs"
 

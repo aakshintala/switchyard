@@ -1637,7 +1637,7 @@ if err="$(start_review 7 --repo O/N --cwd "$T/clone" --model M \
   fail "empty verify diff with an unrefuted finding refuses to start"
 fi
 grep -q 'empty repair diff' <<<"$err" || fail "empty-diff refusal names the missing repair"
-grep -q 'push the repair' <<<"$err" || fail "empty-diff refusal says to push the repair"
+grep -q 'push <branch> to origin with the repair' <<<"$err" || fail "empty-diff refusal names the branch for the repair push"
 grep -q 'refuted:' <<<"$err" || fail "empty-diff refusal says to mark answered findings refuted"
 grep -q 'ship-pr --unverified-fixes' <<<"$err" || fail "empty-diff refusal names the recorded-ruling route"
 [ ! -e "$T/state/runs.txt" ] || fail "empty-diff refusal starts no job"
