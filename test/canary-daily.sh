@@ -45,7 +45,10 @@ printf '{"output_tail":"MISMATCH on 5 units\\ngrade: FAIL (verification)\\n"}\n{
 printf '{"output_tail":"grade: FAIL (verification)\\n"}\n' >"$run_dir/wrapup.jsonl"
 printf '{"seed":0}\n{"seed":1}\n{"seed":2}\n' >"$run_dir/tasks/$task/scores.jsonl"
 printf '== baseline grade\n'
-printf '== %s: test-version (%s), cap %sm, deadline 00:00:00 UTC\n' "$harness" "$stub_root/bin/$harness" "$cap"
+version=test-version
+# fiber --version prints its build sha in parentheses: fiber 0.0.0 (c64e872).
+[ "$harness" != fiber ] || version="test-version (c64e872)"
+printf '== %s: %s (%s), cap %sm, deadline 00:00:00 UTC\n' "$harness" "$version" "$stub_root/bin/$harness" "$cap"
 printf '== %s rc=0 wall=12s\n' "$harness"
 printf '== final grade\n'
 if [ "${STUB_OMIT_GRADES:-0}" != 1 ]; then echo '== grades during run: 2'; fi
@@ -102,7 +105,7 @@ for row in rows:
     assert row["date"] == "2026-01-01" and row["host"] == host
     assert all(isinstance(row[key], str) for key in ("date", "host", "harness", "harness_version", "model", "thinking", "task", "bench", "run_dir"))
     assert isinstance(row["harness_sha"], str)
-    assert row["harness_version"] == "test-version"
+    assert row["harness_version"] == ("test-version (c64e872)" if row["harness"] == "fiber" else "test-version")
     assert row["harness_sha"] == hashlib.sha256(open(f"{bin_dir}/{row['harness']}", "rb").read()).hexdigest()
     assert row["model"] == "gpt-6-luna" and row["thinking"] == "xhigh"
     assert row["task"] in {"json-unescape", "float-print", "utf16-transcode"}
