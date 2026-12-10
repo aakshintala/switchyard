@@ -32,14 +32,16 @@ def read_stdout_details(path, harness):
             run_dir = line[len("run dir: ") :].strip()
         if line.startswith(prefix):
             detail = line[len(prefix) :]
-            head, separator, rest = detail.partition(" (")
+            # The version may hold its own parentheses (fiber 0.0.0 (c64e872)),
+            # so the binary is the last parenthesised part before ", cap ".
+            version_and_path = detail.rsplit("), cap ", 1)
+            if len(version_and_path) != 2:
+                continue
+            head, separator, path = version_and_path[0].rpartition(" (")
             if not separator:
                 continue
-            path_and_tail = rest.rsplit("), cap ", 1)
-            if len(path_and_tail) != 2:
-                continue
             version = head.strip()
-            binary = path_and_tail[0]
+            binary = path
     if not run_dir:
         fail("canary-run.sh did not print a run dir")
     if not version or not binary:
