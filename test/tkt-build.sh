@@ -2317,4 +2317,12 @@ grep -q '^TKT tkt-fix FIX-OK' <<<"$fix_out" || fail "provenance-full-round tkt-f
 [ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "provenance-full-round did not record the fix verify head"
 ! grep -Fq -- '--repair' "$T/calls.log" || fail "provenance-full-round passed repair mode to an internal tool"
 ! grep -Fq ' repair ' "${S%.state}.journal" || fail "provenance-full-round wrote a repair journal entry for internal writes"
+# The same state refuses a direct write from a plain shell: rc 2, the stop line, nothing changed.
+cp "$S" "$CDIR/state.before"; cp "${S%.state}.journal" "$CDIR/journal.before"
+direct_rc=0
+bash "$REAL_BIN/tkt-state" "$S" set fix_round.1.head "$BUILD_HEAD" 2>"$CDIR/direct.stderr" || direct_rc=$?
+[ "$direct_rc" -eq 2 ] || fail "provenance-full-round direct set exited $direct_rc, want 2"
+grep -Fq 'stop: report this refusal to flywheel' "$CDIR/direct.stderr" || fail "provenance-full-round direct set did not print the stop line: $(cat "$CDIR/direct.stderr")"
+cmp -s "$S" "$CDIR/state.before" || fail "provenance-full-round direct set changed the state"
+cmp -s "${S%.state}.journal" "$CDIR/journal.before" || fail "provenance-full-round direct set changed the journal"
 echo "tkt-build: all cases passed"
