@@ -23,8 +23,10 @@
 #        VALUE must be an unquoted plain word of
 #        [A-Za-z0-9_./:@%+,=-]. A command that runs CMD without
 #        --rules-by-path is mapped by inserting the option after CMD and prints
-#        the mapped command to stdout plus one NOTICE line to stderr. Any other
-#        command exits 1 with the same stdout and stderr rules.
+#        the mapped command to stdout plus one NOTICE line to stderr. The command
+#        may end with one proof suffix, ` && bash <path> [args]`, whose path and
+#        args are plain words matching [A-Za-z0-9_./:@%+,=~-]; other suffixes
+#        exit 1. Any other command exits 1 with the same stdout and stderr rules.
 #        Exit 2 on bad usage or an unreadable plan file.
 set -euo pipefail
 

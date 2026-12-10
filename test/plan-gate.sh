@@ -155,6 +155,37 @@ printf '%b' '## Gate\n\nscripts/check --rules-by-path --base origin/main\n' >"$T
 out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "existing rules-by-path gate passes through"
 [ "$out" = 'scripts/check --rules-by-path --base origin/main' ] || fail "existing rules-by-path gate changed: [$out]"
 [ ! -s "$T/err.txt" ] || fail "existing rules-by-path gate writes no notice"
+
+# One external proof script may follow the validated gate invocation.
+printf '%b' '## Gate\n\nscripts/check --base origin/main && bash run/load-proof.sh\n' >"$T/plan.md"
+out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "proof suffix maps successfully"
+[ "$out" = 'scripts/check --rules-by-path --base origin/main && bash run/load-proof.sh' ] || fail "proof suffix mapping: [$out]"
+[ "$(cat "$T/err.txt")" = "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" ] || fail "proof suffix mapping notice: [$(cat "$T/err.txt")]"
+printf '%b' '## Gate\n\nscripts/check --rules-by-path --base origin/main && bash run/load-proof.sh --runs 30\n' >"$T/plan.md"
+out="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "proof suffix with args passes through"
+[ "$out" = 'scripts/check --rules-by-path --base origin/main && bash run/load-proof.sh --runs 30' ] || fail "proof suffix with args changed: [$out]"
+[ ! -s "$T/err.txt" ] || fail "proof suffix with existing rules-by-path writes no notice"
+
+printf '%b' '## Fix gate\nbash scripts/check --base <since> && bash run/load-proof.sh --runs 30\n' >"$T/plan.md"
+out="$(bash "$GATE" --fix --script scripts/check "$T/plan.md" 2>"$T/err.txt")" || fail "Fix gate proof suffix maps successfully"
+[ "$out" = 'bash scripts/check --rules-by-path --base <since> && bash run/load-proof.sh --runs 30' ] || fail "Fix gate proof suffix mapping: [$out]"
+[ "$(cat "$T/err.txt")" = "plan-gate: NOTICE mapped full gate 'scripts/check' to 'scripts/check --rules-by-path' (#2204)" ] || fail "Fix gate proof suffix notice: [$(cat "$T/err.txt")]"
+
+expect_script_suffix_err() {
+  printf '%b' "$2" >"$T/plan.md"
+  stdout="$(bash "$GATE" --script scripts/check "$T/plan.md" 2>"$T/err.txt")" && fail "$1: exits 1"
+  [ -z "$stdout" ] || fail "$1: prints nothing on stdout"
+  [ "$(wc -l <"$T/err.txt" | tr -d ' ')" = "1" ] || fail "$1: one stderr line"
+  grep -Fq "allowed form: && bash <path> [args]" "$T/err.txt" || fail "$1: names allowed suffix form: [$(cat "$T/err.txt")]"
+}
+expect_script_suffix_err "suffix refuses non-bash command" '## Gate\nscripts/check && rm x\n'
+expect_script_suffix_err "suffix refuses a bare path" '## Gate\nscripts/check && run/x.sh\n'
+expect_script_suffix_err "suffix refuses a second &&" '## Gate\nscripts/check && bash a && bash b\n'
+expect_script_err "OR command is refused" "scripts/check" '## Gate\nscripts/check || bash x\n' 'scripts/check || bash x'
+expect_script_err "semicolon command is refused" "scripts/check" '## Gate\nscripts/check ; bash x\n' 'scripts/check ; bash x'
+expect_script_suffix_err "suffix refuses quoted expansion" '## Gate\nscripts/check && bash "$x"\n'
+expect_script_suffix_err "suffix refuses pipe" '## Gate\nscripts/check && bash a | tee\n'
+expect_script_err "suffix-like command without gate script" "scripts/check" '## Gate\nbash run/x.sh\n' 'bash run/x.sh'
 # A plan-gate call without --script leaves unrelated gates untouched.
 printf '%b' '## Gate\n\nbash test/run\n' >"$T/plan.md"
 out="$(bash "$GATE" "$T/plan.md" 2>"$T/err.txt")" || fail "plan-gate without script accepts bash test/run"

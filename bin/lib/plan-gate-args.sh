@@ -9,13 +9,28 @@
 
 # plan_gate_map_command SCRIPT CMD [SECTION]: validate that CMD runs SCRIPT,
 # allowing the existing leading environment assignments and optional bash
-# prefix. Add --rules-by-path immediately after SCRIPT when it is absent, print
-# a notice to stderr, and print the resulting command to stdout. A command that
-# does not run SCRIPT keeps the hand-expanded-steps refusal.
+# prefix. An optional ` && bash <path> [args]` suffix is allowed for a proof
+# step; its path and args must be plain words matching [A-Za-z0-9_./:@%+,=~-].
+# Add --rules-by-path immediately after SCRIPT when it is absent, print a notice
+# to stderr, and print the resulting command to stdout. A command that does not
+# run SCRIPT keeps the hand-expanded-steps refusal.
 plan_gate_map_command() {
   local script="$1" cmd="$2" section="${3:-Gate}"
   local allowed_vars='CARGO_BUILD_JOBS CARGO_INCREMENTAL CARGO_TARGET_DIR FIBER_OLDER_BIN NEXTEST_TEST_THREADS RUSTC_WRAPPER SCCACHE_* KACHE_* TMPDIR'
-  local rest="$cmd" first name prefix="" invocation_prefix="" script_word="" args=""
+  local rest="$cmd" head="$cmd" suffix="" suffix_re='^bash[[:space:]]+[A-Za-z0-9_./:@%+,=~-]+([[:space:]]+[A-Za-z0-9_./:@%+,=~-]+)*$' has_suffix=0
+  local first name prefix="" invocation_prefix="" script_word="" args=""
+  case "$cmd" in
+    *' && '*)
+      head="${cmd%% && *}"
+      suffix="${cmd#* && }"
+      has_suffix=1 ;;
+  esac
+  rest="$head"
+  case "$head" in
+    *';'*|*'||'*|*'&&'*)
+      echo "plan-gate: the $section line must run the gate script $script as the workflow doc writes it, not its steps by hand: $cmd" >&2
+      return 1 ;;
+  esac
   while :; do
     first="${rest%%[[:space:]]*}"
     case "$first" in
@@ -59,10 +74,6 @@ plan_gate_map_command() {
   if [ -n "$args" ]; then
     first_arg="${args%%[[:space:]]*}"
   fi
-  if [ "$first_arg" = --rules-by-path ]; then
-    printf '%s\n' "$cmd"
-    return 0
-  fi
   while [ -n "$remaining" ]; do
     arg="${remaining%%[[:space:]]*}"
     [ -n "$arg" ] || break
@@ -70,14 +81,25 @@ plan_gate_map_command() {
     remaining="${remaining#"$arg"}"
     remaining="${remaining#"${remaining%%[![:space:]]*}"}"
   done
-  if [ "$has_rules" -eq 1 ]; then
+  if [ "$first_arg" != --rules-by-path ] && [ "$has_rules" -eq 1 ]; then
     echo "plan-gate: the $section line must put --rules-by-path immediately after $script: $cmd" >&2
     return 1
+  fi
+  if [ "$has_suffix" -eq 1 ] && [[ ! "$suffix" =~ $suffix_re ]]; then
+    echo "plan-gate: the $section line suffix must use allowed form: && bash <path> [args] (path and args are plain words matching [A-Za-z0-9_./:@%+,=~-]): $cmd" >&2
+    return 1
+  fi
+  if [ "$first_arg" = --rules-by-path ]; then
+    printf '%s' "$head"
+    [ "$has_suffix" -eq 0 ] || printf ' && %s' "$suffix"
+    printf '\n'
+    return 0
   fi
 
   printf "plan-gate: NOTICE mapped full gate '%s' to '%s --rules-by-path' (#2204)\n" "$script" "$script" >&2
   printf '%s%s%s --rules-by-path' "$prefix" "$invocation_prefix" "$script_word"
   [ -z "$args" ] || printf ' %s' "$args"
+  [ "$has_suffix" -eq 0 ] || printf ' && %s' "$suffix"
   printf '\n'
 }
 
