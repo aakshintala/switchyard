@@ -922,6 +922,29 @@ expect_findings_empty_refusal() {
   ! grep -q '^job|' "$T/calls.log" || fail "$name started a delegate job: $(cat "$T/calls.log")"
 }
 
+seed_prior_findings() {
+  local contents="${1:-same}"
+  ROUND1_FINDINGS="$CDIR/prior-findings.md"
+  if [ "$contents" = same ]; then
+    cp "$CDIR/findings.md" "$ROUND1_FINDINGS" || fail "copy prior findings"
+  else
+    printf 'P1 prior.txt:1 — prior round finding\n' >"$ROUND1_FINDINGS"
+  fi
+  bash "$TKT_STATE" "$S" set round 1 >/dev/null || fail "seed prior findings round"
+  bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null || fail "seed prior findings slot"
+  bash "$TKT_STATE" "$S" set fix_round.1.findings "$ROUND1_FINDINGS" >/dev/null || fail "record prior findings"
+}
+
+expect_findings_stale_refusal() {
+  local name="$1" path="$2" out="$3" rc="$4"
+  [ "$rc" = 2 ] || fail "$name exited $rc, want 2: $out $(cat "$T/stderr")"
+  grep -Fq "TKT tkt-fix FINDINGS-STALE file=$path round=1" <<<"$out" || fail "$name missing FINDINGS-STALE verdict: $out"
+  grep -Fq 'pass --findings <file> holding this round' <<<"$out" || fail "$name omitted the explicit findings remedy: $out"
+  [ "$(bash "$TKT_STATE" "$S" get fixslot)" = 1 ] || fail "$name changed fixslot"
+  [ -z "$(bash "$TKT_STATE" "$S" get job.fix2 2>/dev/null || true)" ] || fail "$name recorded a fix2 job"
+  ! grep -q '^job|' "$T/calls.log" || fail "$name started a delegate job: $(cat "$T/calls.log")"
+}
+
 run_ruling_refutes_row() {
   local name="$1" row="$2" prefix="$3" ruling_issue="${4:-$(bash "$TKT_STATE" "$S" get issue)}" run_rc=0 out history
   setup_case "$name"
@@ -1461,6 +1484,33 @@ write_ruling_comment 99 'grants: round 3' "$issue" OWNER '2026-11-14T00:00:00Z'
 before_fixslot="$(bash "$TKT_STATE" "$S" get fixslot 2>/dev/null || true)"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
 expect_findings_empty_refusal findings-empty-state-ruling "$EMPTY_FINDINGS" "$out" "$run_rc" "$before_fixslot"
+fi
+
+if want findings-stale-state; then
+setup_case findings-stale-state
+seed_prior_findings same
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+expect_findings_stale_refusal findings-stale-state "$CDIR/findings.md" "$out" "$run_rc"
+fi
+
+if want findings-stale-explicit; then
+setup_case findings-stale-explicit
+seed_prior_findings same
+run_rc=0; out="$(bash "$TKT" "$S" --verify --findings "$CDIR/findings.md" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "findings-stale-explicit exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-explicit did not complete its dispatch: $out"
+expect_slot fix2
+cmp -s "$CDIR/findings.md" "$T/job-findings.md" || fail "findings-stale-explicit did not dispatch the explicit findings file"
+fi
+
+if want findings-stale-different; then
+setup_case findings-stale-different
+seed_prior_findings different
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "findings-stale-different exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-different did not dispatch: $out"
+expect_slot fix2
+cmp -s "$CDIR/findings.md" "$T/job-findings.md" || fail "findings-stale-different dispatched the wrong findings file"
 fi
 
 if want no-p-round-findings; then
@@ -6049,6 +6099,10 @@ setup_case check-findings-empty
 : >"$CDIR/empty-findings.md"
 bash "$TKT_STATE" "$S" set findings "$CDIR/empty-findings.md" >/dev/null || fail "seed check FINDINGS-EMPTY"
 assert_fix_check_pair check-findings-empty --verify
+
+setup_case check-findings-stale
+seed_prior_findings same
+assert_fix_check_pair check-findings-stale --verify
 
 setup_case check-success
 bash "$TKT_STATE" "$S" set fix_round.1.start "$OLD" >/dev/null || fail "seed check round start"

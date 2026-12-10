@@ -30,7 +30,7 @@ usage() {
 
 [ $# -ge 2 ] || usage
 state="$1"; shift
-verify_only=0; verify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
+verify_only=0; verify=0; check_mode=0; findings=""; findings_explicit=0; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
 ruling_requested=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
     --verify-only) verify_only=1; shift ;;
     --check) check_mode=1; shift ;;
     --no-body) shift ;;
-    --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; shift 2 ;;
+    --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; findings_explicit=1; shift 2 ;;
     --ruling) [ $# -ge 2 ] && [ -n "$2" ] || usage; ruling_requested+=("$2"); shift 2 ;;
     --since) [ $# -ge 2 ] && [ -n "$2" ] || usage; since="$2"; shift 2 ;;
     --resume) [ $# -ge 2 ] && [ -n "$2" ] || usage; resume="$2"; shift 2 ;;
@@ -1119,6 +1119,24 @@ if [ -z "$resume" ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ]
   finding_rows input "$findings" >/dev/null || emit "FINDINGS-EMPTY file=$findings" 2 \
     "no column-0 P1-P3 finding rows in $findings" \
     "for a verify-only run, use: tkt-verify $state --findings $findings"
+fi
+if [ -z "$resume" ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] \
+  && [ "$verify_only" -eq 0 ] && [ "$recover_unpushed" -ne 1 ] && [ "$findings_explicit" -eq 0 ] \
+  && [ "$knum" -gt 1 ]; then
+  stale_round=""
+  stale_scan=1
+  while [ "$stale_scan" -lt "$knum" ]; do
+    earlier_findings="$(t get "fix_round.$stale_scan.findings" 2>/dev/null || true)"
+    if [ -n "$earlier_findings" ] && [ -r "$earlier_findings" ] \
+      && cmp -s "$findings" "$earlier_findings"; then
+      stale_round="$stale_scan"
+      break
+    fi
+    stale_scan=$((stale_scan + 1))
+  done
+  [ -z "$stale_round" ] || emit "FINDINGS-STALE file=$findings round=$stale_round" 2 \
+    "state findings are byte-identical to fix_round.$stale_round.findings" \
+    "pass --findings <file> holding this round's findings, with a CI failure as a row (review-loop SKILL.md:95)"
 fi
 
 pass() {
