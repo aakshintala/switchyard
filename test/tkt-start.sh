@@ -13,6 +13,30 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/tktbin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/tktbin" FW_RUN="$T/fw-run"
 export PATH="$T/bin:$PATH"
+cat >"$T/bin/tkt-state-fixture" <<'EOF'
+#!/usr/bin/env bash
+if [ "${2:-}" = set ]; then
+  case "${3:-}" in
+    head|round|grant.*|fix_round.*|verify.*|job.*)
+      state="$1"; key="$3"; value="${4-}"
+      tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || exit 2
+      if [ -f "$state" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          case "$line" in "$key"=*) continue ;; esac
+          printf '%s\n' "$line" >>"$tmp"
+        done <"$state"
+      fi
+      printf '%s=%s\n' "$key" "$value" >>"$tmp"
+      mv "$tmp" "$state"
+      exit 0
+      ;;
+  esac
+fi
+exec "$REAL_TKT_STATE" "$@"
+EOF
+chmod +x "$T/bin/tkt-state-fixture"
+export REAL_TKT_STATE="$SCRIPT_DIR/../bin/tkt-state"
+STATE_FIXTURE="$T/bin/tkt-state-fixture"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t
 # The model-id check reads TKT_MODELS_FILE; the fixture is the real table
 # plus the fake ids the cases below store.
@@ -121,7 +145,7 @@ if [ -n "\$resume_id" ]; then
   if [ -f "$T/jobresumeout" ]; then cp "$T/jobresumeout" "\$old_report"; fi
   jobid="stub-resume-\$resume_count"
   report="$T/job-\$jobid.out"; cp "\$old_report" "\$report"
-  bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" set job.preflight "\$jobid"
+  bash "$STATE_FIXTURE" "\$state" set job.preflight "\$jobid"
   printf 'TKT tkt-job DONE id=%s resumed_from=%s log=x\n' "\$jobid" "\$resume_id" | tee -a "$T/job-results.log"
 else
   jobid="\$(bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" get job.preflight 2>/dev/null || true)"
@@ -134,8 +158,8 @@ else
     dispatch="\$(cat "$T/job-dispatch.count" 2>/dev/null || printf 0)"
     dispatch=\$((dispatch + 1)); printf '%s\n' "\$dispatch" >"$T/job-dispatch.count"
     jobid="stub-\$dispatch"; report="$T/job-\$jobid.out"
-    bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" set job.preflight "\$jobid"
-    bash "$SCRIPT_DIR/../bin/tkt-state" "\$state" set job.preflight.prompt "stub-prompt-\$jobid"
+    bash "$STATE_FIXTURE" "\$state" set job.preflight "\$jobid"
+    bash "$STATE_FIXTURE" "\$state" set job.preflight.prompt "stub-prompt-\$jobid"
     cp "$T/jobout" "\$report"
     printf 'TKT tkt-job DONE id=%s log=x\n' "\$jobid" >>"$T/job-results.log"
     ;;
@@ -340,7 +364,7 @@ run_start --no-preflight
 want "SKIPPED filing=" 0 takeover-planned-first
 S="$RUN/widget-42.state"
 bash "$SCRIPT_DIR/../bin/tkt-state" "$S" set plan "$CDIR/planned.md" || fail "takeover-planned: set plan"
-bash "$SCRIPT_DIR/../bin/tkt-state" "$S" set head 0000000000000000000000000000000000000000 || fail "takeover-planned: seed drifted head"
+bash "$STATE_FIXTURE" "$S" set head 0000000000000000000000000000000000000000 || fail "takeover-planned: seed drifted head"
 before_state="$(cksum "$S")"
 run_start --no-preflight --takeover '#123' --gate 'bash scripts/check'
 [ "$RC" -eq 2 ] || fail "takeover-planned: exit $RC, want 2"
@@ -875,12 +899,12 @@ setup drift ONE AGAINST; run_start
 ACTUAL="$(git -C "$WT" rev-parse HEAD)"
 S="$RUN/widget-42.state"
 bash "$SCRIPT_DIR/../bin/tkt-state" "$S" set post_run old-run
-bash "$SCRIPT_DIR/../bin/tkt-state" "$S" set head deadbeefdeadbeefdeadbeefdeadbeefdeadbeef; run_start
+bash "$STATE_FIXTURE" "$S" set head deadbeefdeadbeefdeadbeefdeadbeefdeadbeef; run_start
 want "DRIFT state=deadbeef" 3 drift
 [ "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$S" get post_run)" = old-run ] || fail "drift: refused start preserves post_run"
 case "$OUT" in *"worktree=$ACTUAL"*) ;; *) fail "drift: digest misses the worktree HEAD" ;; esac
 case "$OUT" in *"pr=none"*) ;; *) fail "drift: digest misses the pr head" ;; esac
-bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set head "$ACTUAL"; run_start
+bash "$STATE_FIXTURE" "$RUN/widget-42.state" set head "$ACTUAL"; run_start
 want "CURRENT " 0 driftmatch
 bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set pr 7
 printf 'baadf00dbaadf00dbaadf00dbaadf00dbaadf00d\n' >"$T/prhead"; run_start
@@ -891,7 +915,7 @@ case "$OUT" in *--part*) fail "prdrift: an unmerged or unreadable PR must not su
 setup driftmerged ONE AGAINST; run_start
 [ "$RC" -eq 0 ] || fail "driftmerged setup: exit $RC"
 ACTUAL="$(git -C "$WT" rev-parse HEAD)"
-bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set head "$ACTUAL"
+bash "$STATE_FIXTURE" "$RUN/widget-42.state" set head "$ACTUAL"
 bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set pr 7
 printf 'baadf00dbaadf00dbaadf00dbaadf00dbaadf00d\n' >"$T/prhead"
 printf 'MERGED\n' >"$T/prstate"; run_start
@@ -906,7 +930,7 @@ want "DRIFT state=$ACTUAL" 3 driftmerged-invalid-part
 case "$OUT" in *"reconcile the state, worktree, and PR heads before rerunning tkt-start"*) ;; *) fail "driftmerged-invalid-part: refusal names the repair" ;; esac
 setup prmatch ONE AGAINST; run_start
 ACTUAL="$(git -C "$WT" rev-parse HEAD)"
-bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set head "$ACTUAL"
+bash "$STATE_FIXTURE" "$RUN/widget-42.state" set head "$ACTUAL"
 bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set pr 7
 printf '%s\n' "$ACTUAL" >"$T/prhead"; : >"$T/prstate"; run_start
 want "CURRENT " 0 prmatch
@@ -1443,7 +1467,7 @@ S2E_STATE="$RUN/widget-42.state"
 bash "$SCRIPT_DIR/../bin/tkt-state" "$S2E_STATE" set pr 7
 bash "$SCRIPT_DIR/../bin/tkt-state" "$S2E_STATE" set reviewed "$(git -C "$WT" rev-parse HEAD)"
 S2E_HEAD="$(git -C "$WT" rev-parse HEAD)"
-bash "$SCRIPT_DIR/../bin/tkt-state" "$S2E_STATE" set head "$S2E_HEAD"
+bash "$STATE_FIXTURE" "$S2E_STATE" set head "$S2E_HEAD"
 printf '%s' "$S2E_HEAD" >"$T/prhead"
 S2E_OUT="$(bash "$SCRIPT_DIR/../bin/tkt-ship" "$S2E_STATE" 2>"$CDIR/ship-stderr")" || fail "bodyendse2e: tkt-ship exit $?"
 case "$S2E_OUT" in "TKT tkt-ship MERGED"*) ;; *) fail "bodyendse2e: tkt-ship [$S2E_OUT] wants MERGED" ;; esac
@@ -1455,7 +1479,7 @@ part_seed_pr() {
   run_start
   [ "$RC" -eq 0 ] || fail "$1 setup: exit $RC"
   part_actual="$(git -C "$WT" rev-parse HEAD)"
-  bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set head "$part_actual"
+  bash "$STATE_FIXTURE" "$RUN/widget-42.state" set head "$part_actual"
   bash "$SCRIPT_DIR/../bin/tkt-state" "$RUN/widget-42.state" set pr 7
 }
 

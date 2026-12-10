@@ -660,9 +660,8 @@ write_launch_record "tkt-start --branch feature-2125 --worktree $REPO"
 no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
 rm -rf "$HOME/.cache/agents/lane-launch"
 
-# tkt-state <state> set head <sha>: tkt-fix's DRIFT route. Only this lane's
-# own state, with its launch-record run directory, a clean worktree whose
-# HEAD is the own open PR's head, and a stored head that is its ancestor.
+# Provenance is tool-owned. Lanes cannot directly reconcile their own head;
+# they report the refusal and a role cites a ruling URL to repair it.
 REALIGN="$T/allowed/realign"
 REALIGN_RUN="$T/realign-run"
 mkdir -p "$REALIGN" "$REALIGN_RUN"
@@ -693,10 +692,12 @@ export GH_HEAD_OID
 realign_refuse() {
   argv_refuse "$REALIGN" 'lane-allow: rule-refused' "$STATE_CMD" "$@"
 }
-argv_allow "$REALIGN" "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW"
-allow "tkt-state $REALIGN_STATE set head $REALIGN_NEW" "$REALIGN"
-(cd "$REALIGN" && "$LANE_DO" "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW") \
-  || fail 'lane-do did not run the allowed tkt-state set head'
+realign_refuse "$REALIGN_STATE" set head "$REALIGN_NEW"
+if (cd "$REALIGN" && "$LANE_DO" "$STATE_CMD" "$REALIGN_STATE" set head "$REALIGN_NEW"); then
+  fail 'lane-do ran a direct tkt-state provenance write'
+fi
+# That refusal is logged; clear it so the log check below sees only its own.
+rm -f "$REFUSAL_LOG"
 # The SHA must be a full 40-hex commit id.
 realign_refuse "$REALIGN_STATE" set head "${REALIGN_NEW:0:12}"
 realign_refuse "$REALIGN_STATE" set head "$(printf '%s' "$REALIGN_NEW" | tr 'a-f' 'A-F')"

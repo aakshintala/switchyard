@@ -152,8 +152,9 @@ stale_recovery() {
 3. set the Base: line in $plan to Base: $newbase"
   if [ "${head_was_stored:-0}" -eq 1 ]; then
     recover="$recover
-$step. tkt-state $state set head <new-head-sha>"
-    step=$((step + 1))
+$step. stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
+$((step + 1)). tkt-state --repair <ruling URL> $state set head <new-head-sha>"
+    step=$((step + 2))
   fi
   recover="$recover
 $step. tkt-plan $state set $plan, then tkt-plan $state verify when the ticket carries needs-plan"
@@ -408,7 +409,9 @@ if stored_head="$(tkt get head 2>/dev/null)"; then
     if [ "$stored_head" != "$actual" ] || [ "$stored_head" != "$early_pr" ]; then
       msg="tkt-build: head drift: state $state head=$stored_head worktree $worktree HEAD=$actual pr ${early_pr:-unreadable}"
       if [ "$early_pr_list_empty" = 1 ]; then
-        msg="$msg; recovery: tkt-state $state unset head"
+        msg="$msg
+stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
+Repair command: tkt-state --repair <ruling URL> $state unset head"
       fi
       printf '%s\n' "$msg" >&2; emit "DRIFT state=$stored_head worktree=$actual pr=${early_pr:-unreadable}" 3 "$msg"
     fi

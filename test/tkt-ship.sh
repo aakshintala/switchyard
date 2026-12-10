@@ -22,6 +22,30 @@ T="$(cd "$T" && pwd)"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
 export HOME="$T/home" TMPDIR="$T/tmp" TKT_BIN="$T/bin"
+cat >"$T/bin/tkt-state-fixture" <<'EOF'
+#!/usr/bin/env bash
+if [ "${2:-}" = set ]; then
+  case "${3:-}" in
+    head|round|grant.*|fix_round.*|verify.*|job.*)
+      state="$1"; key="$3"; value="${4-}"
+      tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || exit 2
+      if [ -f "$state" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          case "$line" in "$key"=*) continue ;; esac
+          printf '%s\n' "$line" >>"$tmp"
+        done <"$state"
+      fi
+      printf '%s=%s\n' "$key" "$value" >>"$tmp"
+      mv "$tmp" "$state"
+      exit 0
+      ;;
+  esac
+fi
+exec "$REAL_TKT_STATE" "$@"
+EOF
+chmod +x "$T/bin/tkt-state-fixture"
+export REAL_TKT_STATE="$REAL_BIN/tkt-state"
+FIXTURE_STATE="$T/bin/tkt-state-fixture"
 export PATH="$T/bin:$PATH"
 export TEST_LANECHECK_CALLS="$T/lanecheck-calls.log"
 
@@ -999,7 +1023,7 @@ reset_stub; setup_case gateship-main-merge-journal
 printf '0' >"$T/exitcodes"
 GATED="$H"
 MERGED_HEAD="$(merge_main_into_gated_head "$GATED")"
-bash "$REAL_BIN/tkt-state" "$S" set head "$MERGED_HEAD" || fail "gateship-main-merge-journal: update state head"
+bash "$FIXTURE_STATE" "$S" set head "$MERGED_HEAD" || fail "gateship-main-merge-journal: update state head"
 printf '%s' "$MERGED_HEAD" >"$T/prhead"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$GATED" || fail "gateship-main-merge-journal: journal the gate PASS"
 run_ship
@@ -1012,7 +1036,7 @@ reset_stub; setup_case gateship-main-merge-body
 printf '0' >"$T/exitcodes"
 GATED="$H"
 MERGED_HEAD="$(merge_main_into_gated_head "$GATED")"
-bash "$REAL_BIN/tkt-state" "$S" set head "$MERGED_HEAD" || fail "gateship-main-merge-body: update state head"
+bash "$FIXTURE_STATE" "$S" set head "$MERGED_HEAD" || fail "gateship-main-merge-body: update state head"
 printf '%s' "$MERGED_HEAD" >"$T/prhead"
 printf 'Title\n\nLocal gate: pass at %s (bash test/gate.sh)\nImplemented by: m/a\n' "$GATED" >"$T/prbody"
 run_ship
@@ -1028,7 +1052,7 @@ printf 'new change\n' >"$WT/src/b.go"
 git -C "$WT" -c user.email=t@t -c user.name=t add src/b.go
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m 'new change'
 NEW_HEAD="$(git -C "$WT" rev-parse HEAD)"
-bash "$REAL_BIN/tkt-state" "$S" set head "$NEW_HEAD" || fail "gateship-new-commit: update state head"
+bash "$FIXTURE_STATE" "$S" set head "$NEW_HEAD" || fail "gateship-new-commit: update state head"
 printf '%s' "$NEW_HEAD" >"$T/prhead"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$GATED" || fail "gateship-new-commit: journal the gate PASS"
 run_ship
@@ -1177,7 +1201,7 @@ bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$OLD_GATE" || fail "
 CREDIT_HASH="$(gate_hash RUN_CHECKS=1 'bash test/gate.sh')"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-fix gate PASS head=$GATED cmd=$CREDIT_HASH" || fail "gateship-fix-credit-main-merge: journal fix-job credit"
 MERGED_HEAD="$(merge_main_into_gated_head "$GATED")"
-bash "$REAL_BIN/tkt-state" "$S" set head "$MERGED_HEAD" || fail "gateship-fix-credit-main-merge: update state head"
+bash "$FIXTURE_STATE" "$S" set head "$MERGED_HEAD" || fail "gateship-fix-credit-main-merge: update state head"
 printf '%s' "$MERGED_HEAD" >"$T/prhead"
 run_ship
 [ "$RC" -eq 0 ] || fail "gateship-fix-credit-main-merge: exit $RC: $OUT $(cat "$CDIR/stderr")"
@@ -1208,7 +1232,7 @@ printf 'further code change\n' >>"$WT/src/a.go"
 git -C "$WT" -c user.email=t@t -c user.name=t add src/a.go
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m 'further code change'
 NEW_HEAD="$(git -C "$WT" rev-parse HEAD)"
-bash "$REAL_BIN/tkt-state" "$S" set head "$NEW_HEAD" || fail "gateship-fix-credit-new-commit: update state head"
+bash "$FIXTURE_STATE" "$S" set head "$NEW_HEAD" || fail "gateship-fix-credit-new-commit: update state head"
 printf '%s' "$NEW_HEAD" >"$T/prhead"
 run_ship
 [ "$RC" -eq 0 ] || fail "gateship-fix-credit-new-commit: exit $RC"
@@ -1422,7 +1446,7 @@ printf 'new commit\n' >"$WT/src/b.go"
 git -C "$WT" -c user.email=t@t -c user.name=t add src/b.go
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m second
 B="$(git -C "$WT" rev-parse HEAD)"
-bash "$REAL_BIN/tkt-state" "$S" set head "$B" || fail "gateship-checks-only-at-new-head: update state head"
+bash "$FIXTURE_STATE" "$S" set head "$B" || fail "gateship-checks-only-at-new-head: update state head"
 printf '%s' "$B" >"$T/prhead"
 H="$B"
 bash "$REAL_BIN/tkt-state" "$S" journal "tkt-gate PASS head=$B checks-only tip=local-ahead" || fail "gateship-checks-only-at-new-head: journal the checks-only PASS"
@@ -1540,7 +1564,7 @@ git -C "$E2E_WORKTREE" push --quiet origin "$E2E_BRANCH" || fail 'scratch e2e: p
 printf '%s\n' "$E2E_HEAD" >"$T/prhead"
 printf 'P1 src/a.go:1 — scratch issue finding\n' >"$E2E/findings.md"
 for kv in "pr=7" "head=$E2E_HEAD" "reviewed=$E2E_HEAD" "findings=$E2E/findings.md" "fixopen=0" "round=0"; do
-  bash "$REAL_BIN/tkt-state" "$E2E_STATE" set "${kv%%=*}" "${kv#*=}" \
+  bash "$FIXTURE_STATE" "$E2E_STATE" set "${kv%%=*}" "${kv#*=}" \
     || fail "scratch e2e: set state ${kv%%=*}"
 done
 post_out="$(FW_REPO=scratch/repo bash "$REAL_BIN/post-ruling" 7 "$E2E/ruling.md" \

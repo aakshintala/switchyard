@@ -29,6 +29,31 @@ jq '.models["test-model"] = {"label": "Test model", "backend": "test"}
   "$SCRIPT_DIR/../delegate/config/models.json" >"$T/models.json" \
   || fail "fixture models table build failed"
 export TKT_MODELS_FILE="$T/models.json"
+# Direct fixture writes for provenance keys edit the state file, not tkt-state.
+cat >"$T/bin/tkt-state-fixture" <<'EOF'
+#!/usr/bin/env bash
+if [ "${2:-}" = set ]; then
+  case "${3:-}" in
+    head|round|grant.*|fix_round.*|verify.*|job.*)
+      state="$1"; key="$3"; value="${4-}"
+      tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || exit 2
+      if [ -f "$state" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          case "$line" in "$key"=*) continue ;; esac
+          printf '%s\n' "$line" >>"$tmp"
+        done <"$state"
+      fi
+      printf '%s=%s\n' "$key" "$value" >>"$tmp"
+      mv "$tmp" "$state"
+      exit 0
+      ;;
+  esac
+fi
+exec "$REAL_TKT_STATE" "$@"
+EOF
+chmod +x "$T/bin/tkt-state-fixture"
+export REAL_TKT_STATE="$REAL_BIN/tkt-state"
+TKT_STATE="$T/bin/tkt-state-fixture"
 
 # Files entries expose their read/write mark as a second parser field. A
 # missing marker is a write, and the default pathspec mode still includes all.
@@ -111,7 +136,7 @@ printf 'job|slot=%s|tmpl=%s|out=%s|rest=%s\n' "\$slot" "\$tmpl" "\$out" "\$rest"
 if [ -n "\$resume" ]; then
   printf 'resume|slot=%s|job=%s|prompt=%s\n' "\$slot" "\$resume" "\$prompt" >>"$T/stub.log"
   sed 's/^/resume-prompt|/' "\$prompt" >>"$T/stub.log"
-  bash "$REAL_BIN/tkt-state" "\$state" set "job.\$slot" resumed-job-id || exit 2
+  bash "$TKT_STATE" "\$state" set "job.\$slot" resumed-job-id || exit 2
   echo "TKT tkt-job DONE id=resumed-job-id head=h commits=0 gate=none report=resume log=x"
   exit 0
 fi
@@ -122,7 +147,7 @@ if [ "\$slot" = confirm ]; then
     printf 'confirm-watch|%s\n' "\$confirm_job" >>"$T/stub.log"
   else
     printf 'confirm-dispatch\n' >>"$T/stub.log"
-    bash "$REAL_BIN/tkt-state" "\$state" set job.confirm j1 || exit 2
+    bash "$TKT_STATE" "\$state" set job.confirm j1 || exit 2
   fi
 fi
 case "\$(cat "$T/mode")" in

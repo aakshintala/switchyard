@@ -18,6 +18,31 @@ fail() {
   exit 1
 }
 
+fixture_set() {
+  local state="$1" key="$2" value="$3" tmp line
+  tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || return 1
+  if [ -f "$state" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in "$key"=*) continue ;; esac
+      printf '%s\n' "$line" >>"$tmp"
+    done <"$state"
+  fi
+  printf '%s=%s\n' "$key" "$value" >>"$tmp"
+  mv "$tmp" "$state"
+}
+
+fixture_unset() {
+  local state="$1" key="$2" tmp line
+  tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || return 1
+  if [ -f "$state" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in "$key"=*) continue ;; esac
+      printf '%s\n' "$line" >>"$tmp"
+    done <"$state"
+  fi
+  mv "$tmp" "$state"
+}
+
 T="$(mktemp -d "${TMPDIR:-/tmp}/test-tkt-gate.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/tmp" "$T/bin" "$T/cases"
@@ -335,7 +360,7 @@ setup_case pass-empty
 write_plan
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
+fixture_set "$S" head "$H" || fail "set head"
 run_gate
 [ "$RC" -eq 0 ] || fail "empty PASS exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 expect_verdict "TKT tkt-gate PASS head=$H log=*" "empty PASS"
@@ -824,7 +849,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head 0000000000000000000000000000000000000000 || fail "set fake head"
+fixture_set "$S" head 0000000000000000000000000000000000000000 || fail "set fake head"
 run_gate
 [ "$RC" -eq 3 ] || fail "drift exits 3"
 grep -q "0000000000000000000000000000000000000000" "$CDIR/stderr.txt" || fail "drift names the stored head"
@@ -869,7 +894,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
+fixture_set "$S" head "$H" || fail "set head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf '%s\n' "$H" >"$T/pr-head"
 run_gate
@@ -882,7 +907,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
+fixture_set "$S" head "$H" || fail "set head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf '0000000000000000000000000000000000000000\n' >"$T/pr-head"
 run_gate
@@ -897,7 +922,7 @@ write_plan
 commit_file base.txt "state head"
 push_branch
 OLD_HEAD="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$OLD_HEAD" || fail "set old head"
+fixture_set "$S" head "$OLD_HEAD" || fail "set old head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf 'stray\n' >"$WT/stray.txt"
 git -C "$WT" add stray.txt
@@ -930,7 +955,7 @@ git -C "$WT" reset -q --hard "$BASE_HEAD"
 commit_file base.txt "PR sibling"
 push_branch
 NEW_HEAD="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$OLD_HEAD" || fail "set sibling state head"
+fixture_set "$S" head "$OLD_HEAD" || fail "set sibling state head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf '%s\n' "$NEW_HEAD" >"$T/pr-head"
 run_gate
@@ -946,7 +971,7 @@ write_plan
 commit_file base.txt "PR head"
 push_branch
 OLD_HEAD="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$OLD_HEAD" || fail "set PR head"
+fixture_set "$S" head "$OLD_HEAD" || fail "set PR head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf '%s\n' "$OLD_HEAD" >"$T/pr-head"
 commit_file base.txt "worktree ahead"
@@ -963,7 +988,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
+fixture_set "$S" head "$H" || fail "set head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf '%s\n' "$H" >"$T/pr-head"
 : >"$T/gh.log"
@@ -1500,7 +1525,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
+fixture_set "$S" head "$H" || fail "set head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 printf '%s\n' "$H" >"$T/pr-head"
 printf 'Title\n\nSome text.\nImplemented by: m/a\nCo-authored with Claude Code.\n' >"$T/pr-body"
@@ -1526,7 +1551,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set redaction head"
+fixture_set "$S" head "$H" || fail "set redaction head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set redaction PR"
 printf '%s\n' "$H" >"$T/pr-head"
 mac_top=Users
@@ -1822,7 +1847,7 @@ write_plan
 commit_file base.txt "base changed"
 push_branch
 H="$(git -C "$WT" rev-parse HEAD)"
-bash "$TKT_STATE" "$S" set head "$H" || fail "set head"
+fixture_set "$S" head "$H" || fail "set head"
 bash "$TKT_STATE" "$S" set pr 518 || fail "set pr"
 bash "$TKT_STATE" "$S" add body_has "Co-authored-by: Claude" || fail "add body_has"
 printf '%s\n' "$H" >"$T/pr-head"
@@ -1941,13 +1966,13 @@ grep -Fq "tkt-gate stop-ok path=Cargo.toml ruling=$RULING_URL" "$CDIR/tkt.journa
 perl -pi -e 's/^beta = "2"/beta = "3"/' "$WT/Cargo.toml"
 git -C "$WT" commit -qam "bump beta"
 push_branch
-bash "$TKT_STATE" "$S" unset head >/dev/null 2>&1 || fail "stop-ok unset head"
+fixture_unset "$S" head || fail "stop-ok unset head"
 run_gate
 [ "$RC" -eq 0 ] || fail "version bump keeps the ruling (rc=$RC): $OUT"
 printf 'gamma = "1"\n' >>"$WT/Cargo.toml"
 git -C "$WT" commit -qam "add gamma"
 push_branch
-bash "$TKT_STATE" "$S" unset head >/dev/null 2>&1 || fail "stop-ok unset head"
+fixture_unset "$S" head || fail "stop-ok unset head"
 run_gate
 [ "$RC" -eq 1 ] || fail "changed dependencies stop again (rc=$RC)"
 expect_verdict "TKT tkt-gate STOP-LIST n=1 log=*" "stale Cargo ruling"
@@ -1977,7 +2002,7 @@ grep -Fq "tkt-gate stop-ok path=docs/x.md ruling=$RULING_URL" "$CDIR/tkt.journal
   || fail "ruled docs skip journals the path and ruling"
 commit_file docs/x.md "edited docs"
 push_branch
-bash "$TKT_STATE" "$S" unset head >/dev/null 2>&1 || fail "stop-ok unset head"
+fixture_unset "$S" head || fail "stop-ok unset head"
 run_gate
 [ "$RC" -eq 1 ] || fail "edited ruled docs stops (rc=$RC)"
 grep -Fqx "docs/x.md — contract change: ask first (stop_ok ruling $RULING_URL is stale: content changed)" <<<"$OUT" \

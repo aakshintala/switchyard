@@ -16,6 +16,19 @@ fail() {
   exit 1
 }
 
+fixture_set() {
+  local state="$1" key="$2" value="$3" tmp line
+  tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || return 1
+  if [ -f "$state" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in "$key"=*) continue ;; esac
+      printf '%s\n' "$line" >>"$tmp"
+    done <"$state"
+  fi
+  printf '%s=%s\n' "$key" "$value" >>"$tmp"
+  mv "$tmp" "$state"
+}
+
 T="$(mktemp -d "${TMPDIR:-/tmp}/test-tkt-job.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home/.agents/bin" "$T/tmp" "$T/bin" "$T/records" "$T/cases" "$T/inbox"
@@ -321,8 +334,9 @@ run_job --slot fix1 --template "$T/tmpl-basic.md" --model test-model
 [ "$RC" -eq 2 ] || fail "unmarked fix1 exits 2 (rc=$RC)"
 grep -Fq "tkt-fix $S --verify --findings <file>" "$CDIR/stderr.txt" || fail "fix1 refusal names the tkt-fix findings route"
 grep -Fq "tkt-fix $S --verify --resume <job id> --prompt <file>" "$CDIR/stderr.txt" || fail "fix1 refusal names the tkt-fix resume route"
-grep -Fq "tkt-state $S set job.fix1 ''" "$CDIR/stderr.txt" || fail "fix1 refusal names the job slot clear"
-grep -Fq "tkt-state $S set job.fix1.prompt ''" "$CDIR/stderr.txt" || fail "fix1 refusal names the prompt slot clear"
+grep -Fq 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' "$CDIR/stderr.txt" || fail "fix1 refusal names the stop/report route"
+grep -Fq "tkt-state --repair <ruling URL> $S set job.fix1 ''" "$CDIR/stderr.txt" || fail "fix1 refusal names the repaired job slot clear"
+grep -Fq "tkt-state --repair <ruling URL> $S set job.fix1.prompt ''" "$CDIR/stderr.txt" || fail "fix1 refusal names the repaired prompt slot clear"
 ! grep -q '^TKT tkt-job ' "$CDIR/stderr.txt" || fail "fix1 refusal uses plain stderr, not a verdict tag"
 ! grep -q . "$T/stub.log" || fail "unmarked fix1 does not call delegate"
 ! grep -Fq 'job.fix1=' "$S" || fail "unmarked fix1 leaves job.fix1 unset"
@@ -470,7 +484,7 @@ jq '. + {startedAtMs: 1000, endedAtMs: 1200}
   "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp" && mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json" || fail "timestamp first round"
 run_job --slot lane --template "$T/tmpl-basic.md"
 [ "$RC" -eq 0 ] || fail "first logged round exits 0"
-bash "$TKT_STATE" "$S" set job.lane "" || fail "clear first round slot"
+fixture_set "$S" job.lane "" || fail "clear first round slot"
 make_record stub-2 DONE none 0 1 0
 jq '. + {startedAtMs: 2000, endedAtMs: 2400}' "$T/records/stub-2.json" >"$T/records/stub-2.json.tmp" && mv "$T/records/stub-2.json.tmp" "$T/records/stub-2.json" || fail "timestamp second round"
 run_job --slot lane --template "$T/tmpl-basic.md"
@@ -559,7 +573,7 @@ prepare_failed_fix_gate_recheck() {
     >"$T/records/stub-1.json.tmp" \
     && mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json" \
     || fail "$case_name: prepare recorded failed-gate job"
-  bash "$TKT_STATE" "$S" set job.fix1 stub-1 >/dev/null
+  fixture_set "$S" job.fix1 stub-1 >/dev/null
 }
 
 # A tkt-fix collection reruns only its stored failed fix gate at the recorded
@@ -646,7 +660,7 @@ jq --arg head "$H" --arg cwd "$WT" --arg output "$original_log" \
   "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp" \
   && mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json" \
   || fail "prepare refused fix gate job record"
-bash "$TKT_STATE" "$S" set job.fix1 stub-1 || fail "store refused fix job"
+fixture_set "$S" job.fix1 stub-1 || fail "store refused fix job"
 export TKT_FIX_DISPATCH=1
 run_job --slot fix1 --expect-commits
 unset TKT_FIX_DISPATCH
@@ -691,7 +705,7 @@ run_job --slot lane --template "$T/tmpl-basic.md" --expect-commits
 [ "$(bash "$TKT_STATE" "$S" get concerns.lane)" = "$concerns_path" ] || fail "CONCERNS rerun keeps the concerns path"
 printf 'reviewer is uneasy\n' | cmp - "$concerns_path" || fail "CONCERNS rerun keeps the concerns file"
 make_record stub-2 DONE 0 1 2 0
-bash "$TKT_STATE" "$S" set job.lane '' || fail "CONCERNS then DONE clears the old job id"
+fixture_set "$S" job.lane '' || fail "CONCERNS then DONE clears the old job id"
 run_job --slot lane --template "$T/tmpl-basic.md" --expect-commits
 [ "$RC" -eq 0 ] || fail "CONCERNS then DONE exits 0 (rc=$RC)"
 expect_verdict "TKT tkt-job DONE id=stub-2 head=bbbb commits=1 gate=PASS log=*" "CONCERNS then DONE"
@@ -829,13 +843,13 @@ jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T
 mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
 printf 'Base: %s\n\n## Files\n\n- src/existing.c\n' "$H" >"$CDIR/plan.md"
 bash "$TKT_STATE" "$S" set plan "$CDIR/plan.md" || fail "push-only hint sets plan"
-bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "push-only hint sets job"
+fixture_set "$S" job.lane stub-1 || fail "push-only hint sets job"
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m committed-work
 run_job --slot lane --expect-commits
 [ "$RC" -eq 1 ] || fail "push-only reused NO-COMMITS exits 1"
 grep -Fq "tkt-job $S --slot lane --resume stub-1 --prompt <file> --gate-from-plan" <<<"$OUT" || fail "push-only reused hint names resume"
 grep -Fq 'prompt asks for one push-only action: push the branch and open the PR' <<<"$OUT" || fail "push-only reused hint explains prompt"
-! grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "push-only reused hint avoids state edit"
+! grep -Fq "tkt-state --repair <ruling URL> $S set job.lane ''" <<<"$OUT" || fail "push-only reused hint avoids state edit"
 
 for kind in GATE-FAIL-with-commits BLOCKED-with-commits; do
   setup_case "$kind"
@@ -849,11 +863,11 @@ for kind in GATE-FAIL-with-commits BLOCKED-with-commits; do
   mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
   printf 'Base: %s\n\n## Files\n\n- src/existing.c\n' "$H" >"$CDIR/plan.md"
   bash "$TKT_STATE" "$S" set plan "$CDIR/plan.md" || fail "$kind sets plan"
-  bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "$kind sets job"
+  fixture_set "$S" job.lane stub-1 || fail "$kind sets job"
   git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m committed-work
   run_job --slot lane --expect-commits
   [ "$RC" -eq 1 ] || fail "$kind exits 1"
-  grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "$kind keeps slot-reset hint"
+  grep -Fq "tkt-state --repair <ruling URL> $S set job.lane ''" <<<"$OUT" || fail "$kind keeps repaired slot-reset hint"
   ! grep -Fq 'prompt asks only for the push step' <<<"$OUT" || fail "$kind does not give push-only hint"
 done
 
@@ -861,7 +875,7 @@ done
 setup_case fix-unpushed-hint
 reset_stub
 make_record stub-1 DONE 1 1 2 0
-bash "$TKT_STATE" "$S" set job.fix1 stub-1 || fail "fix-unpushed sets slot"
+fixture_set "$S" job.fix1 stub-1 || fail "fix-unpushed sets slot"
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m unpushed-fix
 UNPUSHED_HEAD="$(git -C "$WT" rev-parse HEAD)"
 jq --arg h "$UNPUSHED_HEAD" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
@@ -870,7 +884,7 @@ TKT_FIX_DISPATCH=1 run_job --slot fix1 --expect-commits
 [ "$RC" -eq 1 ] || fail "fix-unpushed exits with its failed gate (rc=$RC)"
 expect_verdict "TKT tkt-job GATE-FAIL rc=1 gatelog=* reused=stub-1* log=*" "fix-unpushed"
 grep -Fq "tkt-fix $S --verify" <<<"$OUT" || fail "fix-unpushed points at tkt-fix recovery"
-! grep -Fq "tkt-state $S set job.fix1 ''" <<<"$OUT" || fail "fix-unpushed does not suggest clearing its slot"
+! grep -Fq "tkt-state --repair <ruling URL> $S set job.fix1 ''" <<<"$OUT" || fail "fix-unpushed does not suggest clearing its slot"
 
 # --- reused non-zero verdicts name stale heads and explain the next step ---
 for kind in ASK BLOCKED WALL-CAP JOB-ERROR GATE-FAIL CONCERNS NO-COMMITS; do
@@ -889,7 +903,7 @@ for kind in ASK BLOCKED WALL-CAP JOB-ERROR GATE-FAIL CONCERNS NO-COMMITS; do
   esac
   jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
   mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
-  bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "seed $kind slot"
+  fixture_set "$S" job.lane stub-1 || fail "seed $kind slot"
   git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m advance
   now="$(git -C "$WT" rev-parse --short=12 HEAD)"
   run_job --slot lane --expect-commits
@@ -900,7 +914,7 @@ for kind in ASK BLOCKED WALL-CAP JOB-ERROR GATE-FAIL CONCERNS NO-COMMITS; do
     grep -q 'clear the slot' <<<"$OUT" && fail "ASK does not suggest clearing the slot"
   else
     grep -Fq "This verdict is about $H, you are on $now" <<<"$OUT" || fail "$kind hint names both heads"
-    grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "$kind hint names slot reset"
+    grep -Fq "tkt-state --repair <ruling URL> $S set job.lane ''" <<<"$OUT" || fail "$kind hint names repaired slot reset"
     grep -q 'journal the reason.*re-dispatch' <<<"$OUT" || fail "$kind hint explains redispatch"
   fi
   [ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "$kind keeps stored slot"
@@ -914,7 +928,7 @@ for kind in collected hand-set; do
   make_record stub-1 DONE 1 1 2 0
   jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
   mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
-  bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "seed $kind slot"
+  fixture_set "$S" job.lane stub-1 || fail "seed $kind slot"
   [ "$kind" = hand-set ] || bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=lane id=stub-1' >/dev/null
   bash "$TKT_STATE" "$S" journal 'tkt-job GATE-FAIL rc=1 id=stub-1' >/dev/null
   run_job --slot lane --expect-commits
@@ -924,7 +938,7 @@ for kind in collected hand-set; do
     grep -q 'tkt-job slot lane cleared job=stub-1' "$CDIR/tkt.journal" || fail "collected clear is journaled"
     [ -z "$(bash "$TKT_STATE" "$S" get job.lane)" ] || fail "collected slot is empty"
   else
-    grep -Fq "tkt-state $S set job.lane ''" <<<"$OUT" || fail "hand-set keeps the manual hint"
+    grep -Fq "tkt-state --repair <ruling URL> $S set job.lane ''" <<<"$OUT" || fail "hand-set keeps the repaired manual hint"
     [ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "hand-set keeps its slot"
   fi
 done
@@ -990,7 +1004,7 @@ reset_stub
 make_record stub-1 NEEDS_CONTEXT none 0 2 0
 jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
 mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
-bash "$TKT_STATE" "$S" set job.fix1 stub-1 || fail "seed fix-slot ASK"
+fixture_set "$S" job.fix1 stub-1 || fail "seed fix-slot ASK"
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m advance
 now="$(git -C "$WT" rev-parse --short=12 HEAD)"
 export TKT_FIX_DISPATCH=1
@@ -1006,13 +1020,13 @@ reset_stub
 make_record stub-1 BLOCKED none 0 2 0
 jq --arg h "$H" '.result.changeSet.headAfter = $h' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
 mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
-bash "$TKT_STATE" "$S" set job.fix1 stub-1 || fail "seed fix-slot clear hint"
+fixture_set "$S" job.fix1 stub-1 || fail "seed fix-slot clear hint"
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m advance
 export TKT_FIX_DISPATCH=1
 run_job --slot fix1 --expect-commits
 unset TKT_FIX_DISPATCH
 [ "$RC" -eq 1 ] || fail "fix-slot BLOCKED exits 1 (rc=$RC)"
-grep -Fq "tkt-state $S set job.fix1 '';" <<<"$OUT" || fail "fix-slot clear hint still names the correct slot reset"
+grep -Fq "tkt-state --repair <ruling URL> $S set job.fix1 '';" <<<"$OUT" || fail "fix-slot clear hint still names the repaired slot reset"
 
 # --- ERROR with no resume session prints neither a session nor a hint --------
 setup_case job-error-noresume
@@ -1149,8 +1163,8 @@ expect_verdict "TKT tkt-job DONE id=stub-2 head=bbbb commits=1 gate=PASS log=*" 
 # --- a stored id that is this job is refused before prompt checks or watch --
 setup_case self-watch-id
 reset_stub
-bash "$TKT_STATE" "$S" set job.lane stub-1 || fail "set self-watched job"
-bash "$TKT_STATE" "$S" set job.lane.prompt wrong-hash || fail "set mismatched prompt hash"
+fixture_set "$S" job.lane stub-1 || fail "set self-watched job"
+fixture_set "$S" job.lane.prompt wrong-hash || fail "set mismatched prompt hash"
 DELEGATE_JOB_CHAIN="stub-1 parent"
 export DELEGATE_JOB_CHAIN
 run_job --slot lane --brief "$T/missing-brief.md"
@@ -1162,7 +1176,7 @@ grep -Fq 'tkt-job: refusing to watch stub-1: it is the job this process runs ins
 # --- the chain uses exact whitespace-separated membership --------------------
 setup_case self-watch-chain
 reset_stub
-bash "$TKT_STATE" "$S" set job.lane A || fail "set chain job"
+fixture_set "$S" job.lane A || fail "set chain job"
 DELEGATE_JOB_CHAIN="A B"
 export DELEGATE_JOB_CHAIN
 run_job --slot lane
@@ -1319,8 +1333,8 @@ grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let
 setup_case slot-blank
 reset_stub
 make_record stub-1 DONE 0 0 1 0
-bash "$TKT_STATE" "$S" set job.lane ' '
-bash "$TKT_STATE" "$S" set job.lane.prompt old-prompt-hash
+fixture_set "$S" job.lane ' '
+fixture_set "$S" job.lane.prompt old-prompt-hash
 run_job --slot lane --brief "$T/brief.md"
 [ "$RC" -eq 0 ] || fail "whitespace slot exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
 ! grep -q 'different prompt' "$CDIR/stderr.txt" || fail "whitespace slot reports no different prompt"
@@ -1449,7 +1463,7 @@ reset_stub
 make_record stub-1 DONE none 0 1 0
 run_job --slot lane --template "$T/tmpl-basic.md"
 [ "$RC" -eq 0 ] || fail "first dispatch exits 0"
-bash "$TKT_STATE" "$S" set job.lane "" || fail "clear job.lane"
+fixture_set "$S" job.lane "" || fail "clear job.lane"
 make_record stub-2 DONE none 0 1 0
 run_job --slot lane --template "$T/tmpl-basic.md"
 [ "$RC" -eq 0 ] || fail "second dispatch exits 0"
@@ -1729,7 +1743,7 @@ grep -q "^resume|id=stub-1|prompt=$T/resume-prompt.md|new=stub-2$" "$T/stub.log"
 setup_case divergent-head
 reset_stub
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m stored || fail "commit stored work"
-bash "$TKT_STATE" "$S" set head "$(git -C "$WT" rev-parse HEAD)" || fail "store head"
+fixture_set "$S" head "$(git -C "$WT" rev-parse HEAD)" || fail "store head"
 git -C "$WT" checkout -q --detach "$H" || fail "checkout common ancestor"
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m divergent || fail "commit divergent work"
 run_job --slot lane --resume stub-1 --prompt "$T/resume-prompt.md"
@@ -1740,7 +1754,7 @@ grep -q 'head drift' "$CDIR/stderr.txt" || fail "divergence reports head drift"
 # --- head drift exits 3 naming the stored head and the worktree HEAD ---
 setup_case drift
 reset_stub
-bash "$TKT_STATE" "$S" set head 0000000000000000000000000000000000000000 || fail "set fake head"
+fixture_set "$S" head 0000000000000000000000000000000000000000 || fail "set fake head"
 run_job --slot lane --template "$T/tmpl-basic.md"
 [ "$RC" -eq 3 ] || fail "drift exits 3"
 grep -q "0000000000000000000000000000000000000000" "$CDIR/stderr.txt" || fail "drift names the stored head"
