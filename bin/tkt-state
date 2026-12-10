@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tkt-state: read and write a ticket state file and journal.
-# Usage: tkt-state <state file> <command> [args]
+# Usage: tkt-state [--repair <ruling URL>] <state file> <command> [args]
 #   get <key>: print the first value for the key.
 #   list <key>: print every value for the key, one per line.
 #   set <key> <value>: replace every line for the key with one line (not an append).
@@ -25,7 +25,8 @@ while [ -L "$tkt_state_src" ]; do
   tkt_state_link="$(readlink "$tkt_state_src")"
   case "$tkt_state_link" in /*) tkt_state_src="$tkt_state_link" ;; *) tkt_state_src="$tkt_state_dir/$tkt_state_link" ;; esac
 done
-env_words_lib="$(cd "$(dirname "$tkt_state_src")" && pwd)/lib/env-words.sh"
+tkt_state_bin="$(cd "$(dirname "$tkt_state_src")" && pwd -P)"
+env_words_lib="$tkt_state_bin/lib/env-words.sh"
 if [ ! -r "$env_words_lib" ]; then echo "tkt-state: cannot read shared lib: $env_words_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$env_words_lib"
@@ -38,6 +39,7 @@ locked=0
 tmpfile=""
 keptfile=""
 removedfile=""
+repair_write=0
 
 cleanup() {
   if [ -n "$tmpfile" ] && [ -e "$tmpfile" ]; then
@@ -57,7 +59,7 @@ trap cleanup EXIT
 
 # The one list of valid subcommands; every usage error prints it.
 usage() {
-  echo "usage: tkt-state <state file> <command> [args]" >&2
+  echo "usage: tkt-state [--repair <ruling URL>] <state file> <command> [args]" >&2
   echo "commands:" >&2
   echo "  get <key>" >&2
   echo "  list <key>" >&2
@@ -70,6 +72,14 @@ usage() {
   exit 2
 }
 
+repair_url=""
+repair_given=0
+if [ "${1:-}" = --repair ]; then
+  [ $# -ge 3 ] || usage
+  repair_url="$2"
+  repair_given=1
+  shift 2
+fi
 [ $# -ge 2 ] || usage
 # A state path never starts with "-": `--help` or `-h` here is a flag, not a
 # file, and taking it as one leaves a stray `--help.flock` in the cwd.
@@ -86,6 +96,90 @@ check_key() {
       usage
       ;;
   esac
+}
+
+# Provenance belongs to tool-written keys, not the lanes that consume their
+# recovery hints. The only direct writer is a tkt-* script beside this one;
+# roles can instead cite a ruling comment and let this tool journal the repair.
+is_provenance_key() {
+  case "$1" in
+    head|round|grant.*|fix_round.*|verify.*|job.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+repair_url_is_valid() {
+  [[ "$1" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|pull)/[0-9]+#issuecomment-[0-9]+$ ]]
+}
+
+real_file_path() {
+  local path="$1" dir link
+  case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+  while [ -L "$path" ]; do
+    dir="$(cd "$(dirname "$path")" 2>/dev/null && pwd -P)" || return 1
+    link="$(readlink "$path")" || return 1
+    case "$link" in /*) path="$link" ;; *) path="$dir/$link" ;; esac
+  done
+  dir="$(cd "$(dirname "$path")" 2>/dev/null && pwd -P)" || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+parent_runs_pack_tool() {
+  local parent_arg parent_base parent_script parent_dir i option
+  local -a parent_argv=()
+  if [ -r "/proc/$PPID/cmdline" ]; then
+    while IFS= read -r -d '' parent_arg; do
+      parent_argv+=("$parent_arg")
+    done <"/proc/$PPID/cmdline"
+  else
+    local parent_command
+    parent_command="$(ps -o args= -p "$PPID" 2>/dev/null || true)"
+    [ -n "$parent_command" ] || return 1
+    read -r -a parent_argv <<<"$parent_command"
+  fi
+  [ "${#parent_argv[@]}" -ge 2 ] || return 1
+  parent_base="${parent_argv[0]##*/}"
+  case "$parent_base" in bash|sh|dash|zsh|ksh) ;; *) return 1 ;; esac
+  i=1
+  while [ "$i" -lt "${#parent_argv[@]}" ]; do
+    option="${parent_argv[$i]}"
+    case "$option" in
+      -c|-s) return 1 ;;
+      --) i=$((i + 1)); break ;;
+      --rcfile|--init-file|-o|-O) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  [ "$i" -lt "${#parent_argv[@]}" ] || return 1
+  parent_script="$(real_file_path "${parent_argv[$i]}")" || return 1
+  case "${parent_script##*/}" in tkt-?*) ;; *) return 1 ;; esac
+  [ -f "$parent_script" ] || return 1
+  parent_dir="${parent_script%/*}"
+  [ "$parent_dir" = "$tkt_state_bin" ]
+}
+
+stop_provenance_refusal() {
+  echo 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' >&2
+  exit 2
+}
+
+check_write_authority() {
+  local key="$1"
+  is_provenance_key "$key" || return 0
+  if [ "$repair_given" -eq 1 ]; then
+    if ! repair_url_is_valid "$repair_url"; then
+      echo 'tkt-state: invalid repair URL; expected an https://github.com/<owner>/<repo>/(issues|pull)/<n>#issuecomment-<digits> comment' >&2
+      stop_provenance_refusal
+    fi
+    repair_write=1
+    return 0
+  fi
+  if parent_runs_pack_tool; then
+    repair_write=0
+    return 0
+  fi
+  stop_provenance_refusal
 }
 
 # A value is one line, so it holds no newline.
@@ -357,11 +451,10 @@ case "$cmd" in
     check_commit "$1" "$2"
     check_env "$1" "$2"
     check_model "$1" "$2"
+    check_write_authority "$1"
     take_lock
-    old_head="<none>"
-    if [ "$1" = "head" ]; then
-      if old_head="$(state_get head 2>/dev/null)"; then :; else old_head="<none>"; fi
-    fi
+    old_value="<none>"
+    if old_value="$(state_get "$1" 2>/dev/null)"; then :; else old_value="<none>"; fi
     stage "$state"
     keptfile="$(mktemp "$(dirname "$state")/.tkt-state.XXXXXX")"
     while IFS= read -r line || [ -n "$line" ]; do
@@ -375,14 +468,18 @@ case "$cmd" in
     keptfile=""
     rm -f "$tmpfile"
     tmpfile=""
-    if [ "$1" = "head" ] && [ "$old_head" != "$2" ]; then
-      append_journal_line "head $old_head -> $2"
+    if [ "$1" = "head" ] && [ "$old_value" != "$2" ]; then
+      append_journal_line "head $old_value -> $2"
+    fi
+    if [ "$repair_write" = 1 ]; then
+      append_journal_line "repair $1 $old_value -> $2 by $repair_url"
     fi
     ;;
   unset)
     [ $# -eq 1 ] || usage
     case "$1" in
       head)
+        check_write_authority head
         take_lock
         if ! state_get head >/dev/null 2>&1; then
           echo "tkt-state: missing key: head" >&2
@@ -402,10 +499,15 @@ case "$cmd" in
         rm -f "$tmpfile"
         tmpfile=""
         while IFS= read -r old_value; do
-          append_journal_line "head $old_value -> <none>"
+          if [ "$repair_write" = 1 ]; then
+            append_journal_line "repair head $old_value -> <none> by $repair_url"
+          else
+            append_journal_line "head $old_value -> <none>"
+          fi
         done <<<"$old_values"
         ;;
       grants)
+        check_write_authority grant.1
         take_lock
         stage "$state"
         keptfile="$(mktemp "$(dirname "$state")/.tkt-state.XXXXXX")"
@@ -435,7 +537,11 @@ case "$cmd" in
         tmpfile=""
         while IFS= read -r removed_line || [ -n "$removed_line" ]; do
           if split_line "$removed_line"; then
-            append_journal_line "$prefix $rest -> <none>"
+            if [ "$repair_write" = 1 ]; then
+              append_journal_line "repair $prefix $rest -> <none> by $repair_url"
+            else
+              append_journal_line "$prefix $rest -> <none>"
+            fi
           fi
         done <"$removedfile"
         rm -f "$removedfile"
@@ -452,11 +558,17 @@ case "$cmd" in
     check_key "$1"
     reject_newline "$2"
     check_commit "$1" "$2"
+    check_write_authority "$1"
     take_lock
+    old_value="<none>"
+    if old_value="$(state_get "$1" 2>/dev/null)"; then :; else old_value="<none>"; fi
     stage "$state"
     printf '%s=%s\n' "$1" "$2" >>"$tmpfile"
     mv "$tmpfile" "$state"
     tmpfile=""
+    if [ "$repair_write" = 1 ]; then
+      append_journal_line "repair $1 $old_value -> $2 by $repair_url"
+    fi
     ;;
   journal)
     [ $# -eq 1 ] || usage

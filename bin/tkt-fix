@@ -1053,10 +1053,14 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
       route=""
       if [ "$prhead" = "$actual" ] && [ "$clean" -eq 1 ] \
         && git -C "$worktree" merge-base --is-ancestor "$stored" "$actual" 2>/dev/null; then
-        route="after a rebase or main merge, run: tkt-state $state set head $actual"
+        route="after a rebase or main merge:
+stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
+tkt-state --repair <ruling URL> $state set head $actual"
       elif [ "$prhead" != "$actual" ] && [ "$stored" = "$prhead" ] && [ "$clean" -eq 1 ] \
         && git -C "$worktree" merge-base --is-ancestor "$prhead" "$actual" 2>/dev/null; then
-        route="after an unpushed main merge, run: git -C $worktree push origin $branch, then: tkt-state $state set head $actual"
+        route="after an unpushed main merge, push first with: git -C $worktree push origin $branch
+stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
+tkt-state --repair <ruling URL> $state set head $actual"
       fi
       emit "DRIFT" 3 "state head=$stored" "PR head=$prhead" "worktree HEAD=$actual" ${route:+"$route"}
     fi
@@ -1235,7 +1239,8 @@ record_round_findings() {
   if [ -e "$path" ]; then
     state_arg="$(printf '%q' "$state")"; path_arg="$(printf '%q' "$path")"
     echo "tkt-fix: refusing to overwrite unrecorded round findings: $path" >&2
-    echo "re-record with: tkt-state $state_arg set $key $path_arg" >&2
+    echo 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' >&2
+    echo "Repair command: tkt-state --repair <ruling URL> $state_arg set $key $path_arg" >&2
     exit 2
   fi
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK record fix round findings" 0; fi
@@ -1362,6 +1367,7 @@ verify_round_coverage() {
     sha_list="$(awk '{print $1}' "$unaccounted_file" | paste -sd, -)"
     missing_rounds="$(awk '$2 != "unknown" {print $2}' "$unaccounted_file" | sort -nu | paste -sd, -)"
     state_arg="$(printf '%q' "$state")"; since_arg="$(printf '%q' "$verify_since")"
+    repair_notes+=("stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...")
     repair_resume_args=""
     if [ "$round" -ge 2 ]; then
       repair_resume="$resume"
@@ -1409,7 +1415,7 @@ verify_round_coverage() {
           path_arg="$(printf '%q' "$round_findings")"
           repair_notes+=("restore the named round findings file(s)")
         fi
-        repair_command="${repair_command}${repair_command:+ && }tkt-state $state_arg set fix_round.$n.findings $path_arg"
+        repair_command="${repair_command}${repair_command:+ && }tkt-state --repair <ruling URL> $state_arg set fix_round.$n.findings $path_arg"
       done
       repair_command="$repair_command && $verify_command"
     else
@@ -1440,9 +1446,9 @@ verify_round_coverage() {
         fi
       fi
       if [ "$concrete_start" -eq 1 ]; then
-        repair_command="tkt-state $state_arg set fix_round.1.start $since_arg && $verify_command"
+        repair_command="tkt-state --repair <ruling URL> $state_arg set fix_round.1.start $since_arg && $verify_command"
       else
-        repair_notes+=("record the owning round with tkt-state $state_arg set fix_round.<n>.start <round start> && tkt-state $state_arg set fix_round.<n>.head <round head> && tkt-state $state_arg set fix_round.<n>.findings <round findings file>")
+        repair_notes+=("a role records the owning round with: tkt-state --repair <ruling URL> $state_arg set fix_round.<n>.start <round start> && tkt-state --repair <ruling URL> $state_arg set fix_round.<n>.head <round head> && tkt-state --repair <ruling URL> $state_arg set fix_round.<n>.findings <round findings file>")
         repair_command="$verify_command"
       fi
     fi

@@ -1056,29 +1056,9 @@ def git_output(path, args):
 
 
 def tkt_state_allowed(cwd, args):
-    # Only `<state> set head <sha>`: tkt-fix's DRIFT route for a lane whose
-    # own pushed head moved past the state head (a rebase or main merge).
-    if len(args) != 4 or args[1:3] != ["set", "head"] or not SHA.match(args[3]):
-        return False
-    state, sha = args[0], args[3]
-    if not state_value(state, "pr", cwd):
-        return False
-    branch = lane_state_branch(cwd, state)
-    if branch is None or launch_run(cwd, state) is None:
-        return False
-    pr = read_own_pr(cwd, branch, True)
-    if pr is None or pr.get("headRefOid") != sha:
-        return False
-    stored = state_value(state, "head", cwd)
-    if not stored or not SHA.match(stored):
-        return False
-    top = worktree_top(cwd)
-    if top is None or git_output(top, ["rev-parse", "HEAD"]) != sha:
-        return False
-    # The same clean test as tkt-fix's DRIFT route: empty porcelain status.
-    if git_output(top, ["status", "--porcelain"]) != "":
-        return False
-    return git_output(top, ["merge-base", "--is-ancestor", stored, sha]) is not None
+    # Provenance writes belong to the tkt-* tool that owns them or to a role
+    # citing a ruling URL; lanes never write these keys directly.
+    return False
 
 
 def inbox_path_allowed(path, cwd):

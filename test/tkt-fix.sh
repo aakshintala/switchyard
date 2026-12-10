@@ -78,6 +78,31 @@ EOF
 chmod +x "$T/bin/tkt-gate"
 ln -s "$REAL_BIN/fill-brief" "$T/bin/fill-brief" || fail "symlink fill-brief"
 ln -s "$REAL_BIN/tkt-state" "$T/bin/tkt-state" || fail "symlink tkt-state"
+# Direct fixture writes for provenance keys edit the state file, not tkt-state.
+cat >"$T/bin/tkt-state-fixture" <<'EOF'
+#!/usr/bin/env bash
+if [ "${2:-}" = set ]; then
+  case "${3:-}" in
+    head|round|grant.*|fix_round.*|verify.*|job.*)
+      state="$1"; key="$3"; value="${4-}"
+      tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || exit 2
+      if [ -f "$state" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          case "$line" in "$key"=*) continue ;; esac
+          printf '%s\n' "$line" >>"$tmp"
+        done <"$state"
+      fi
+      printf '%s=%s\n' "$key" "$value" >>"$tmp"
+      mv "$tmp" "$state"
+      exit 0
+      ;;
+  esac
+fi
+exec "$REAL_TKT_STATE" "$@"
+EOF
+chmod +x "$T/bin/tkt-state-fixture"
+export REAL_TKT_STATE="$REAL_BIN/tkt-state"
+TKT_STATE="$T/bin/tkt-state-fixture"
 ln -s "$REAL_BIN/tkt-fix" "$T/bin/tkt-fix" || fail "symlink tkt-fix"
 ln -s "$REAL_BIN/lib" "$T/bin/lib" || fail "symlink lib"
 
@@ -1367,7 +1392,8 @@ printf 'existing findings\n' >"$FINDINGS_PATH"
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>&1)" || run_rc=$?
 [ "$run_rc" = "2" ] || fail "findings-overwrite-repair exited $run_rc, want 2: $out"
 grep -Fq 'refusing to overwrite unrecorded round findings' <<<"$out" || fail "findings-overwrite-repair did not refuse overwrite: $out"
-grep -Fq "tkt-state $S set fix_round.1.findings $FINDINGS_PATH" <<<"$out" || fail "findings-overwrite-repair omitted concrete re-record command: $out"
+grep -Fq 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' <<<"$out" || fail "findings-overwrite-repair omitted the stop/report route: $out"
+grep -Fq "tkt-state --repair <ruling URL> $S set fix_round.1.findings $FINDINGS_PATH" <<<"$out" || fail "findings-overwrite-repair omitted concrete re-record command: $out"
 fi
 
 if want missing-round-findings; then
@@ -1396,6 +1422,7 @@ grep -Fq -- "--resume j1 --prompt $REPAIR_PROMPT" <<<"$repair_command" || fail "
 printf 'P1 fix.txt:1 — round one finding\n' >"$FIX_ROUND_FINDINGS"
 # This repair resumes a NEEDS_CONTEXT continuation after the round-2 boundary.
 write_job_record j1 "$ROUND1_HEAD" "$ROUND1_HEAD" "" NEEDS_CONTEXT
+repair_command="${repair_command//<ruling URL>/https://github.com/switchyard/switchyard/issues/2474#issuecomment-2474001}"
 repair_out="$(eval "$repair_command" 2>"$T/stderr")" || fail "printed missing-round-findings repair failed: $(head -n 3 <<<"$repair_out") $(cat "$T/stderr")"
 head -n 1 <<<"$repair_out" | grep -q 'TKT tkt-fix FIX-OK' || fail "printed missing-round-findings repair did not pass coverage: $(head -n 1 <<<"$repair_out")"
 [ "$(bash "$TKT_STATE" "$S" get fix_round.1.findings)" = "$FIX_ROUND_FINDINGS" ] || fail "missing-round-findings repair did not record the restored file"
@@ -1464,11 +1491,12 @@ new_path="$(sed -n 's/^write a NEW findings file for round 1 (originals are appe
 [ -n "$new_path" ] || fail "no-p-round-findings omitted a new file path: $out"
 [ "$new_path" != "$ROUND1_FINDINGS" ] || fail "no-p-round-findings proposed editing the original findings file"
 repair_command="$(sed -n 's/^repair command: //p' <<<"$out")"
-grep -Fq "tkt-state $S set fix_round.1.findings $new_path" <<<"$repair_command" || fail "no-p-round-findings repair command did not record the new file: $repair_command"
+grep -Fq "tkt-state --repair <ruling URL> $S set fix_round.1.findings $new_path" <<<"$repair_command" || fail "no-p-round-findings repair command did not record the new file: $repair_command"
 grep -Fq -- "--resume j1 --prompt $REPAIR_PROMPT" <<<"$repair_command" || fail "no-p-round-findings repair did not retain its supplied prompt: $repair_command"
 printf 'P1 fix.txt:1 — replacement finding\n' >"$new_path"
 # The follow-up is a NEEDS_CONTEXT continuation, so it stays exempt at round 2.
 write_job_record j1 "$ROUND1_HEAD" "$ROUND1_HEAD" "" NEEDS_CONTEXT
+repair_command="${repair_command//<ruling URL>/https://github.com/switchyard/switchyard/issues/2474#issuecomment-2474001}"
 repair_out="$(eval "$repair_command" 2>"$T/stderr")" || fail "printed no-p-round-findings repair failed: $(head -n 3 <<<"$repair_out") $(cat "$T/stderr")"
 head -n 1 <<<"$repair_out" | grep -q 'TKT tkt-fix FIX-OK' || fail "printed no-p-round-findings repair did not pass coverage: $(head -n 1 <<<"$repair_out")"
 [ "$(cat "$ROUND1_FINDINGS")" = 'no open findings' ] || fail "no-p-round-findings modified the append-only original"
@@ -1546,8 +1574,8 @@ printf 'done' >"$T/jobmode"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = "1" ] || fail "unknown-gap-repair exited $run_rc, want 1: $out $(cat "$T/stderr")"
 grep -Fq 'FINDINGS-UNACCOUNTED' <<<"$out" || fail "unknown-gap-repair did not report uncovered hand work: $out"
-grep -Fq "tkt-state $S set fix_round.1.start $OLD && tkt-fix $S --verify --since $OLD" <<<"$out" || fail "unknown-gap-repair omitted concrete command: $out"
-[[ "$out" != *'<'* ]] || fail "unknown-gap-repair left a placeholder in output: $out"
+grep -Fq "tkt-state --repair <ruling URL> $S set fix_round.1.start $OLD && tkt-fix $S --verify --since $OLD" <<<"$out" || fail "unknown-gap-repair omitted repair command: $out"
+grep -Fq 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' <<<"$out" || fail "unknown-gap-repair omitted stop/report route: $out"
 [ -n "$HAND_HEAD" ] || fail "unknown-gap-repair fixture did not make its hand commit"
 fi
 
@@ -3551,7 +3579,7 @@ head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "bad verdict: $(head -
 grep -q "state head=$OLD" <<<"$out" || fail "state head missing from DRIFT digest"
 grep -q "PR head=$NEW" <<<"$out" || fail "PR head missing from DRIFT digest"
 grep -q "worktree HEAD=$NEW" <<<"$out" || fail "worktree sha missing from DRIFT digest"
-grep -qF "after a rebase or main merge, run: tkt-state $S set head $NEW" <<<"$out" || fail "set-head route missing from DRIFT A digest"
+grep -qF "tkt-state --repair <ruling URL> $S set head $NEW" <<<"$out" || fail "set-head repair route missing from DRIFT A digest"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "head moved on DRIFT A"
 grep -q "job|" "$T/calls.log" && fail "fix job dispatched on DRIFT A"
 [ "$(git -C "$WT" rev-parse "origin/tkt-529")" = "$OLD" ] || fail "drift-a commit was pushed"
@@ -3569,7 +3597,9 @@ head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "DRIFT A2 bad verdict:
 route_wt="$(cd "$WT" && pwd)"
 route_state="$(cd "$(dirname "$S")" && pwd)/$(basename "$S")"
 route_branch="$(bash "$TKT_STATE" "$S" get branch)"
-route="after an unpushed main merge, run: git -C $route_wt push origin $route_branch, then: tkt-state $route_state set head $NEW"
+route="after an unpushed main merge, push first with: git -C $route_wt push origin $route_branch
+stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
+tkt-state --repair <ruling URL> $route_state set head $NEW"
 grep -Fq "$route" <<<"$out" || fail "DRIFT A2 hand-push route missing: $route; got: $out"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "DRIFT A2 moved state head"
 ! grep -q '^job\.fix[0-9]*=' "$S" || fail "DRIFT A2 recorded a fix job"

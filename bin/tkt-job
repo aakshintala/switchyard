@@ -77,7 +77,8 @@ case "$slot" in
   fix[0-9]*)
     if [ "${TKT_FIX_DISPATCH:-}" != "1" ]; then
       printf 'tkt-job: dispatch fix slots through: tkt-fix %s --verify --findings <file>; resume a fix job with: tkt-fix %s --verify --resume <job id> --prompt <file>\n' "$state" "$state" >&2
-      printf "Clear an existing orphan with: tkt-state %s set job.%s ''; tkt-state %s set job.%s.prompt ''\n" "$state" "$slot" "$state" "$slot" >&2
+      printf 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...\n' >&2
+      printf "Clear an existing orphan with: tkt-state --repair <ruling URL> %s set job.%s ''; tkt-state --repair <ruling URL> %s set job.%s.prompt ''\n" "$state" "$slot" "$state" "$slot" >&2
       exit 2
     fi
     ;;
@@ -1012,7 +1013,9 @@ $digest"
           digest="hint: this job has finished and its result was collected; job.$slot was cleared, so the next run dispatches fresh.
 $digest"
         else
-          digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve; clear the slot with: tkt-state $state set job.$slot ''; journal the reason and re-dispatch.
+          digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve.
+stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
+clear the slot with: tkt-state --repair <ruling URL> $state set job.$slot ''; journal the reason and re-dispatch.
 $digest"
         fi
       fi

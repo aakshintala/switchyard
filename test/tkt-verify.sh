@@ -163,7 +163,33 @@ setup_case() {
 }
 
 read_state() { bash "$TKT_STATE" "$S" get "$1"; }
-set_state() { bash "$TKT_STATE" "$S" set "$1" "$2" >/dev/null; }
+set_state() {
+  local key="$1" value="$2" line tmp
+  tmp="$(mktemp "$(dirname "$S")/.fixture-state.XXXXXX")" || return 1
+  if [ -f "$S" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in "$key"=*) continue ;; esac
+      printf '%s\n' "$line" >>"$tmp"
+    done <"$S"
+  fi
+  printf '%s=%s\n' "$key" "$value" >>"$tmp"
+  mv "$tmp" "$S"
+}
+unset_fixture_grants() {
+  local line key suffix tmp
+  tmp="$(mktemp "$(dirname "$S")/.fixture-state.XXXXXX")" || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    key="${line%%=*}"
+    case "$key" in
+      grant.*)
+        suffix="${key#grant.}"
+        case "$suffix" in ""|*[!0-9]*) ;; *) continue ;; esac
+        ;;
+    esac
+    printf '%s\n' "$line" >>"$tmp"
+  done <"$S"
+  mv "$tmp" "$S"
+}
 
 run_verify() {
   local rc=0
@@ -1353,7 +1379,7 @@ assert_first_verdict FIX-INCOMPLETE 'grant-cycle-reset initial grant'
 [ "$(read_state round)" = 3 ] || fail "grant-cycle-reset initial grant did not count round 3"
 [ "$(read_state grant.3)" != '' ] || fail "grant-cycle-reset initial grant was not stored"
 
-bash "$TKT_STATE" "$S" unset grants || fail "grant-cycle-reset clears previous grant keys"
+unset_fixture_grants || fail "grant-cycle-reset clears previous grant keys"
 set_state round 0
 set_state verdict_at '2026-11-15T00:00:00Z'
 assert_no_grant 'grant-cycle-reset after reset'

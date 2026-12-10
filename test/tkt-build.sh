@@ -65,6 +65,31 @@ exec "$REAL_BIN/tkt-gate" "\$@"
 EOF
 chmod +x "$T/bin/tkt-job" "$T/bin/tkt-gate"
 ln -s "$REAL_BIN/tkt-state" "$T/bin/tkt-state" || fail "symlink tkt-state"
+# Direct fixture writes for provenance keys edit the state file, not tkt-state.
+cat >"$T/bin/tkt-state-fixture" <<'EOF'
+#!/usr/bin/env bash
+if [ "${2:-}" = set ]; then
+  case "${3:-}" in
+    head|round|grant.*|fix_round.*|verify.*|job.*)
+      state="$1"; key="$3"; value="${4-}"
+      tmp="$(mktemp "$(dirname "$state")/.fixture-state.XXXXXX")" || exit 2
+      if [ -f "$state" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          case "$line" in "$key"=*) continue ;; esac
+          printf '%s\n' "$line" >>"$tmp"
+        done <"$state"
+      fi
+      printf '%s=%s\n' "$key" "$value" >>"$tmp"
+      mv "$tmp" "$state"
+      exit 0
+      ;;
+  esac
+fi
+exec "$REAL_TKT_STATE" "$@"
+EOF
+chmod +x "$T/bin/tkt-state-fixture"
+export REAL_TKT_STATE="$REAL_BIN/tkt-state"
+TKT_STATE="$T/bin/tkt-state-fixture"
 ln -s "$REAL_BIN/fill-brief" "$T/bin/fill-brief" || fail "symlink fill-brief"
 ln -s "$REAL_BIN/plan-gate" "$T/bin/plan-gate" || fail "symlink plan-gate"
 ln -s "$REAL_BIN/tkt-plan" "$T/bin/tkt-plan" || fail "symlink tkt-plan"
@@ -82,7 +107,11 @@ set -uo pipefail
 jobsdir="\${DELEGATE_JOBS_DIR:-\${TMPDIR:-/tmp}/delegate-jobs}"
 mode="\$(cat "$T/delegate-mode")"
 cmd="\${1:-}"; shift || true
+if [ "\$mode" = "guard-full-round" ] && [ "\$cmd" = run ]; then printf 'delegate-command|run %s\n' "\$*" >>"$T/calls.log"; fi
 case "\$cmd" in
+  model-check)
+    printf 'model-check|%s\n' "\$*" >>"$T/calls.log"
+    exit 0 ;;
   run)
     model=""; prompt=""; model_ruling=""; cwd="$PWD"; gate_cmd=""
     while [ \$# -gt 0 ]; do
@@ -105,8 +134,9 @@ case "\$cmd" in
     printf 'run|id=%s|model=%s|prompt=%s\n' "\$id" "\$model" "\$prompt" >>"$T/calls.log"
     if [ -n "\$model_ruling" ]; then printf 'runmodelruling=%s\n' "\$model_ruling" >>"$T/calls.log"; fi
     slot="other"
-    case "\$prompt" in *-lane-*) slot="lane" ;; esac
+    case "\$prompt" in *-lane-*) slot="lane" ;; *-fix*) slot="fix" ;; esac
     status="DONE"
+    head_before="a"; head_after="b"; files_changed='[]'; diffstat=""
     commits='["deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"]'
     concerns='null'
     uncommitted='[]'; dirty_after=false
@@ -140,9 +170,21 @@ held: every invariant survived its breaking input"
       text="\$(cat "$T/ask-text")"
       commits='[]'
     fi
+    if [ "\$mode" = "guard-full-round" ]; then
+      head_before="\$(git -C "\$cwd" rev-parse HEAD)"
+      printf 'guard full round %s\n' "\$id" >>"\$cwd/src/a.txt"
+      git -C "\$cwd" add src/a.txt
+      git -C "\$cwd" commit -qm "guard full round \$slot \$n"
+      branch="\$(git -C "\$cwd" branch --show-current)"
+      git -C "\$cwd" push -q origin "\$branch"
+      head_after="\$(git -C "\$cwd" rev-parse HEAD)"
+      commits="\$(git -C "\$cwd" rev-list --reverse "\$head_before..\$head_after" | jq -Rsc 'split("\\n") | map(select(length > 0))')"
+      files_changed='["src/a.txt"]'; diffstat='1 file changed'
+      [ "\$slot" != "lane" ] || : >"$T/created-pr"
+    fi
     mkdir -p "\$jobsdir"
-      jq -n --arg status "\$status" --arg text "\$text" --argjson commits "\$commits" --argjson concerns "\$concerns" --argjson uncommitted "\$uncommitted" --argjson dirty_after "\$dirty_after" --arg cwd "\$PWD" --arg model "\$model" --arg model_ruling "\$model_ruling" \
-        '{status: \$status, result: {status: \$status, text: \$text, gateResult: {passed: true, command: "true", exitCode: 0, outputTail: "ok", outputPath: "/tmp/g.log", startedAtMs: 1700000000000, durationMs: 0}, changeSet: {headBefore: "a", headAfter: "b", newCommits: \$commits, uncommittedFiles: \$uncommitted, filesChanged: [], diffstat: "", dirtyAfter: \$dirty_after}, concerns: \$concerns}, supervisorPid: 1, startedAtMs: 1700000000000, endedAtMs: 1700000001000, caller: "test", callerPid: 1, callerCommand: "test", callerCwd: \$cwd, resume: ({model: \$model, backend: "test", cwd: \$cwd, sessionId: "test-session", gate: "", toolIdleMs: 7200000, idleMs: null, wallMs: null, addDirs: []} + (if \$model_ruling == "" then {} else {modelRuling: \$model_ruling} end))}' \
+      jq -n --arg status "\$status" --arg text "\$text" --argjson commits "\$commits" --argjson concerns "\$concerns" --argjson uncommitted "\$uncommitted" --argjson dirty_after "\$dirty_after" --arg head_before "\$head_before" --arg head_after "\$head_after" --argjson files_changed "\$files_changed" --arg diffstat "\$diffstat" --arg cwd "\$PWD" --arg model "\$model" --arg model_ruling "\$model_ruling" \
+        '{status: \$status, result: {status: \$status, text: \$text, gateResult: {passed: true, command: "true", exitCode: 0, outputTail: "ok", outputPath: "/tmp/g.log", startedAtMs: 1700000000000, durationMs: 0}, changeSet: {headBefore: \$head_before, headAfter: \$head_after, newCommits: \$commits, uncommittedFiles: \$uncommitted, filesChanged: \$files_changed, diffstat: \$diffstat, dirtyAfter: \$dirty_after}, concerns: \$concerns}, supervisorPid: 1, startedAtMs: 1700000000000, endedAtMs: 1700000001000, caller: "test", callerPid: 1, callerCommand: "test", callerCwd: \$cwd, resume: ({model: \$model, backend: "test", cwd: \$cwd, sessionId: "test-session", gate: "", toolIdleMs: 7200000, idleMs: null, wallMs: null, addDirs: []} + (if \$model_ruling == "" then {} else {modelRuling: \$model_ruling} end))}' \
       >"\$jobsdir/\$id.json"
     printf '%s\n' "\$id"
     ;;
@@ -185,10 +227,13 @@ esac
 case " \$* " in
   *" pr list "*)
     if [ -f "$T/pr-list-fail" ]; then exit 1; fi
-    if [ -f "$T/empty-pr" ]; then printf '[]\n'; else printf '[{"number":%s,"headRefOid":"%s"}]\n' "\$(cat "$T/prnum")" "\$(current_pr_head)"; fi
+    if [ -f "$T/empty-pr" ] || { [ -f "$T/guard-no-pr" ] && [ ! -f "$T/created-pr" ]; }; then printf '[]\n'; else printf '[{"number":%s,"headRefOid":"%s"}]\n' "\$(cat "$T/prnum")" "\$(current_pr_head)"; fi
     ;;
   *" headRefOid "*)
-    current_pr_head
+    case " \$* " in
+      *" --jq "*) current_pr_head ;;
+      *) printf '{"headRefOid":"%s"}\n' "\$(current_pr_head)" ;;
+    esac
     ;;
   *" api "*"/issues/comments/"*)
     if [ -f "$T/comment-fetch-fail" ]; then
@@ -263,6 +308,20 @@ if [ "\$sub" = "start" ]; then
     printf '%s' "\$n" >"$T/rcounter"
     printf '%s r%s\n' "\$ax" "\$n"
   done
+  exit 0
+fi
+if [ "\$sub" = "run" ]; then
+  printf 'review-run|%s\n' "\$*" >>"$T/calls.log"
+  n="\$((\$(cat "$T/verify-run-count" 2>/dev/null || printf 0) + 1))"
+  printf '%s' "\$n" >"$T/verify-run-count"
+  job_id="guard-verify-\$n"
+  mkdir -p "\${TMPDIR:-/tmp}/review-pr"
+  printf 'role=verify\\n' >"\${TMPDIR:-/tmp}/review-pr/\$job_id"
+  if [ "\$n" -eq 1 ]; then
+    printf 'FIX-INCOMPLETE round=1\\nP1 src/a.txt:1 — initial finding\\n'
+  else
+    printf 'verify %s\\nFIX-OK. Every finding in the verify file is fixed at HEAD.\\n' "\$job_id"
+  fi
   exit 0
 fi
 if [ "\$sub" = "collect" ]; then
@@ -1358,7 +1417,7 @@ touch "$T/empty-pr"
 run_build --from gate
 [ "$RC" -eq 3 ] || fail "drift-empty-pr exits 3 (rc=$RC)"
 expect_verdict "TKT tkt-build DRIFT state=0000000000000000000000000000000000000000 worktree=$H pr=unreadable log=*" "drift-empty-pr"
-grep -Fq "tkt-state $S unset head" <<<"$OUT" || fail "drift-empty-pr: successful empty PR lookup suggests unset head"
+grep -Fq "tkt-state --repair <ruling URL> $S unset head" <<<"$OUT" || fail "drift-empty-pr: successful empty PR lookup suggests repaired unset head"
 
 # --- a finished lane and existing branch PR name the repair on a plain rerun
 setup_case rerun-repairs-open-pr
@@ -2144,10 +2203,11 @@ expect_verdict "TKT tkt-build STALE n=1 base=* log=*" "gate-conflict-recover"
 grep -F -q "1. git -C $WT merge origin/main" <<<"$OUT" || fail "gate-conflict-recover: step 1 merges origin/main into the worktree: $OUT"
 grep -F -q "2. git -C $WT push origin tkt-528" <<<"$OUT" || fail "gate-conflict-recover: step 2 pushes the merged branch plainly: $OUT"
 grep -F -q "3. set the Base: line in $CDIR/plan.md to Base: " <<<"$OUT" || fail "gate-conflict-recover: step 3 names the plan Base edit: $OUT"
-grep -F -q "4. tkt-state $S set head <new-head-sha>" <<<"$OUT" || fail "gate-conflict-recover: step 4 refreshes the stored head: $OUT"
-grep -F -q "5. tkt-plan $S set " <<<"$OUT" || fail "gate-conflict-recover: step 5 re-verifies the plan: $OUT"
+grep -F -q '4. stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' <<<"$OUT" || fail "gate-conflict-recover: step 4 reports the provenance refusal first: $OUT"
+grep -F -q "5. tkt-state --repair <ruling URL> $S set head <new-head-sha>" <<<"$OUT" || fail "gate-conflict-recover: step 5 refreshes the stored head with repair: $OUT"
+grep -F -q "6. tkt-plan $S set " <<<"$OUT" || fail "gate-conflict-recover: step 6 re-verifies the plan: $OUT"
 grep -F -q "then finish the merge with git -C $WT commit before step 2" <<<"$OUT" || fail "gate-conflict-recover: the commit step targets the worktree: $OUT"
-grep -F -q "6. tkt-build $S --from gate" <<<"$OUT" || fail "gate-conflict-recover: step 6 reruns the build: $OUT"
+grep -F -q "7. tkt-build $S --from gate" <<<"$OUT" || fail "gate-conflict-recover: step 7 reruns the build: $OUT"
 git -C "$WT" merge origin/main >/dev/null 2>&1 || true
 printf 'resolved\n' >"$WT/src/a.txt"
 git -C "$WT" add src/a.txt
@@ -2159,14 +2219,14 @@ newbase="$(git -C "$WT" rev-parse origin/main)"
 grep -F -q "3. set the Base: line in $CDIR/plan.md to Base: $newbase" <<<"$OUT" || fail "gate-conflict-recover: step 3 fills in the new origin/main sha: $OUT"
 { printf 'Base: %s\n' "$newbase"; tail -n +2 "$CDIR/plan.md"; } >"$CDIR/plan.tmp"
 mv "$CDIR/plan.tmp" "$CDIR/plan.md"
-bash "$TKT_STATE" "$S" set head "$H2" || fail "gate-conflict-recover: step 4 sets the merged head"
+bash "$TKT_STATE" --repair https://github.com/switchyard/switchyard/issues/528#issuecomment-52800 "$S" set head "$H2" || fail "gate-conflict-recover: repair sets the merged head"
 cp "$SCRIPT_DIR/../skills/planning/briefs/verifier.md" "$T/home/.agents/skills/planning/briefs/verifier.md" || fail "gate-conflict-recover: install the verifier brief"
 printf 'pack\n' >"$CDIR/pack.md"
 bash "$TKT_STATE" "$S" set pack "$CDIR/pack.md" || fail "gate-conflict-recover: set pack"
 bash "$TKT_STATE" "$S" set model.verifier vm || fail "gate-conflict-recover: set model.verifier"
 ln -sf "$REAL_BIN/plan-check" "$T/bin/plan-check" || fail "gate-conflict-recover: link plan-check"
 printf 'verify-ok' >"$T/delegate-mode"
-bash "$SCRIPT_DIR/../bin/tkt-plan" "$S" verify >"$CDIR/verify-out.txt" 2>"$CDIR/verify-stderr.txt" || fail "gate-conflict-recover: step 4 verify: $(cat "$CDIR/verify-stderr.txt")"
+bash "$SCRIPT_DIR/../bin/tkt-plan" "$S" verify >"$CDIR/verify-out.txt" 2>"$CDIR/verify-stderr.txt" || fail "gate-conflict-recover: step 6 verify: $(cat "$CDIR/verify-stderr.txt")"
 printf 'done' >"$T/delegate-mode"
 grep -q "^TKT tkt-plan PLAN-OK " "$CDIR/verify-out.txt" || fail "gate-conflict-recover: verify records PLAN-OK: $(cat "$CDIR/verify-out.txt")"
 run_build --from gate
@@ -2226,4 +2286,35 @@ run_build
 grep -Fq -- '--model-ruling <comment URL>' <<<"$OUT" || fail "unruled Sonnet overbuild names the remedy"
 ! grep -Fq "$SLOT_REVIEW_URL" "${S%.state}.journal" || fail "wrong-slot review ruling is not journalled"
 
+# --- a full internal lane, verify and fix round writes provenance without repair mode ---
+setup_case provenance-full-round
+printf 'guard-full-round' >"$T/delegate-mode"
+printf '0' >"$T/verify-run-count"
+touch "$T/guard-no-pr"
+rm -f "$T/created-pr"
+printf '%s\n' "$CDIR/origin.git" >"$T/pr-origin"
+bash "$TKT_STATE" "$S" set model.fix codex/test-model || fail "provenance-full-round: set fix model"
+run_build
+[ "$RC" -eq 0 ] || fail "provenance-full-round tkt-build exited $RC: $(cat "$CDIR/stderr.txt")"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" != '' ] || fail "provenance-full-round did not record the real lane job"
+BUILD_HEAD="$(bash "$TKT_STATE" "$S" get head)"
+[ "$BUILD_HEAD" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "provenance-full-round build did not record its pushed head"
+bash "$TKT_STATE" "$S" set reviewed '' || fail "provenance-full-round: clear the build review marker for verifier setup"
+printf 'P1 src/a.txt:1 — initial finding\n' >"$CDIR/initial-findings.md"
+verify_rc=0
+verify_out="$(bash "$REAL_BIN/tkt-verify" "$S" --since "$BUILD_HEAD" --findings "$CDIR/initial-findings.md" --verify-model cursor/default-overbuild-model 2>"$CDIR/verify.stderr")" || verify_rc=$?
+[ "$verify_rc" -eq 1 ] || fail "provenance-full-round tkt-verify exited $verify_rc, want FIX-INCOMPLETE: $verify_out $(cat "$CDIR/verify.stderr")"
+grep -q '^TKT tkt-verify FIX-INCOMPLETE' <<<"$verify_out" || fail "provenance-full-round tkt-verify did not record the initial finding: $verify_out"
+[ "$(bash "$TKT_STATE" "$S" get verify.head)" = "$BUILD_HEAD" ] || fail "provenance-full-round tkt-verify did not record its verify head"
+mkdir -p "$T/home/.agents/skills/review-loop/briefs"
+cp "$SCRIPT_DIR/../skills/review-loop/briefs/fix.md" "$T/home/.agents/skills/review-loop/briefs/fix.md" || fail "provenance-full-round: install fix brief"
+fix_rc=0
+fix_out="$(bash "$REAL_BIN/tkt-fix" "$S" --verify --since "$BUILD_HEAD" --fix-model codex/test-model --verify-model cursor/default-overbuild-model 2>"$CDIR/fix.stderr")" || fix_rc=$?
+[ "$fix_rc" -eq 0 ] || fail "provenance-full-round tkt-fix exited $fix_rc: $fix_out $(cat "$CDIR/fix.stderr")"
+grep -q '^TKT tkt-fix FIX-OK' <<<"$fix_out" || fail "provenance-full-round tkt-fix did not complete the fix: $fix_out"
+[ "$(bash "$TKT_STATE" "$S" get job.fix2)" != '' ] || fail "provenance-full-round did not record the real fix job"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.2.head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "provenance-full-round did not record the fix-round head"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.2.verify_head)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "provenance-full-round did not record the fix verify head"
+! grep -Fq -- '--repair' "$T/calls.log" || fail "provenance-full-round passed repair mode to an internal tool"
+! grep -Fq ' repair ' "${S%.state}.journal" || fail "provenance-full-round wrote a repair journal entry for internal writes"
 echo "tkt-build: all cases passed"

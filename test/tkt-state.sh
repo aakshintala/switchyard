@@ -59,29 +59,29 @@ US="$T/unset.state"
 UHEAD=0123456789abcdef0123456789abcdef01234567
 UHEAD2=1123456789abcdef0123456789abcdef01234567
 printf 'first=keep\nhead=%s\nmiddle=stay\nhead=%s\nlast=untouched\n' "$UHEAD" "$UHEAD2" >"$US"
-bash "$TKT" "$US" unset head || fail "unset head exits 0"
+bash "$TKT" --repair "$RULING_URL" "$US" unset head || fail "unset head exits 0"
 printf 'first=keep\nmiddle=stay\nlast=untouched\n' >"$T/unset.expected"
 cmp -s "$T/unset.expected" "$US" || fail "unset head removes every head line and leaves other lines unchanged"
 JUS="${US%.state}.journal"
-grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z head '"$UHEAD"' -> <none>$' "$JUS" \
-  || fail "unset head journals the first old head and clears it"
-grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z head '"$UHEAD2"' -> <none>$' "$JUS" \
-  || fail "unset head journals every removed head value"
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z repair head '"$UHEAD"' -> <none> by '"$RULING_URL"'$' "$JUS" \
+  || fail "repair unset head journals the first old head and clears it"
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z repair head '"$UHEAD2"' -> <none> by '"$RULING_URL"'$' "$JUS" \
+  || fail "repair unset head journals every removed head value"
 [ "$(wc -l <"$JUS" | tr -d ' ')" = "2" ] || fail "unset head journals one line per removed head value"
 # unset grants removes only grant.<digits>, journals each value, and preserves the audit list.
 GS="$T/unset-grants.state"
 printf 'grant=plain\ngrant.2=202 old-url\ngranted_by=owner\ngranted_round=3\ngrant.foo=keep\ngrant.12=303 new-url\ngrant.2x=keep\nbody_has=Recorded ruling: https://example.invalid/old\n' >"$GS"
-bash "$TKT" "$GS" unset grants || fail "unset grants exits 0"
+bash "$TKT" --repair "$RULING_URL" "$GS" unset grants || fail "unset grants exits 0"
 printf 'grant=plain\ngranted_by=owner\ngranted_round=3\ngrant.foo=keep\ngrant.2x=keep\nbody_has=Recorded ruling: https://example.invalid/old\n' >"$T/unset-grants.expected"
 cmp -s "$T/unset-grants.expected" "$GS" || fail "unset grants clears only grant.<digits> and preserves other state"
 JGS="${GS%.state}.journal"
-grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z grant[.]2 202 old-url -> <none>$' "$JGS" || fail "unset grants journals the first removed value with its key"
-grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z grant[.]12 303 new-url -> <none>$' "$JGS" || fail "unset grants journals every removed value"
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z repair grant[.]2 202 old-url -> <none> by '"$RULING_URL"'$' "$JGS" || fail "repair unset grants journals the first removed value with its key"
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z repair grant[.]12 303 new-url -> <none> by '"$RULING_URL"'$' "$JGS" || fail "repair unset grants journals every removed value"
 [ "$(wc -l <"$JGS" | tr -d ' ')" = "2" ] || fail "unset grants journals one line per removed grant"
 GS_EMPTY="$T/unset-grants-empty.state"
 printf 'grant=plain\nbody_has=Recorded ruling: https://example.invalid/old\n' >"$GS_EMPTY"
 cp "$GS_EMPTY" "$T/unset-grants-empty.expected"
-bash "$TKT" "$GS_EMPTY" unset grants || fail "unset grants without grant keys is a safe no-op"
+bash "$TKT" --repair "$RULING_URL" "$GS_EMPTY" unset grants || fail "unset grants without grant keys is a safe no-op"
 cmp -s "$T/unset-grants-empty.expected" "$GS_EMPTY" || fail "unset grants without grant keys preserves state"
 [ ! -e "${GS_EMPTY%.state}.journal" ] || fail "unset grants without grant keys writes no journal"
 
@@ -94,7 +94,7 @@ grep -Fq 'head' "$T/err-unset-gate.txt" || fail "unset of a non-head key names h
 cmp -s "$T/unset-non-head.expected" "$NGS" || fail "rejected unset leaves the state file byte-identical"
 [ ! -e "${NGS%.state}.journal" ] || fail "rejected unset leaves the journal untouched"
 cp "$JUS" "$T/unset.journal.expected"
-bash "$TKT" "$US" unset head 2>"$T/err-unset-absent.txt" && fail "unset of an absent head exits non-zero"
+bash "$TKT" --repair "$RULING_URL" "$US" unset head 2>"$T/err-unset-absent.txt" && fail "unset of an absent head exits non-zero"
 [ "$?" = "2" ] || fail "unset of an absent head exits 2"
 grep -Fq 'head' "$T/err-unset-absent.txt" || fail "unset of an absent head names head"
 cmp -s "$T/unset.expected" "$US" || fail "unset of an absent head leaves the state file unchanged"
@@ -184,16 +184,19 @@ bash "$TKT" "$HS" set head abc1234 2>"$T/err-short-head.txt" && fail "set head w
 grep -q 'head' "$T/err-short-head.txt" || fail "a short head names the key"
 [ ! -e "$HS" ] || fail "a rejected short head writes nothing"
 FULL=0123456789abcdef0123456789abcdef01234567
-bash "$TKT" "$HS" set head "$FULL" || fail "set head with a full SHA exits 0"
+bash "$TKT" --repair "$RULING_URL" "$HS" set head "$FULL" || fail "set head with a full SHA exits 0"
 [ "$(bash "$TKT" "$HS" get head)" = "$FULL" ] || fail "get returns the stored full head"
 JH="${HS%.state}.journal"
 grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z head <none> -> '"$FULL"'$' "$JH" \
   || fail "setting an unset head journals the move from <none>"
 HEAD_MOVES="$(wc -l <"$JH" | tr -d ' ')"
-bash "$TKT" "$HS" set head "$FULL" || fail "setting the same head exits 0"
-[ "$(wc -l <"$JH" | tr -d ' ')" = "$HEAD_MOVES" ] || fail "setting the same head writes no journal line"
+bash "$TKT" --repair "$RULING_URL" "$HS" set head "$FULL" || fail "setting the same head exits 0"
+[ "$(wc -l <"$JH" | tr -d ' ')" = "$((HEAD_MOVES + 1))" ] || fail "repairing the same head still journals the repair"
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z repair head '"$FULL"' -> '"$FULL"' by '"$RULING_URL"'$' "$JH" \
+  || fail "repairing an unchanged head records the repair URL"
+HEAD_MOVES="$(wc -l <"$JH" | tr -d ' ')"
 NEXT=1123456789abcdef0123456789abcdef01234567
-bash "$TKT" "$HS" set head "$NEXT" || fail "changing head exits 0"
+bash "$TKT" --repair "$RULING_URL" "$HS" set head "$NEXT" || fail "changing head exits 0"
 grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z head '"$FULL"' -> '"$NEXT"'$' "$JH" \
   || fail "changing head journals the previous and new values"
 HEAD_MOVES="$(wc -l <"$JH" | tr -d ' ')"
@@ -646,7 +649,14 @@ fi
 # A round grant lives in state and the journal, not in a PR-body requirement.
 source "$SCRIPT_DIR/../bin/lib/ruling-comment.sh"
 GRANT_STATE="$T/round-grant.state"
-grant_state_call() { bash "$TKT" "$GRANT_STATE" "$@"; }
+grant_state_call() {
+  if [ "${1:-}" = set ]; then
+    case "${2:-}" in
+      grant.*) printf '%s=%s\n' "$2" "$3" >>"$GRANT_STATE"; return ;;
+    esac
+  fi
+  bash "$TKT" "$GRANT_STATE" "$@"
+}
 record_round_grant 717 'https://example.invalid/ruling' 3 grant_state_call || fail "record round grant"
 [ "$(bash "$TKT" "$GRANT_STATE" get grant.3)" = '717 https://example.invalid/ruling' ] \
   || fail "round grant is recorded in state"
