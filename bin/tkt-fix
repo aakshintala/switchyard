@@ -182,6 +182,20 @@ close_slot() {
   if [ "$1" -gt "$cur" ]; then t set fixslot "$1"; fi
 }
 
+# slot_verified K: true when a verify was dispatched for a round that fix<K>
+# produced. The verify runs only after that slot's job finished and its gate
+# passed, so a STOP-LIST, cancelled, errored, STALLED or BLOCKED slot never
+# records one. The verify keys are round-indexed, so scan every round.
+slot_verified() {
+  local r=1 last
+  last="$(t get round 2>/dev/null || printf '0')"; case "$last" in ''|*[!0-9]*) last=0;; esac
+  while [ "$r" -le "$last" ]; do
+    [ "$(t get "fix_round.$r.verify_slot" 2>/dev/null || true)" = "fix$1" ] && return 0
+    r=$((r + 1))
+  done
+  return 1
+}
+
 # chain_owned K PRHEAD ACTUAL: prove that fix<K>..fix1 records account for
 # every head transition back to the PR head. Superseded records resolve each
 # slot's current id; resumedFrom links preserve earlier attempts in that slot.
@@ -1821,7 +1835,7 @@ if [ "$recover_unpushed" -eq 0 ]; then
       while [ "$stale_scan" -lt "$knum" ]; do
         earlier_findings="$(t get "fix_round.$stale_scan.findings" 2>/dev/null || true)"
         if [ -n "$earlier_findings" ] && [ -r "$earlier_findings" ] \
-          && cmp -s "$findings" "$earlier_findings"; then
+          && slot_verified "$stale_scan" && cmp -s "$findings" "$earlier_findings"; then
           stale_round="$stale_scan"
           break
         fi

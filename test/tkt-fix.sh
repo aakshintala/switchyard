@@ -933,6 +933,8 @@ seed_prior_findings() {
   bash "$TKT_STATE" "$S" set round 1 >/dev/null || fail "seed prior findings round"
   bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null || fail "seed prior findings slot"
   bash "$TKT_STATE" "$S" set fix_round.1.findings "$ROUND1_FINDINGS" >/dev/null || fail "record prior findings"
+  # A verify ran on slot fix1, so its job finished and its findings were acted on.
+  bash "$TKT_STATE" "$S" set fix_round.1.verify_slot fix1 >/dev/null || fail "record prior verified slot"
 }
 
 expect_findings_stale_refusal() {
@@ -1511,6 +1513,19 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
 grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-different did not dispatch: $out"
 expect_slot fix2
 cmp -s "$CDIR/findings.md" "$T/job-findings.md" || fail "findings-stale-different dispatched the wrong findings file"
+fi
+
+if want findings-stale-unverified; then
+setup_case findings-stale-unverified
+seed_prior_findings same
+# The slot's job never finished (STOP-LIST, cancelled, errored, STALLED or
+# BLOCKED): its findings were recorded but never verified, so resending is correct.
+bash "$TKT_STATE" "$S" set fix_round.1.verify_slot "" >/dev/null || fail "unverify prior slot"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "findings-stale-unverified exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'FINDINGS-STALE' <<<"$out" && fail "findings-stale-unverified refused an unverified slot: $out"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-unverified did not dispatch: $out"
+expect_slot fix2
 fi
 
 if want no-p-round-findings; then
