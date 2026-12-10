@@ -2570,26 +2570,26 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "collect wi
 [ -r "$(bash "$TKT_STATE" "$S" get fix_round.4.findings)" ] || fail "collect without grant did not promote staged findings"
 fi
 
-if want round-open-stale-grant-hint; then
-setup_case round-open-stale-grant-hint
+if want round-open-stale-grant-replaced; then
+setup_case round-open-stale-grant-replaced
 bash "$TKT_STATE" "$S" set round 3 >/dev/null
+drop_state_key verdict_at
+printf '2026-11-13T00:00:00Z tkt-verify FIX-OK reviewed=head\n' >"${S%.state}.journal"
 bash "$TKT_STATE" "$S" set grant.4 '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' >/dev/null
 write_ruling_comment 935 'grants: round 4' 529 OWNER '2026-11-12T00:00:00Z'
 write_ruling_comment 936 'grants: round 4'
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 936 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = 2 ] || fail "stale round-open grant hint exited $run_rc, want 2: $out"
-grep -Fq 'TKT tkt-fix RULING-REFUSED reason=round-open comment=936' <<<"$out" \
-  || fail "stale round-open grant hint did not retain round-open refusal: $out"
-grep -Fq 'post a fresh ruling comment with `grants: round 4`' <<<"$out" \
-  || fail "stale round-open grant hint did not direct the user to a fresh grant: $out"
-! grep -Fq 'or rerun with --ruling 935' <<<"$out" \
-  || fail "stale round-open grant hint recommended its stale grant: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "round-open stale hint changed round"
-! grep -q '^job|' "$T/calls.log" || fail "round-open stale hint dispatched tkt-job"
+[ "$run_rc" = 0 ] || fail "stale round-open grant replacement exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "stale round-open grant replacement did not dispatch: $out"
+expect_slot fix5
+[ "$(bash "$TKT_STATE" "$S" get grant.4)" = '936 https://github.com/switchyard/switchyard/issues/529#issuecomment-936' ] \
+  || fail "stale round-open grant was not replaced: $(bash "$TKT_STATE" "$S" get grant.4)"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.5.grant)" = 936 ] \
+  || fail "stale round-open replacement did not bind the new grant to fix5"
 fi
 
 mkdir -p "$TMPDIR/review-pr"
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-hint|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-replaced|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
@@ -5781,12 +5781,13 @@ if want roundgrant-round-open; then
 setup_case roundgrant-round-open
 bash "$TKT_STATE" "$S" set round 3 >/dev/null
 bash "$TKT_STATE" "$S" set grant.4 '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' >/dev/null
+write_ruling_comment 935 'grants: round 4' 529 OWNER '2026-11-13T00:00:01Z'
 write_ruling_comment 936 'grants: round 4'
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 936 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 2 ] || fail "roundgrant-round-open exited $run_rc, want 2: $out $(cat "$T/stderr")"
 grep -Fq 'TKT tkt-fix RULING-REFUSED reason=round-open comment=936' <<<"$out" || fail "roundgrant-round-open was not refused as round-open: $out"
-grep -Fq 'round 4 is still open under grant.4 (935), but that grant predates verdict_at (2026-11-13T00:00:00Z); post a fresh ruling comment with `grants: round 4` and retry with --ruling <new comment id>' <<<"$out" \
-  || fail "roundgrant-round-open stale-grant hint is missing: $out"
+grep -Fq 'round 4 is still open under grant.4 (935); resume the blocked fix job' <<<"$out" \
+  || fail "roundgrant-round-open omitted its open-grant hint: $out"
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-round-open dispatched a fix job"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-round-open changed round"
 [ "$(bash "$TKT_STATE" "$S" get grant.4)" = '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' ] || fail "roundgrant-round-open changed grant.4"

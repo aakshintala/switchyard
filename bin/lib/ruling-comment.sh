@@ -125,13 +125,11 @@ check_round_grant() {
       fi
       rm -f "$existing_comment_json" "$existing_comment_error"
     fi
-    ruling_comment_failure=round-open
-    if [ "$stale_grant" -eq 1 ]; then
-      ruling_comment_hint="round $next_round is still open under grant.$next_round ($existing_grant_id), but that grant predates verdict_at ($verdict_at); post a fresh ruling comment with \`grants: round $next_round\` and retry with --ruling <new comment id>"
-    else
+    if [ "$stale_grant" -ne 1 ]; then
+      ruling_comment_failure=round-open
       ruling_comment_hint="round $next_round is still open under grant.$next_round ($existing_grant_id); resume the blocked fix job with tkt-fix <state> --verify --resume <job id> --prompt <file>, or rerun with --ruling $existing_grant_id"
+      return 1
     fi
-    return 1
   fi
 
   created_at="$(jq -r 'if (.created_at | type) == "string" then .created_at else "" end' "$comment_json" 2>/dev/null || true)"
