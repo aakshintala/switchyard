@@ -95,20 +95,25 @@ pub(crate) fn spawn(spec: &JobSpec) -> Spawned {
         Err(message) => return super::spawn_failed(&message),
     };
     // A supervisor started by `delegate run` has its launcher as parent until the launcher
-    // exits. The hub walks this process's ancestors and refuses an unreadable one, so wait
-    // for the reparent first (#2503). Without the variable, nothing waits.
-    if let Some(launcher) = std::env::var("DELEGATE_LAUNCHER_PID")
+    // exits, and the launcher waits for the first job record, which `dispatch` writes after
+    // `spawn` returns. The hub walks this process's ancestors and refuses an unreadable one,
+    // so the drive closure waits for the reparent (#2503). Waiting here would deadlock.
+    let launcher = std::env::var("DELEGATE_LAUNCHER_PID")
         .ok()
-        .and_then(|pid| pid.parse::<u32>().ok())
-    {
-        wait_for_reparent(
-            launcher,
-            || unsafe { libc::getppid() } as u32,
-            std::time::Duration::from_secs(5),
-            std::time::Duration::from_millis(10),
-        );
-    }
+        .and_then(|pid| pid.parse::<u32>().ok());
     let hub::HubRun { control, drive } = hub::spawn_turn(request, socket);
+    let drive: Box<dyn FnOnce(super::EventFn<'_>) -> BackendResult + Send> = match launcher {
+        Some(launcher) => Box::new(move |on| {
+            wait_for_reparent(
+                launcher,
+                || unsafe { libc::getppid() } as u32,
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_millis(10),
+            );
+            drive(on)
+        }),
+        None => drive,
+    };
     Spawned {
         process_group: None,
         kill: Box::new(move || control.kill()),
@@ -1759,6 +1764,24 @@ mod tests {
         );
         let out = crate::finalize::finalize_run(&res, &finalize_ctx());
         assert_eq!(out.status, crate::types::RunStatus::DoneWithConcerns);
+    }
+
+    #[test]
+    fn spawn_returns_before_the_reparent_wait() {
+        let _lock = crate::test_env::lock();
+        let dir = crate::backends::TempDir::new("cdm-fiber-reparent");
+        let _home = crate::test_env::EnvGuard::set("FIBER_HOME", dir.to_str().unwrap());
+        let launcher = unsafe { libc::getppid() }.to_string();
+        let _pid = crate::test_env::EnvGuard::set("DELEGATE_LAUNCHER_PID", &launcher);
+        let spec = staged_spec(
+            "fiber/opencode-go/muse-spark-1.3-contributor",
+            None,
+            "hi",
+            "/tmp",
+        );
+        let start = std::time::Instant::now();
+        let _spawned = spawn(&spec);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
