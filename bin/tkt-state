@@ -191,8 +191,7 @@ check_write_authority() {
       stop_provenance_refusal
     fi
     if [ -n "${DELEGATE_JOB_ID:-}" ]; then
-      (tkt_refuse_inside_delegate tkt-state)
-      stop_provenance_refusal
+      (tkt_refuse_inside_delegate tkt-state) || stop_provenance_refusal
     fi
     if repair_url_is_grant; then
       echo 'tkt-state: refusing to cite a grant as a repair: a grant authorises a round, not a provenance write' >&2
