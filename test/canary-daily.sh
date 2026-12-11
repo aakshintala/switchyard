@@ -43,6 +43,11 @@ printf '{"harness":"%s","version":"test-version","task":"%s","bench":"2a169abadf
   "$harness" "$task" "$cap" "$score" "$run_dir" >"$run_dir/meta.json"
 printf '{"output_tail":"MISMATCH on 5 units\\ngrade: FAIL (verification)\\n"}\n{"text":"grade: FAIL (build)"}\n{"source":"print(\\"grade: FAIL (verification)\\")"}\n' >"$run_dir/agent.jsonl"
 printf '{"output_tail":"grade: FAIL (verification)\\n"}\n' >"$run_dir/wrapup.jsonl"
+# Reviewer usage: one stage_1 call in agent.jsonl and one stage_2 call in wrapup.jsonl.
+# The non-reviewer usage line and the non-JSON line must not count.
+printf '%s\n' '{"kind":"usage_recorded","payload":{"cost":0.0001,"model":"codex/gpt-6-luna","reviewer":{"action_id":"a_9","purpose":"stage_1"},"subscription":true,"tokens":{"cache_read":5,"cache_write":{},"input":100,"output":7}}}' \
+  'not json' '{"kind":"usage_recorded","payload":{"cost":0.0002,"model":"codex/gpt-6-luna","subscription":true,"tokens":{"cache_read":1000,"cache_write":{},"input":1000,"output":1000}}}' >>"$run_dir/agent.jsonl"
+printf '%s\n' '{"kind":"usage_recorded","payload":{"cost":0.0001,"model":"codex/gpt-6-luna","reviewer":{"action_id":"a_10","purpose":"stage_2"},"subscription":true,"tokens":{"cache_read":3,"cache_write":{},"input":40,"output":2}}}' >>"$run_dir/wrapup.jsonl"
 printf '{"seed":0}\n{"seed":1}\n{"seed":2}\n' >"$run_dir/tasks/$task/scores.jsonl"
 printf '== baseline grade\n'
 version=test-version
@@ -117,7 +122,11 @@ for row in rows:
     assert row["main_tokens"] == {"inp": 10, "cache": 20, "out": 30, "total": 60}
     assert row["wrapup_tokens"] == {"inp": 1, "cache": 2, "out": 3, "total": 6}
     assert all(type(value) is int for tokens in (row["main_tokens"], row["wrapup_tokens"]) for value in tokens.values())
-    assert row["reviewer_tokens"] is None and row["cost"] is None
+    expected_reviewer = {
+        "calls": 2, "inp": 140, "cache": 8, "out": 9, "total": 157,
+        "by_purpose": {"stage_1": 112, "stage_2": 45},
+    } if row["harness"] == "fiber" else None
+    assert row["reviewer_tokens"] == expected_reviewer and row["cost"] is None
     assert row["grades"] == 2 and row["failed_attempts"] == 3
     assert isinstance(row["run_dir"], str)
     assert (row["score"] is None) if row["harness"] == "fiber" else type(row["score"]) is float

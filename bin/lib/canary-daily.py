@@ -107,6 +107,39 @@ def failed_attempt_count(run_dir):
     return count
 
 
+def reviewer_tokens(run_dir):
+    # Reviewer calls are usage_recorded events tagged with a reviewer object.
+    totals = {"calls": 0, "inp": 0, "cache": 0, "out": 0, "total": 0, "by_purpose": {}}
+    for name in ("agent.jsonl", "wrapup.jsonl"):
+        path = Path(run_dir) / name
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            payload = event.get("payload") if isinstance(event, dict) else None
+            if not isinstance(payload, dict) or event.get("kind") != "usage_recorded":
+                continue
+            reviewer = payload.get("reviewer")
+            if not isinstance(reviewer, dict):
+                continue
+            tokens = payload.get("tokens") if isinstance(payload.get("tokens"), dict) else {}
+            inp = tokens.get("input") or 0
+            cache = tokens.get("cache_read") or 0
+            out = tokens.get("output") or 0
+            call_total = inp + cache + out
+            totals["calls"] += 1
+            totals["inp"] += inp
+            totals["cache"] += cache
+            totals["out"] += out
+            totals["total"] += call_total
+            purpose = reviewer.get("purpose")
+            totals["by_purpose"][purpose] = totals["by_purpose"].get(purpose, 0) + call_total
+    return totals
+
+
 def binary_sha(path):
     try:
         with open(os.path.realpath(path), "rb") as binary_file:
@@ -184,7 +217,7 @@ def make_row(canary_dir, run_date, host, harness, stdout_path):
             "restored": meta.get("restored"),
             "main_tokens": main_tokens,
             "wrapup_tokens": wrapup_tokens,
-            "reviewer_tokens": None,
+            "reviewer_tokens": reviewer_tokens(run_path) if harness == "fiber" else None,
             "cost": calculated_cost(canary_dir, main_tokens, wrapup_tokens),
             "wall_s": meta["wall_s"],
             "grades": passing_grades(stdout_path, run_dir, meta["task"]),
