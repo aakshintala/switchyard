@@ -34,6 +34,10 @@ model_known_lib="$(cd "$(dirname "$tkt_state_src")" && pwd)/lib/model-known.sh"
 if [ ! -r "$model_known_lib" ]; then echo "tkt-state: cannot read shared lib: $model_known_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$model_known_lib"
+job_refusal_lib="$tkt_state_bin/lib/job-refusal.sh"
+if [ ! -r "$job_refusal_lib" ]; then echo "tkt-state: cannot read shared lib: $job_refusal_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_refusal_lib"
 
 locked=0
 tmpfile=""
@@ -164,12 +168,33 @@ stop_provenance_refusal() {
   exit 2
 }
 
+# A grant line is grant.<n>=<id> <URL>; true when the repair URL is one of them.
+repair_url_is_grant() {
+  local line
+  local -a fields
+  [ -f "$state" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    if split_line "$line" && [[ "$prefix" == grant.* ]]; then
+      read -r -a fields <<<"$rest"
+      [ "${fields[1]:-}" = "$repair_url" ] && return 0
+    fi
+  done <"$state"
+  return 1
+}
+
 check_write_authority() {
   local key="$1"
   is_provenance_key "$key" || return 0
   if [ "$repair_given" -eq 1 ]; then
     if ! repair_url_is_valid "$repair_url"; then
       echo 'tkt-state: invalid repair URL; expected an https://github.com/<owner>/<repo>/(issues|pull)/<n>#issuecomment-<digits> comment' >&2
+      stop_provenance_refusal
+    fi
+    if [ -n "${DELEGATE_JOB_ID:-}" ]; then
+      (tkt_refuse_inside_delegate tkt-state) || stop_provenance_refusal
+    fi
+    if repair_url_is_grant; then
+      echo 'tkt-state: refusing to cite a grant as a repair: a grant authorises a round, not a provenance write' >&2
       stop_provenance_refusal
     fi
     repair_write=1

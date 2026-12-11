@@ -55,11 +55,50 @@ grep -Fq "repair head $OLD_HEAD -> $NEW_HEAD by $URL" "$JOURNAL"
 grep -Fq "repair fix_round.2.findings <none> -> new.md by $URL" "$JOURNAL"
 grep -Fq "repair grant.1 940 old-url -> <none> by $URL" "$JOURNAL"
 
+# A repair inside a delegate job is refused; plain reads and writes still work there.
+JOB_STATE="$T/job.state"
+JOB_JOURNAL="${JOB_STATE%.state}.journal"
+printf 'head=%s\nround=1\n' "$OLD_HEAD" >"$JOB_STATE"
+cp "$JOB_STATE" "$T/job-before.state"
+rc=0
+DELEGATE_JOB_ID=job-1 bash "$REAL_BIN/tkt-state" --repair "$URL" "$JOB_STATE" set head "$NEW_HEAD" >"$T/out" 2>"$T/err" || rc=$?
+[ "$rc" -eq 2 ] || { echo "tkt-state guard: repair inside a job returned $rc, want 2" >&2; exit 1; }
+grep -Fq 'refusing to run inside delegate job job-1' "$T/err" \
+  || { echo "tkt-state guard: repair inside a job omitted the job refusal: $(cat "$T/err")" >&2; exit 1; }
+grep -Fq 'stop: report this refusal to flywheel' "$T/err" \
+  || { echo "tkt-state guard: repair inside a job omitted the stop line: $(cat "$T/err")" >&2; exit 1; }
+cmp -s "$T/job-before.state" "$JOB_STATE" || { echo 'tkt-state guard: repair inside a job changed state' >&2; exit 1; }
+[ ! -e "$JOB_JOURNAL" ] || { echo 'tkt-state guard: repair inside a job changed the journal' >&2; exit 1; }
+[ "$(DELEGATE_JOB_ID=job-1 bash "$REAL_BIN/tkt-state" "$JOB_STATE" get round)" = 1 ] \
+  || { echo 'tkt-state guard: plain read inside a job failed' >&2; exit 1; }
+
+# A grant cited as a repair is refused; a grant authorises a round, not a provenance write.
+GRANT_STATE="$T/grant.state"
+GRANT_JOURNAL="${GRANT_STATE%.state}.journal"
+GRANT_URL='https://github.com/aakshintala/fiber/pull/5907#issuecomment-7607466041'
+printf 'head=%s\nround=1\ngrant.3=7607466041 %s\n' "$OLD_HEAD" "$GRANT_URL" >"$GRANT_STATE"
+cp "$GRANT_STATE" "$T/grant-before.state"
+rc=0
+bash "$REAL_BIN/tkt-state" --repair "$GRANT_URL" "$GRANT_STATE" set head "$NEW_HEAD" >"$T/out" 2>"$T/err" || rc=$?
+[ "$rc" -eq 2 ] || { echo "tkt-state guard: grant cited as repair returned $rc, want 2" >&2; exit 1; }
+grep -Fq 'a grant authorises a round, not a provenance write' "$T/err" \
+  || { echo "tkt-state guard: grant repair omitted the grant message: $(cat "$T/err")" >&2; exit 1; }
+grep -Fq 'stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...' "$T/err" \
+  || { echo 'tkt-state guard: grant repair omitted the refusal guidance' >&2; exit 1; }
+cmp -s "$T/grant-before.state" "$GRANT_STATE" || { echo 'tkt-state guard: grant repair changed state' >&2; exit 1; }
+[ ! -e "$GRANT_JOURNAL" ] || { echo 'tkt-state guard: grant repair changed the journal' >&2; exit 1; }
+
+# A different ruling comment outside a job still repairs and journals its URL.
+OTHER_URL='https://github.com/aakshintala/fiber/issues/5907#issuecomment-5907001'
+bash "$REAL_BIN/tkt-state" --repair "$OTHER_URL" "$GRANT_STATE" set head "$NEW_HEAD"
+[ "$(bash "$REAL_BIN/tkt-state" "$GRANT_STATE" get head)" = "$NEW_HEAD" ]
+grep -Fq "repair head $OLD_HEAD -> $NEW_HEAD by $OTHER_URL" "$GRANT_JOURNAL"
+
 # Internal pack scripts pass without --repair only when their real script path
 # is in the same real bin directory as the tkt-state they invoke.
 mkdir -p "$T/bin/lib"
 cp "$REAL_BIN/tkt-state" "$T/bin/"
-cp "$REAL_BIN/lib/env-words.sh" "$REAL_BIN/lib/model-known.sh" "$REAL_BIN/lib/namebase.sh" "$T/bin/lib/"
+cp "$REAL_BIN/lib/env-words.sh" "$REAL_BIN/lib/model-known.sh" "$REAL_BIN/lib/namebase.sh" "$REAL_BIN/lib/job-refusal.sh" "$T/bin/lib/"
 cat >"$T/bin/tkt-trusted-writer" <<'EOF'
 #!/usr/bin/env bash
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -72,5 +111,10 @@ bash "$T/bin/tkt-trusted-writer" "$TRUSTED_STATE" set round 2
 [ "$(bash "$T/bin/tkt-state" "$TRUSTED_STATE" get round)" = 2 ] \
   || { echo 'tkt-state guard: same-bin tkt-* parent was refused' >&2; exit 1; }
 [ ! -e "$TRUSTED_STATE.journal" ] || { echo 'tkt-state guard: internal write unexpectedly used repair journal format' >&2; exit 1; }
+
+# A plain write from a tkt-* parent still works with DELEGATE_JOB_ID set.
+DELEGATE_JOB_ID=job-1 bash "$T/bin/tkt-trusted-writer" "$TRUSTED_STATE" set round 3
+[ "$(bash "$T/bin/tkt-state" "$TRUSTED_STATE" get round)" = 3 ] \
+  || { echo 'tkt-state guard: tool-parented write inside a job was refused' >&2; exit 1; }
 
 echo 'tkt-state guard: ok'
