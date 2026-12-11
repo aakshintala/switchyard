@@ -30,7 +30,7 @@ usage() {
 
 [ $# -ge 2 ] || usage
 state="$1"; shift
-verify_only=0; verify=0; check_mode=0; findings=""; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
+verify_only=0; verify=0; check_mode=0; findings=""; findings_explicit=0; since=""; resume=""; prompt=""; fixmodel=""; verifymodel=""; collect_verify_job=""; collect_fix_job=""
 ruling_requested=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
     --verify-only) verify_only=1; shift ;;
     --check) check_mode=1; shift ;;
     --no-body) shift ;;
-    --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; shift 2 ;;
+    --findings) [ $# -ge 2 ] && [ -n "$2" ] || usage; findings="$2"; findings_explicit=1; shift 2 ;;
     --ruling) [ $# -ge 2 ] && [ -n "$2" ] || usage; ruling_requested+=("$2"); shift 2 ;;
     --since) [ $# -ge 2 ] && [ -n "$2" ] || usage; since="$2"; shift 2 ;;
     --resume) [ $# -ge 2 ] && [ -n "$2" ] || usage; resume="$2"; shift 2 ;;
@@ -180,6 +180,20 @@ t() { "$tkt_state" "$tkt_state_file" "$@"; }
 close_slot() {
   cur="$(t get fixslot 2>/dev/null || printf '0')"; case "$cur" in ''|*[!0-9]*) cur=0;; esac
   if [ "$1" -gt "$cur" ]; then t set fixslot "$1"; fi
+}
+
+# slot_verified K: true when a verify was dispatched for a round that fix<K>
+# produced. The verify runs only after that slot's job finished and its gate
+# passed, so a STOP-LIST, cancelled, errored, STALLED or BLOCKED slot never
+# records one. The verify keys are round-indexed, so scan every round.
+slot_verified() {
+  local r=1 last
+  last="$(t get round 2>/dev/null || printf '0')"; case "$last" in ''|*[!0-9]*) last=0;; esac
+  while [ "$r" -le "$last" ]; do
+    [ "$(t get "fix_round.$r.verify_slot" 2>/dev/null || true)" = "fix$1" ] && return 0
+    r=$((r + 1))
+  done
+  return 1
 }
 
 # chain_owned K PRHEAD ACTUAL: prove that fix<K>..fix1 records account for
@@ -1120,7 +1134,6 @@ if [ -z "$resume" ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ]
     "no column-0 P1-P3 finding rows in $findings" \
     "for a verify-only run, use: tkt-verify $state --findings $findings"
 fi
-
 pass() {
   tool="$1"; output="$2"; ec="$3"; stderr_file="${4:-}"
   first="$(head -n 1 "$output")"; rest="$(tail -n +2 "$output")"
@@ -1307,20 +1320,24 @@ repair_ruling_is_spent_grant() {
 }
 
 verify_round_coverage() {
-  local round_list_file="$1" unaccounted_file="$2" commits commit owner limit n round_start round_head round_findings
+  local round_list_file="$1" unaccounted_file="$2" probe_only="${3:-0}" commits commit owner limit n round_start round_head round_findings
   local sha_list missing_rounds repair_command state_arg since_arg path_arg first_round_start first_round_commit concrete_start any_round_start
   local replacement_path replacement_index repair_resume repair_prompt repair_prompt_arg repair_resume_arg repair_resume_args verify_command repair_note_rounds ruling_id
   local -a repair_notes=()
   repair_note_rounds="," # comma-delimited round numbers
   : >"$round_list_file"; : >"$unaccounted_file"
   if ! git -C "$worktree" merge-base --is-ancestor "$verify_since" "$new_head" 2>/dev/null; then
+    [ "$probe_only" -eq 1 ] && return 2
     emit "SINCE-NOT-ANCESTOR since=$verify_since head=$new_head" 1 \
       "branch history was rewritten after the review, so scoped-verify rounds cannot be mapped" \
       "route: no tool re-reviews a rewritten history yet (#1781); stop and ask the steward. Never set reviewed by hand"
   fi
   # First parent only: main's commits are not branch fix work. Clean automatic
   # merges from origin/main need no round ownership; manual merges do.
-  commits="$(git -C "$worktree" rev-list --first-parent --reverse "$verify_since..$new_head")" || emit "FINDINGS-SCOPE-ERROR" 1 "cannot enumerate commits in $verify_since..$new_head"
+  commits="$(git -C "$worktree" rev-list --first-parent --reverse "$verify_since..$new_head")" || {
+    [ "$probe_only" -eq 1 ] && return 2
+    emit "FINDINGS-SCOPE-ERROR" 1 "cannot enumerate commits in $verify_since..$new_head"
+  }
   limit="$fixslot"; [ "$knum" -le "$limit" ] || limit="$knum"
   for commit in $commits; do
     owner=""
@@ -1364,6 +1381,7 @@ verify_round_coverage() {
     fi
   done
   if [ -s "$unaccounted_file" ]; then
+    [ "$probe_only" -eq 1 ] && return 1
     sha_list="$(awk '{print $1}' "$unaccounted_file" | paste -sd, -)"
     missing_rounds="$(awk '$2 != "unknown" {print $2}' "$unaccounted_file" | sort -nu | paste -sd, -)"
     state_arg="$(printf '%q' "$state")"; since_arg="$(printf '%q' "$verify_since")"
@@ -1457,6 +1475,7 @@ verify_round_coverage() {
       ${repair_notes[@]+"${repair_notes[@]}"} \
       "repair command: $repair_command"
   fi
+  return 0
 }
 
 if [ -n "$collect_verify_job" ]; then
@@ -1806,6 +1825,40 @@ if [ "$recover_unpushed" -eq 0 ]; then
         rm -f "$dispatch_findings"
         echo "tkt-fix: cannot build combined findings and prompt: $dispatch_findings" >&2
         exit 2
+      fi
+    fi
+    if [ -z "$resume" ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] \
+      && [ "$verify_only" -eq 0 ] && [ "$recover_unpushed" -ne 1 ] \
+      && [ "$findings_explicit" -eq 0 ] && [ "$knum" -gt 1 ]; then
+      stale_round=""
+      stale_scan=1
+      while [ "$stale_scan" -lt "$knum" ]; do
+        earlier_findings="$(t get "fix_round.$stale_scan.findings" 2>/dev/null || true)"
+        if [ -n "$earlier_findings" ] && [ -r "$earlier_findings" ] \
+          && slot_verified "$stale_scan" && cmp -s "$findings" "$earlier_findings"; then
+          stale_round="$stale_scan"
+          break
+        fi
+        stale_scan=$((stale_scan + 1))
+      done
+      if [ -n "$stale_round" ]; then
+        new_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" \
+          || emit "FINDINGS-SCOPE-ERROR" 1 "cannot read worktree HEAD before checking findings integrity"
+        if [ "$check_mode" -eq 1 ]; then
+          verify_round_coverage "$tmp/pre-dispatch-rounds" "$tmp/pre-dispatch-unaccounted"
+        else
+          coverage_probe_rc=0
+          verify_round_coverage "$tmp/pre-dispatch-rounds" "$tmp/pre-dispatch-unaccounted" 1 || coverage_probe_rc=$?
+          if [ "$coverage_probe_rc" -eq 1 ]; then
+            # Let the existing post-dispatch refusal print its job-specific repair route.
+            stale_round=""
+          elif [ "$coverage_probe_rc" -ne 0 ]; then
+            verify_round_coverage "$tmp/pre-dispatch-rounds" "$tmp/pre-dispatch-unaccounted"
+          fi
+        fi
+        [ -z "$stale_round" ] || emit "FINDINGS-STALE file=$findings round=$stale_round" 2 \
+          "state findings are byte-identical to fix_round.$stale_round.findings" \
+          "pass --findings <file> holding this round's findings, with a CI failure as a row (review-loop SKILL.md:95)"
       fi
     fi
     stage_round_findings

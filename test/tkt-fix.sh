@@ -922,6 +922,31 @@ expect_findings_empty_refusal() {
   ! grep -q '^job|' "$T/calls.log" || fail "$name started a delegate job: $(cat "$T/calls.log")"
 }
 
+seed_prior_findings() {
+  local contents="${1:-same}"
+  ROUND1_FINDINGS="$CDIR/prior-findings.md"
+  if [ "$contents" = same ]; then
+    cp "$CDIR/findings.md" "$ROUND1_FINDINGS" || fail "copy prior findings"
+  else
+    printf 'P1 prior.txt:1 — prior round finding\n' >"$ROUND1_FINDINGS"
+  fi
+  bash "$TKT_STATE" "$S" set round 1 >/dev/null || fail "seed prior findings round"
+  bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null || fail "seed prior findings slot"
+  bash "$TKT_STATE" "$S" set fix_round.1.findings "$ROUND1_FINDINGS" >/dev/null || fail "record prior findings"
+  # A verify ran on slot fix1, so its job finished and its findings were acted on.
+  bash "$TKT_STATE" "$S" set fix_round.1.verify_slot fix1 >/dev/null || fail "record prior verified slot"
+}
+
+expect_findings_stale_refusal() {
+  local name="$1" path="$2" out="$3" rc="$4"
+  [ "$rc" = 2 ] || fail "$name exited $rc, want 2: $out $(cat "$T/stderr")"
+  grep -Fq "TKT tkt-fix FINDINGS-STALE file=$path round=1" <<<"$out" || fail "$name missing FINDINGS-STALE verdict: $out"
+  grep -Fq 'pass --findings <file> holding this round' <<<"$out" || fail "$name omitted the explicit findings remedy: $out"
+  [ "$(bash "$TKT_STATE" "$S" get fixslot)" = 1 ] || fail "$name changed fixslot"
+  [ -z "$(bash "$TKT_STATE" "$S" get job.fix2 2>/dev/null || true)" ] || fail "$name recorded a fix2 job"
+  ! grep -q '^job|' "$T/calls.log" || fail "$name started a delegate job: $(cat "$T/calls.log")"
+}
+
 run_ruling_refutes_row() {
   local name="$1" row="$2" prefix="$3" ruling_issue="${4:-$(bash "$TKT_STATE" "$S" get issue)}" run_rc=0 out history
   setup_case "$name"
@@ -1461,6 +1486,46 @@ write_ruling_comment 99 'grants: round 3' "$issue" OWNER '2026-11-14T00:00:00Z'
 before_fixslot="$(bash "$TKT_STATE" "$S" get fixslot 2>/dev/null || true)"
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 99 2>"$T/stderr")" || run_rc=$?
 expect_findings_empty_refusal findings-empty-state-ruling "$EMPTY_FINDINGS" "$out" "$run_rc" "$before_fixslot"
+fi
+
+if want findings-stale-state; then
+setup_case findings-stale-state
+seed_prior_findings same
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+expect_findings_stale_refusal findings-stale-state "$CDIR/findings.md" "$out" "$run_rc"
+fi
+
+if want findings-stale-explicit; then
+setup_case findings-stale-explicit
+seed_prior_findings same
+run_rc=0; out="$(bash "$TKT" "$S" --verify --findings "$CDIR/findings.md" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "findings-stale-explicit exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-explicit did not complete its dispatch: $out"
+expect_slot fix2
+cmp -s "$CDIR/findings.md" "$T/job-findings.md" || fail "findings-stale-explicit did not dispatch the explicit findings file"
+fi
+
+if want findings-stale-different; then
+setup_case findings-stale-different
+seed_prior_findings different
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "findings-stale-different exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-different did not dispatch: $out"
+expect_slot fix2
+cmp -s "$CDIR/findings.md" "$T/job-findings.md" || fail "findings-stale-different dispatched the wrong findings file"
+fi
+
+if want findings-stale-unverified; then
+setup_case findings-stale-unverified
+seed_prior_findings same
+# The slot's job never finished (STOP-LIST, cancelled, errored, STALLED or
+# BLOCKED): its findings were recorded but never verified, so resending is correct.
+bash "$TKT_STATE" "$S" set fix_round.1.verify_slot "" >/dev/null || fail "unverify prior slot"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] || fail "findings-stale-unverified exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'FINDINGS-STALE' <<<"$out" && fail "findings-stale-unverified refused an unverified slot: $out"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "findings-stale-unverified did not dispatch: $out"
+expect_slot fix2
 fi
 
 if want no-p-round-findings; then
@@ -2520,26 +2585,26 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "collect wi
 [ -r "$(bash "$TKT_STATE" "$S" get fix_round.4.findings)" ] || fail "collect without grant did not promote staged findings"
 fi
 
-if want round-open-stale-grant-hint; then
-setup_case round-open-stale-grant-hint
+if want round-open-stale-grant-replaced; then
+setup_case round-open-stale-grant-replaced
 bash "$TKT_STATE" "$S" set round 3 >/dev/null
+drop_state_key verdict_at
+printf '2026-11-13T00:00:00Z tkt-verify FIX-OK reviewed=head\n' >"${S%.state}.journal"
 bash "$TKT_STATE" "$S" set grant.4 '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' >/dev/null
 write_ruling_comment 935 'grants: round 4' 529 OWNER '2026-11-12T00:00:00Z'
 write_ruling_comment 936 'grants: round 4'
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 936 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = 2 ] || fail "stale round-open grant hint exited $run_rc, want 2: $out"
-grep -Fq 'TKT tkt-fix RULING-REFUSED reason=round-open comment=936' <<<"$out" \
-  || fail "stale round-open grant hint did not retain round-open refusal: $out"
-grep -Fq 'post a fresh ruling comment with `grants: round 4`' <<<"$out" \
-  || fail "stale round-open grant hint did not direct the user to a fresh grant: $out"
-! grep -Fq 'or rerun with --ruling 935' <<<"$out" \
-  || fail "stale round-open grant hint recommended its stale grant: $out"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "round-open stale hint changed round"
-! grep -q '^job|' "$T/calls.log" || fail "round-open stale hint dispatched tkt-job"
+[ "$run_rc" = 0 ] || fail "stale round-open grant replacement exited $run_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix FIX-OK' <<<"$out" || fail "stale round-open grant replacement did not dispatch: $out"
+expect_slot fix5
+[ "$(bash "$TKT_STATE" "$S" get grant.4)" = '936 https://github.com/switchyard/switchyard/issues/529#issuecomment-936' ] \
+  || fail "stale round-open grant was not replaced: $(bash "$TKT_STATE" "$S" get grant.4)"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.5.grant)" = 936 ] \
+  || fail "stale round-open replacement did not bind the new grant to fix5"
 fi
 
 mkdir -p "$TMPDIR/review-pr"
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-hint|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-replaced|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
@@ -5731,12 +5796,13 @@ if want roundgrant-round-open; then
 setup_case roundgrant-round-open
 bash "$TKT_STATE" "$S" set round 3 >/dev/null
 bash "$TKT_STATE" "$S" set grant.4 '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' >/dev/null
+write_ruling_comment 935 'grants: round 4' 529 OWNER '2026-11-13T00:00:01Z'
 write_ruling_comment 936 'grants: round 4'
 run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 936 2>"$T/stderr")" || run_rc=$?
 [ "$run_rc" = 2 ] || fail "roundgrant-round-open exited $run_rc, want 2: $out $(cat "$T/stderr")"
 grep -Fq 'TKT tkt-fix RULING-REFUSED reason=round-open comment=936' <<<"$out" || fail "roundgrant-round-open was not refused as round-open: $out"
-grep -Fq 'round 4 is still open under grant.4 (935), but that grant predates verdict_at (2026-11-13T00:00:00Z); post a fresh ruling comment with `grants: round 4` and retry with --ruling <new comment id>' <<<"$out" \
-  || fail "roundgrant-round-open stale-grant hint is missing: $out"
+grep -Fq 'round 4 is still open under grant.4 (935); resume the blocked fix job' <<<"$out" \
+  || fail "roundgrant-round-open omitted its open-grant hint: $out"
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-round-open dispatched a fix job"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-round-open changed round"
 [ "$(bash "$TKT_STATE" "$S" get grant.4)" = '935 https://github.com/switchyard/switchyard/issues/529#issuecomment-935' ] || fail "roundgrant-round-open changed grant.4"
@@ -6049,6 +6115,10 @@ setup_case check-findings-empty
 : >"$CDIR/empty-findings.md"
 bash "$TKT_STATE" "$S" set findings "$CDIR/empty-findings.md" >/dev/null || fail "seed check FINDINGS-EMPTY"
 assert_fix_check_pair check-findings-empty --verify
+
+setup_case check-findings-stale
+seed_prior_findings same
+assert_fix_check_pair check-findings-stale --verify
 
 setup_case check-success
 bash "$TKT_STATE" "$S" set fix_round.1.start "$OLD" >/dev/null || fail "seed check round start"
