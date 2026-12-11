@@ -30,12 +30,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            args_with_model_ruling(&["resume", "id", "--model", "claude-sonnet-5-5"]),
+            args_with_model_ruling(&["resume", "id", "--model", "claude-sonnet-5"]),
             [
                 "resume",
                 "id",
                 "--model",
-                "claude-sonnet-5-5",
+                "claude-sonnet-5",
                 "--model-ruling",
                 TEST_MODEL_RULING
             ]

@@ -250,11 +250,14 @@ fn models_lists_every_row_with_default_marked() {
     );
     let sonnet = stdout
         .lines()
-        .find(|line| line.contains("claude-sonnet-5-5"))
+        .find(|line| {
+            line.split_whitespace()
+                .any(|word| word == "claude-sonnet-5")
+        })
         .unwrap();
     assert!(
         !sonnet.split_whitespace().any(|column| column == "yes"),
-        "Sonnet needs a ruling: {sonnet}"
+        "Sonnet 5 needs a ruling: {sonnet}"
     );
     let composer = stdout
         .lines()
