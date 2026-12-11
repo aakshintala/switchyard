@@ -65,7 +65,9 @@ elif [ -n "$collect_fix_job" ]; then
   [ -z "$resume" ] && [ -z "$prompt" ] && [ -z "$fixmodel" ] && [ -z "$findings" ] || usage
   [ "$verify" -eq 1 ] || usage
 else
-  [ "$verify" -eq 1 ] || usage
+  # --check alone is the dry run of the next step, exactly as --verify --check.
+  [ "$verify" -eq 1 ] || [ "$check_mode" -eq 1 ] || usage
+  verify=1
 fi
 
 script_path="$0"
@@ -316,6 +318,33 @@ slot_owner() {
   return 0
 }
 
+# fix_slot_abandoned SLOT JOB: true when JOB's last verdict in SLOT's dispatch
+# is GATE-FAIL and tkt-fix already discarded that slot's round findings.
+fix_slot_abandoned() {
+  local k="${1#fix}" verdict
+  [ -z "$(t get "fix_round.$k.findings" 2>/dev/null || true)" ] || return 1
+  verdict="$(awk -v s="slot=$1" -v i="id=$2" -v k="fix$k" '
+    $2 == "fix" && $3 == "round" && $4 == "findings" && $5 == "discard" && $6 == k { discarded = 1 }
+    $2 == "tkt-job" && $3 == "dispatch" && $4 == s && $5 == i { dispatched = 1; last = "" }
+    dispatched && $2 == "tkt-job" && $3 != "dispatch" && $3 != "gate" { last = $3 }
+    END { if (discarded && dispatched && last == "GATE-FAIL") print "yes" }' \
+    "${state%.state}.journal" 2>/dev/null || true)"
+  [ "$verdict" = yes ]
+}
+
+# abandon_fix_slot SLOT JOB: close an abandoned slot as if it had never run.
+# fixslot stays put, so the next fresh dispatch computes the same slot again.
+abandon_fix_slot() {
+  local key
+  t set "job.$1" "" || return 1
+  t set "job.$1.prompt" "" || return 1
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    t set "$key" "" || return 1
+  done < <(sed -n "s/^\(fix_round\.${1#fix}\.[^=]*\)=.*/\1/p" "$tkt_state_file")
+  t journal "abandoned slot $1 job=$2"
+}
+
 # blocked_tree_adoptable ID: prove a BLOCKED complete-tree job owns a closed
 # slot and that its exact pushed diff is the tree recorded by the job.
 blocked_tree_adoptable() {
@@ -452,6 +481,16 @@ if [ -n "$collect_fix_job" ]; then
   case "$openfix" in ''|*[!0-9]*) openfix=0 ;; *) openfix=$((10#$openfix)) ;; esac
   if [ "$openfix" -gt 0 ] && open_job="$(t get "job.fix$openfix" 2>/dev/null || true)" && [ -n "$open_job" ]; then
     slot="fix$openfix"
+  fi
+  # A granted fresh dispatch runs in fix<max(round,fixslot)+1>, which this
+  # pre-grant slot can miss. Use the open slot whose record holds this id.
+  # The scan reaches one slot further, for a round an abnormal end restored.
+  if [ "$(t get "job.$slot" 2>/dev/null || true)" != "$collect_fix_job" ]; then
+    scan=$((fixslot + 1)); last=$((round > fixslot ? round : fixslot)); last=$((last + 2))
+    while [ "$scan" -le "$last" ]; do
+      if [ "$(t get "job.fix$scan" 2>/dev/null || true)" = "$collect_fix_job" ]; then slot="fix$scan"; break; fi
+      scan=$((scan + 1))
+    done
   fi
 fi
 if [ -n "$resume" ]; then
@@ -1100,6 +1139,10 @@ fi
 if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" ] \
   && job="$(t get "job.$slot" 2>/dev/null || true)" && [ -n "$job" ]; then
   if job_slot_clear_if_collected "$tkt_state" "$state" "$slot" "$job" "$worktree" tkt-fix; then
+    job=""
+  fi
+  if [ -n "$job" ] && fix_slot_abandoned "$slot" "$job"; then
+    abandon_fix_slot "$slot" "$job" || { echo "tkt-fix: cannot close abandoned slot $slot" >&2; exit 2; }
     job=""
   fi
   if [ -n "$job" ]; then
