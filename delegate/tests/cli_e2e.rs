@@ -3945,21 +3945,21 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
 
     for (args, expected_code) in [
         (&["model-check", "claude-haiku-5-5"][..], 0),
-        (&["model-check", "claude-sonnet-5-5"][..], 2),
+        (&["model-check", "claude-sonnet-5"][..], 2),
         (
             &[
                 "model-check",
-                "claude-sonnet-5-5",
+                "claude-sonnet-5",
                 "--model-ruling",
                 model_ruling::TEST_MODEL_RULING,
             ][..],
             0,
         ),
-        (&["model-check", "claude-sonnet-5-5:medium"][..], 2),
+        (&["model-check", "claude-sonnet-5:medium"][..], 2),
         (
             &[
                 "model-check",
-                "claude-sonnet-5-5:medium",
+                "claude-sonnet-5:medium",
                 "--model-ruling",
                 model_ruling::TEST_MODEL_RULING,
             ][..],
@@ -3989,7 +3989,7 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
         }
     }
 
-    for model in ["claude-sonnet-5-5", "claude-sonnet-5-5:medium"] {
+    for model in ["claude-sonnet-5", "claude-sonnet-5:medium"] {
         let refused = e.delegate_env_raw(
             &["run", "--model", model],
             Some("must not launch"),
@@ -4012,7 +4012,7 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
         &[
             "run",
             "--model",
-            "claude-sonnet-5-5",
+            "claude-sonnet-5",
             "--model-ruling",
             model_ruling::TEST_MODEL_RULING,
         ],
@@ -4022,7 +4022,7 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
     assert!(ruled.status.success(), "{ruled:?}");
     let ruled_id = String::from_utf8(ruled.stdout).unwrap().trim().to_string();
     let ruled_record = e.wait_terminal(&ruled_id);
-    assert_eq!(ruled_record["resume"]["model"], "claude-sonnet-5-5");
+    assert_eq!(ruled_record["resume"]["model"], "claude-sonnet-5");
     assert_eq!(
         ruled_record["resume"]["modelRuling"],
         model_ruling::TEST_MODEL_RULING
@@ -4032,7 +4032,7 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
         &[
             "run",
             "--model",
-            "claude-sonnet-5-5:medium",
+            "claude-sonnet-5:medium",
             "--model-ruling",
             model_ruling::TEST_MODEL_RULING,
         ],
@@ -4047,7 +4047,7 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
     let ruled_medium_record = e.wait_terminal(&ruled_medium_id);
     assert_eq!(
         ruled_medium_record["resume"]["model"],
-        "claude-sonnet-5-5:medium"
+        "claude-sonnet-5:medium"
     );
     assert_eq!(
         ruled_medium_record["resume"]["modelRuling"],
@@ -4066,7 +4066,7 @@ fn model_pool_ruling_run_resume_and_model_check_contracts() {
     assert!(refused.stdout.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr).trim(),
-        "model \"openai/gpt-6.1-sol\" is not in the allowed pool (models.json rows with \"allowed\": true: claude-haiku-5-5, fiber/codex/gpt-6-luna:medium, fiber/codex/gpt-6-luna:xhigh, fiber/opencode-go/muse-spark-1.3-contributor, muse/muse-spark-1.3-contributor, openai/gpt-6-luna:medium, openai/gpt-6-luna:xhigh, opencode-go/muse-spark-1.3-contributor); pass --model-ruling <comment URL> for a ruled exception"
+        "model \"openai/gpt-6.1-sol\" is not in the allowed pool (models.json rows with \"allowed\": true: claude-haiku-5-5, claude-opus-5-5, claude-sonnet-5-5, fiber/codex/gpt-6-luna:medium, fiber/codex/gpt-6-luna:xhigh, fiber/opencode-go/muse-spark-1.3-contributor, muse/muse-spark-1.3-contributor, openai/gpt-6-luna:medium, openai/gpt-6-luna:xhigh, opencode-go/muse-spark-1.3-contributor); pass --model-ruling <comment URL> for a ruled exception"
     );
     assert!(
         !refusal.jobs_dir().exists(),
