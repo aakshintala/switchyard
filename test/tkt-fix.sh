@@ -2643,6 +2643,65 @@ fr="$CDIR/run/switchyard-529-findings-r2.md"
 grep -q "P1 open finding in fix.txt" "$fr" || fail "findings-r2.md missing the open lines"
 [ "$(bash "$TKT_STATE" "$S" get reviewed)" = "$OLD" ] || fail "FIX-INCOMPLETE with P1/P2 advanced reviewed"
 
+if want head-fill; then
+# #2520: a round whose commits landed outside dispatch gets its head filled.
+# (a) round 2 opens: round 1 head fills from the branch head, journal says so.
+setup_case head-fill-open
+printf 'incomplete' >"$T/vermode"
+printf 'inline fix\n' >"$WT/fix.txt"
+git -C "$WT" add fix.txt
+git -C "$WT" commit -qm 'fix: inline round one'
+INLINE_HEAD="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin tkt-529
+bash "$TKT_STATE" "$S" set head "$INLINE_HEAD" >/dev/null
+bash "$TKT_STATE" "$S" set round 1 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null
+record_test_round 1 "$OLD"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || true
+! grep -q 'FINDINGS-UNACCOUNTED' <<<"$out" || fail "head-fill-open left the inline round unaccounted: $out"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$INLINE_HEAD" ] || fail "head-fill-open did not fill round 1 head"
+grep -Fq "fix_round.1.head filled from branch head $INLINE_HEAD at" "${S%.state}.journal" || fail "head-fill-open wrote no journal line"
+
+# (b) a hand-collected round, then --verify: no FINDINGS-UNACCOUNTED.
+setup_case head-fill-verify
+printf 'pushed' >"$T/jobmode"
+printf 'hand collected\n' >"$WT/fix.txt"
+git -C "$WT" add fix.txt
+git -C "$WT" commit -qm 'fix: hand collected'
+HC_HEAD="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin tkt-529
+bash "$TKT_STATE" "$S" set head "$HC_HEAD" >/dev/null
+record_test_round 1 "$OLD"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "head-fill-verify exited $?: $out $(cat "$T/stderr")"
+! grep -q 'FINDINGS-UNACCOUNTED' <<<"$out" || fail "head-fill-verify reported unaccounted: $out"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$HC_HEAD" ] || fail "head-fill-verify did not fill round 1 head"
+
+# (c) a round whose head already differs from start is unchanged.
+setup_case head-fill-differs
+printf 'pushed' >"$T/jobmode"
+printf 'dispatch fix\n' >"$WT/fix.txt"
+git -C "$WT" add fix.txt
+git -C "$WT" commit -qm 'fix: dispatched'
+D_HEAD="$(git -C "$WT" rev-parse HEAD)"
+printf 'later\n' >"$WT/later.txt"
+git -C "$WT" add later.txt
+git -C "$WT" commit -qm 'later'
+git -C "$WT" push -q origin tkt-529
+bash "$TKT_STATE" "$S" set head "$(git -C "$WT" rev-parse HEAD)" >/dev/null
+record_test_round 1 "$D_HEAD"
+bash "$TKT" "$S" --verify >/dev/null 2>&1 || true
+! grep -q 'filled from branch head' "${S%.state}.journal" 2>/dev/null || fail "head-fill-differs journaled a fill"
+
+# (d) branch not moved: nothing filled.
+setup_case head-fill-unmoved
+printf 'pushed' >"$T/jobmode"
+record_test_round 1 "$OLD"
+bash "$TKT" "$S" --verify >/dev/null 2>&1 || true
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$OLD" ] || fail "head-fill-unmoved filled a head though the branch did not move"
+! grep -q 'filled from branch head' "${S%.state}.journal" 2>/dev/null || fail "head-fill-unmoved journaled a fill"
+fi
+case "${CASE:-}" in head-fill) exit 0;; esac
+
 # A bullet-formatted incomplete verify is rejected without replacing findings.
 setup_case incomplete-bullets
 printf 'bullet-incomplete' >"$T/vermode"

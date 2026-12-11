@@ -1354,6 +1354,22 @@ record_round_head() {
   t journal "fix round head write fix$round_number $path"
 }
 
+# fill_round_head N TARGET WHY: a round whose commits landed outside tkt-fix's
+# dispatch keeps head == start (or no head). When start is a proper ancestor of
+# TARGET, record TARGET as the head. A head that differs from start stays.
+fill_round_head() {
+  local n="$1" target="$2" why="$3" start head
+  start="$(t get "fix_round.$n.start" 2>/dev/null || true)"
+  head="$(t get "fix_round.$n.head" 2>/dev/null || true)"
+  [ -n "$start" ] || return 0
+  [ -z "$head" ] || [ "$head" = "$start" ] || return 0
+  target="$(git -C "$worktree" rev-parse --verify "${target}^{commit}" 2>/dev/null)" || return 0
+  [ "$target" != "$start" ] || return 0
+  git -C "$worktree" merge-base --is-ancestor "$start" "$target" 2>/dev/null || return 0
+  t set "fix_round.$n.head" "$target"
+  t journal "fix_round.$n.head filled from branch head $target at $why"
+}
+
 is_clean_main_merge() {
   local commit="$1" parents merge_commit parent1 parent2 extra automatic_tree commit_tree
   parents="$(git -C "$worktree" rev-list --parents -n 1 "$commit" 2>/dev/null)" || return 1
@@ -1382,7 +1398,7 @@ repair_ruling_is_spent_grant() {
 
 verify_round_coverage() {
   local round_list_file="$1" unaccounted_file="$2" probe_only="${3:-0}" commits commit owner limit n round_start round_head round_findings
-  local sha_list missing_rounds repair_command state_arg since_arg path_arg first_round_start first_round_commit concrete_start any_round_start
+  local next_start sha_list missing_rounds repair_command state_arg since_arg path_arg first_round_start first_round_commit concrete_start any_round_start
   local replacement_path replacement_index repair_resume repair_prompt repair_prompt_arg repair_resume_arg repair_resume_args verify_command repair_note_rounds ruling_id
   local -a repair_notes=()
   repair_note_rounds="," # comma-delimited round numbers
@@ -1400,6 +1416,12 @@ verify_round_coverage() {
     emit "FINDINGS-SCOPE-ERROR" 1 "cannot enumerate commits in $verify_since..$new_head"
   }
   limit="$fixslot"; [ "$knum" -le "$limit" ] || limit="$knum"
+  n=1
+  while [ "$n" -le "$limit" ]; do
+    next_start="$(t get "fix_round.$((n + 1)).start" 2>/dev/null || true)"
+    fill_round_head "$n" "${next_start:-$new_head}" "round $n coverage check"
+    n=$((n + 1))
+  done
   for commit in $commits; do
     owner=""
     n=1
@@ -1691,6 +1713,9 @@ no_commits=0
 retry_collect_gate=0
 gate_retry_credited=0
 gate_retry_note=""
+if [ "$knum" -gt 1 ] && [ "$recover_unpushed" -ne 1 ]; then
+  fill_round_head "$((knum - 1))" HEAD "round $knum open"
+fi
 round_start="$(git -C "$worktree" rev-parse HEAD)"
 if [ "$recover_unpushed" -eq 1 ]; then
   round_start="$recover_old_head"
