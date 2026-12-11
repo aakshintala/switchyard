@@ -1412,8 +1412,32 @@ done < <(awk -F'\t' '$3 == "box" && $2 != "" { print $2 "\t" $3 "\t" $4 }' "$ros
 inbox_dirs=()
 while IFS= read -r t; do
   if [ "$FW_LOCAL_BOX" = 1 ]; then inbox_dirs+=("$HOME/lane-inbox/$t"); else inbox_dirs+=("~/lane-inbox/$t"); fi
-done < <({ awk -F'\t' '($3 == "box" || $3 == "muse") && $2 != "" { print $2 }' "$roster"
-           cut -f3 "$tmp/lane-keys.tsv"; } | sort -u)
+done < <(python3 -I - "$roster" "$retired" "$tmp/lane-keys.tsv" "$tmp/roster-retirement.py" <<'PY' | sort -u
+import sys
+roster, retired, keys, helper = sys.argv[1:]
+exec(compile(open(helper).read(), helper, "exec"), globals())
+done, done_sess = read_retirements(retired)
+split = {}
+for line in open(keys):
+    p = line.rstrip("\n").split("\t")
+    if len(p) == 3:
+        split[(p[0], p[1])] = p[2]
+entries = {}
+for line in open(roster):
+    p = line.rstrip("\n").split("\t")
+    if len(p) >= 4:
+        entries[(p[1], p[3])] = (p[0], p[2], p[4] if len(p) > 4 else "?")
+# Only live lanes: a retired lane's missing watcher is not news.
+for (n, sess), (ts, host, jid) in entries.items():
+    if host not in ("box", "muse") or not n:
+        continue
+    if entry_is_retired(n, sess, jid, ts, done, done_sess):
+        continue
+    print(n)
+    if (n, sess) in split:
+        print(split[(n, sess)])
+PY
+)
 if [ "${#inbox_dirs[@]}" -gt 0 ]; then
   if [ "$FW_LOCAL_BOX" = 1 ]; then
     "${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" "${inbox_dirs[@]}" >"$tmp/inbox.txt" 2>/dev/null
