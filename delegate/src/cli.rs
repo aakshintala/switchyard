@@ -578,8 +578,11 @@ fn launch(p: LaunchParams<'_>) -> Result<String, LaunchErr> {
     // debt: fiber workers do not see these (the hub daemon, not __supervise, owns their
     // tools); upgrade when fiber#4822 ships FIBER_SESSION_ID, map it to the job record
     // whose sessionId matches and extend DELEGATE_JOB_CHAIN from it.
+    // The fiber backend waits until this launcher has exited (reparented) before it connects
+    // to the hub, because the hub walks the supervisor's ancestors (#2503).
     cmd.env("DELEGATE_JOB_ID", &id)
-        .env("DELEGATE_JOB_CHAIN", chain);
+        .env("DELEGATE_JOB_CHAIN", chain)
+        .env("DELEGATE_LAUNCHER_PID", std::process::id().to_string());
     let mut child = unsafe {
         cmd.args(&supervise_args)
             .stdin(Stdio::null())
