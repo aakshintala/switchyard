@@ -94,12 +94,43 @@ pub(crate) fn spawn(spec: &JobSpec) -> Spawned {
         Ok(socket) => socket,
         Err(message) => return super::spawn_failed(&message),
     };
+    // A supervisor started by `delegate run` has its launcher as parent until the launcher
+    // exits. The hub walks this process's ancestors and refuses an unreadable one, so wait
+    // for the reparent first (#2503). Without the variable, nothing waits.
+    if let Some(launcher) = std::env::var("DELEGATE_LAUNCHER_PID")
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok())
+    {
+        wait_for_reparent(
+            launcher,
+            || unsafe { libc::getppid() } as u32,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(10),
+        );
+    }
     let hub::HubRun { control, drive } = hub::spawn_turn(request, socket);
     Spawned {
         process_group: None,
         kill: Box::new(move || control.kill()),
         session_id,
         drive,
+    }
+}
+
+/// Returns once `ppid()` differs from `launcher`, or after `timeout`. `ppid` is the
+/// process's current parent pid; the caller passes `getppid`.
+fn wait_for_reparent(
+    launcher: u32,
+    ppid: impl Fn() -> u32,
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+) {
+    let start = std::time::Instant::now();
+    while ppid() == launcher {
+        if start.elapsed() >= timeout {
+            return;
+        }
+        std::thread::sleep(poll);
     }
 }
 
@@ -1728,5 +1759,51 @@ mod tests {
         );
         let out = crate::finalize::finalize_run(&res, &finalize_ctx());
         assert_eq!(out.status, crate::types::RunStatus::DoneWithConcerns);
+    }
+
+    #[test]
+    fn wait_for_reparent_returns_at_once_when_parent_differs() {
+        let calls = std::cell::Cell::new(0);
+        let start = std::time::Instant::now();
+        wait_for_reparent(
+            7,
+            || {
+                calls.set(calls.get() + 1);
+                1
+            },
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(10),
+        );
+        assert_eq!(calls.get(), 1);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn wait_for_reparent_returns_once_the_parent_changes() {
+        let calls = std::cell::Cell::new(0);
+        wait_for_reparent(
+            7,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() < 4 { 7 } else { 1 }
+            },
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(1),
+        );
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn wait_for_reparent_gives_up_after_the_timeout() {
+        let start = std::time::Instant::now();
+        wait_for_reparent(
+            7,
+            || 7,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(5),
+        );
+        let waited = start.elapsed();
+        assert!(waited >= std::time::Duration::from_millis(50));
+        assert!(waited < std::time::Duration::from_secs(5));
     }
 }

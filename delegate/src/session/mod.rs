@@ -401,6 +401,8 @@ fn start(args: &[String], json_mode: bool) -> Result<i32> {
         // like the bin/ session launchers (#1748, #1753). The host inherits this.
         .env_remove("DELEGATE_JOB_ID")
         .env_remove("DELEGATE_JOB_CHAIN")
+        // Same launcher handshake as `delegate run` (#2503).
+        .env("DELEGATE_LAUNCHER_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
