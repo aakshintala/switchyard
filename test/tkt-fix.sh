@@ -5815,6 +5815,51 @@ grep -q '^job|.*--slot fix4 ' "$T/calls.log" || fail "roundgrant-gate-fail-aband
 grep -Fq 'abandoned slot fix4 job=j1' "$CDIR/tkt.journal" || fail "roundgrant-gate-fail-abandon did not journal the abandoned slot"
 fi
 
+# fiber#5875 (#2499): a granted fix4 ended GATE-FAIL with commits. That end
+# closed fix4 (fixslot=4), restored round 2, cleared fix_round.4.grant and
+# discarded the round findings; a role then hand-set them. The collect finds
+# j1 in fix<fixslot> itself, because no tkt-job verdict names id=j1.
+if want roundgrant-collect-gate-fail-fixslot; then
+setup_case roundgrant-collect-gate-fail-fixslot
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 946 'grants: round 3'
+run_wrapper_death roundgrant-collect-gate-fail-fixslot --ruling 946
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-collect-gate-fail-fixslot did not store j1 in fix4"
+GF_HEAD="$(git -C "$WT" rev-parse HEAD)"
+[ "$GF_HEAD" != "$OLD" ] || fail "roundgrant-collect-gate-fail-fixslot job left no commits"
+bash "$TKT_STATE" "$S" set round 2 >/dev/null || fail "roundgrant-collect-gate-fail-fixslot restore round"
+bash "$TKT_STATE" "$S" set fixslot 4 >/dev/null || fail "roundgrant-collect-gate-fail-fixslot close fix4"
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null || fail "roundgrant-collect-gate-fail-fixslot clear fixopen"
+bash "$TKT_STATE" "$S" set fix_round.4.grant "" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot clear slot grant"
+bash "$TKT_STATE" "$S" journal "tkt-job GATE-FAIL rc=1 gatelog=x" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot journal verdict"
+bash "$TKT_STATE" "$S" journal "fix round findings discard fix4" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot journal discard"
+bash "$TKT_STATE" "$S" journal "tkt-fix GATE-FAIL rc=1 gatelog=x" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot journal fix verdict"
+bash "$TKT_STATE" "$S" set fix_round.4.findings_pending "" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot clear pending findings"
+cp "$CDIR/findings.md" "$CDIR/run/round4-hand-findings.md"
+bash "$TKT_STATE" "$S" set fix_round.4.findings "$CDIR/run/round4-hand-findings.md" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot hand-set findings"
+bash "$TKT_STATE" "$S" set fix_round.4.head "$GF_HEAD" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot record head"
+bash "$TKT_STATE" "$S" set head "$GF_HEAD" >/dev/null || fail "roundgrant-collect-gate-fail-fixslot record state head"
+jq -n --arg before "$OLD" --arg after "$GF_HEAD" --arg cwd "$WT" \
+  '{status:"DONE_WITH_CONCERNS",result:{status:"DONE_WITH_CONCERNS",text:"gate failed",gateResult:{command:"bash gate.sh",exitCode:1,passed:false,outputPath:"gate.log",outputTail:"test failed"},changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
+  >"$TMPDIR/delegate-jobs/j1.json" || fail "roundgrant-collect-gate-fail-fixslot write gate-failed record"
+printf 'pass' >"$T/collect-gate-mode"
+printf '%s' "$GF_HEAD" >"$T/collect-gate-head"
+printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+rm -f "$T/collect-gate-mode"
+! grep -q 'is not the job of open slot' "$T/stderr" || fail "roundgrant-collect-gate-fail-fixslot refused its own job: $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q '^TKT tkt-fix ' || fail "roundgrant-collect-gate-fail-fixslot did not reach a verdict: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$GF_HEAD" || fail "roundgrant-collect-gate-fail-fixslot did not verify the job head: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-collect-gate-fail-fixslot did not count the granted round"
+# The same slot is refused once a tkt-job verdict has named the job (collected).
+bash "$TKT_STATE" "$S" set job.fix4 j1 >/dev/null
+bash "$TKT_STATE" "$S" journal "tkt-job DONE id=j1 head=$GF_HEAD commits=1 gate=PASS" >/dev/null
+run_rc=0; bash "$TKT" "$S" --verify --check --collect-fix j1 >"$T/collected.out" 2>"$T/stderr" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "roundgrant-collect-gate-fail-fixslot collected slot exited $run_rc, want 2: $(cat "$T/collected.out") $(cat "$T/stderr")"
+grep -q 'is not the job of open slot' "$T/stderr" || fail "roundgrant-collect-gate-fail-fixslot accepted a collected slot: $(cat "$T/stderr")"
+fi
+
 # A tkt-job refusal (exit 2) dispatched no job, so it spends no part of the grant.
 if want roundgrant-precondition-retry; then
 setup_case roundgrant-precondition-retry

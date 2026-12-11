@@ -332,6 +332,18 @@ fix_slot_abandoned() {
   [ "$verdict" = yes ]
 }
 
+# fix_slot_uncollected SLOT JOB: true when tkt-job journaled JOB's dispatch
+# into SLOT and no later tkt-job verdict names id=JOB, the mark of a collected
+# result that job_slot_clear_if_collected also reads. A gate-failed end closes
+# its slot but journals GATE-FAIL with no id, so its job is still collectable.
+fix_slot_uncollected() {
+  awk -v s="slot=$1" -v i="id=$2" '
+    $2 == "tkt-job" && $3 == "dispatch" && $4 == s && $5 == i { dispatched = 1; collected = 0; next }
+    dispatched && $2 == "tkt-job" && $3 != "dispatch" && $3 != "gate" {
+      for (k = 4; k <= NF; k++) if ($k == i) collected = 1 }
+    END { exit !(dispatched && !collected) }' "${state%.state}.journal" 2>/dev/null
+}
+
 # abandon_fix_slot SLOT JOB: close an abandoned slot as if it had never run.
 # fixslot stays put, so the next fresh dispatch computes the same slot again.
 abandon_fix_slot() {
@@ -485,8 +497,14 @@ if [ -n "$collect_fix_job" ]; then
   # A granted fresh dispatch runs in fix<max(round,fixslot)+1>, which this
   # pre-grant slot can miss. Use the open slot whose record holds this id.
   # The scan reaches one slot further, for a round an abnormal end restored.
+  # A gate-failed end closes its slot (fixslot) and restores round, so
+  # fix<fixslot> itself is scanned too, but only while its job is uncollected.
   if [ "$(t get "job.$slot" 2>/dev/null || true)" != "$collect_fix_job" ]; then
     scan=$((fixslot + 1)); last=$((round > fixslot ? round : fixslot)); last=$((last + 2))
+    if [ "$fixslot" -gt 0 ] && [ "$(t get "job.fix$fixslot" 2>/dev/null || true)" = "$collect_fix_job" ] \
+      && fix_slot_uncollected "fix$fixslot" "$collect_fix_job"; then
+      scan="$fixslot"
+    fi
     while [ "$scan" -le "$last" ]; do
       if [ "$(t get "job.fix$scan" 2>/dev/null || true)" = "$collect_fix_job" ]; then slot="fix$scan"; break; fi
       scan=$((scan + 1))
