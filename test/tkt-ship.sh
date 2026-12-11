@@ -738,6 +738,92 @@ run_ship
 expect_line1 "DRIFT state=$H worktree=$H pr=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" prdrift
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "prdrift: ship-pr must not run"
 
+# --- clean merge of main onto the state head (DECISION-2506-1) ---
+# cm_advance_main <file> <content>: new commit on origin/main, worktree HEAD kept.
+# Prints the new main sha.
+cm_advance_main() {
+  local cur m
+  cur="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" checkout -q --detach origin/main || fail "cm: checkout main"
+  mkdir -p "$(dirname "$WT/$1")"
+  printf '%s\n' "$2" >"$WT/$1"
+  git -C "$WT" add "$1"
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "main $1" || fail "cm: commit main"
+  m="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" update-ref refs/remotes/origin/main "$m"
+  git -C "$WT" checkout -q --detach "$cur" || fail "cm: return to head"
+  printf '%s\n' "$m"
+}
+cm_ship() { # name: set PR head to worktree HEAD and ship
+  printf '%s' "$(git -C "$WT" rev-parse HEAD)" >"$T/prhead"
+  run_ship
+}
+
+reset_stub; setup_case cm-clean
+printf '0' >"$T/exitcodes"
+M1="$(cm_advance_main docs-one.md one)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$M1" >/dev/null || fail "cm-clean: merge"
+MH1="$(git -C "$WT" rev-parse HEAD)"
+cm_ship
+[ "$RC" -eq 0 ] || fail "cm-clean: exit $RC: $OUT"
+expect_line1 "MERGED sha=" cm-clean
+[ "$(bash "$REAL_BIN/tkt-state" "$S" get head)" = "$MH1" ] || fail "cm-clean: head not advanced"
+grep -q "merge-of-main head $H -> $MH1" "${S%.state}.journal" || fail "cm-clean: journal lacks merge-of-main"
+grep -Fq -- "--reviewed rev123" "$T/calls.log" || fail "cm-clean: ship-pr reviewed arg changed"
+
+# second clean merge on top of the first
+reset_stub; setup_case cm-twice
+printf '0' >"$T/exitcodes"
+M1="$(cm_advance_main docs-one.md one)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$M1" >/dev/null || fail "cm-twice: merge 1"
+MH1="$(git -C "$WT" rev-parse HEAD)"
+cm_ship
+[ "$RC" -eq 0 ] || fail "cm-twice: first exit $RC: $OUT"
+M2="$(cm_advance_main docs-two.md two)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m2 "$M2" >/dev/null || fail "cm-twice: merge 2"
+MH2="$(git -C "$WT" rev-parse HEAD)"
+cm_ship
+[ "$RC" -eq 0 ] || fail "cm-twice: second exit $RC: $OUT"
+[ "$(bash "$REAL_BIN/tkt-state" "$S" get head)" = "$MH2" ] || fail "cm-twice: head not advanced twice"
+[ "$(grep -c 'merge-of-main' "${S%.state}.journal")" -eq 2 ] || fail "cm-twice: want two merge-of-main lines"
+
+# conflicted merge resolved by hand: refused
+reset_stub; setup_case cm-conflict
+M1="$(cm_advance_main src/a.go theirs)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge --no-ff -m m1 "$M1" >/dev/null 2>&1 && fail "cm-conflict: expected conflict"
+printf 'resolved\n' >"$WT/src/a.go"
+git -C "$WT" add src/a.go
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m resolved || fail "cm-conflict: commit"
+cm_ship
+[ "$RC" -eq 3 ] || fail "cm-conflict: exit $RC"
+expect_line1 "DRIFT state=$H" cm-conflict
+[ "$(bash "$REAL_BIN/tkt-state" "$S" get head)" = "$H" ] || fail "cm-conflict: head moved"
+
+# clean merge plus a hand edit amended in: refused
+reset_stub; setup_case cm-edit
+M1="$(cm_advance_main docs-one.md one)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$M1" >/dev/null || fail "cm-edit: merge"
+printf 'extra\n' >"$WT/extra.txt"
+git -C "$WT" add extra.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q --amend --no-edit || fail "cm-edit: amend"
+cm_ship
+[ "$RC" -eq 3 ] || fail "cm-edit: exit $RC"
+expect_line1 "DRIFT state=$H" cm-edit
+
+# second parent not on origin/main: refused
+reset_stub; setup_case cm-offmain
+cur="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" checkout -q --detach "$cur^"
+printf 'side\n' >"$WT/side.txt"
+git -C "$WT" add side.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m side || fail "cm-offmain: side"
+SIDE="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" checkout -q --detach "$cur"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$SIDE" >/dev/null || fail "cm-offmain: merge"
+cm_ship
+[ "$RC" -eq 3 ] || fail "cm-offmain: exit $RC"
+expect_line1 "DRIFT state=$H" cm-offmain
+
 # --- held ship lock exits 2 naming the holder's pid ---
 reset_stub; setup_case locked
 mkdir "$S.lock"

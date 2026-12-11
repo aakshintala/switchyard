@@ -252,6 +252,21 @@ if [ -z "$pr_head" ]; then
   printf '%s\n' "$msg" >&2
   emit "PRECONDITION pr=unreadable" 2 "$msg"
 fi
+# DECISION-2506-1: a clean merge of origin/main onto the state head is not drift.
+# The head must be a two-parent merge: first parent the state head, second parent
+# on origin/main, tree equal to a conflict-free git merge-tree of the two.
+if [ "$stored_head" != "$pr_head" ] && [ "$actual" = "$pr_head" ]; then
+  git -C "$worktree" fetch -q origin main >/dev/null 2>&1 || true
+  read -r -a merge_parents < <(git -C "$worktree" rev-list --parents -n 1 "$pr_head" 2>/dev/null | cut -d' ' -f2-) || merge_parents=()
+  if [ "${#merge_parents[@]}" -eq 2 ] && [ "${merge_parents[0]}" = "$stored_head" ] \
+    && git -C "$worktree" merge-base --is-ancestor "${merge_parents[1]}" origin/main 2>/dev/null \
+    && merge_tree="$(git -C "$worktree" merge-tree --write-tree "$stored_head" "${merge_parents[1]}" 2>/dev/null)" \
+    && [ "$merge_tree" = "$(git -C "$worktree" rev-parse "$pr_head^{tree}" 2>/dev/null)" ]; then
+    tkt set head "$pr_head"
+    tkt journal "merge-of-main head $stored_head -> $pr_head"
+    stored_head="$pr_head"
+  fi
+fi
 if [ "$stored_head" != "$actual" ] || [ "$stored_head" != "$pr_head" ]; then
   msg="tkt-ship: head drift: state head=$stored_head worktree $worktree HEAD=$actual pr $pr head=$pr_head"
   printf '%s\n' "$msg" >&2
