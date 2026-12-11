@@ -2516,6 +2516,21 @@ else
 fi
 printf '[]' > "$T/cagents"
 
+# A retired lane's inbox is not handed to inbox-watchers; a live lane's is.
+: > "$T/split-watchers.log"
+r=$(newrun live-inbox)
+boxlane "$r" 6101 fiber-6101-build-0123abcd 5H
+boxlane "$r" 6102 fiber-6102-build-0123abcd
+printf '%s\t6101\n' "$(old 2H)" > "$r/roster-done"
+printf '[%s]' '{"name":"fiber-6102-build-0123abcd","state":"working","status":"busy"}' > "$T/cagents"
+FW_RUN=$r FW_SKIP_SAMPLER_CHECK=1 FW_INBOX_WATCHERS=$T/stub/split-watchers bash "$BIN/lanecheck" >/dev/null 2>&1
+if grep -qF 'lane-inbox/6102' "$T/split-watchers.log" && ! grep -qF 'lane-inbox/6101' "$T/split-watchers.log"; then
+  ok inbox-watchers-gets-only-live-lanes
+else
+  fail "inbox-watchers-gets-only-live-lanes ($(cat "$T/split-watchers.log"))"
+fi
+printf '[]' > "$T/cagents"
+
 # switchyard#2417: a retire moves the Box's run/fiber-N.* and run/fiber-N-* into
 # run/stale/N-<ts>/, the move muselaunch asks for by hand. Nothing moves on a
 # refused retire or beside a live pid, and fiber-N0* is never matched.
