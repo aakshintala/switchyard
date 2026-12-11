@@ -20,6 +20,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const RPC_TIMEOUT: u64 = 10_000;
+// Muse cold start reads its start ledger, which took 10.5-11 s under load; it must stay under START_WAIT.
+pub const START_RPC_TIMEOUT: u64 = 30_000;
+const _: () = assert!(START_RPC_TIMEOUT < crate::session::START_WAIT);
 pub const STEER_SETTLE: u64 = 2_000;
 pub const STEER_REPLY_WAIT: u64 = 10_000;
 pub const INTERRUPT_WAIT: u64 = 10_000;
@@ -689,10 +692,11 @@ fn start_host(shared: &Arc<Shared>, initial: &State, brief: &str) -> Result<(), 
         .model
         .strip_prefix("muse/")
         .unwrap_or(&initial.model);
-    call(
+    call_within(
         shared,
         "session/start",
         msp::session_start_params(&initial.cwd, model_id, now_ms()),
+        Duration::from_millis(START_RPC_TIMEOUT),
     )?;
 
     let mut admitted = false;
