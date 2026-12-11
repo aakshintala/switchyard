@@ -137,6 +137,12 @@ if [ ! -r "$model_known_lib" ]; then echo "tkt-start: cannot read shared lib: $m
 # shellcheck disable=SC1090
 . "$model_known_lib"
 tkt_refuse_inside_delegate tkt-start
+# The standing ruling URL the pool line names, or nothing.
+pool_ruling_url() {
+  local pool="$script_dir/lib/pool.md"
+  [ -r "$pool" ] || return 0
+  grep -v '^#' "$pool" | grep -oE 'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|pull)/[0-9]+#issuecomment-[0-9]+' | head -n 1 || true
+}
 pool_has_bare_model() {
   local model="$1" pool="$script_dir/lib/pool.md" line remaining before after
   [ -r "$pool" ] || return 1
@@ -560,6 +566,14 @@ for m in ${models[@]+"${models[@]}"}; do
   fi
 done
 tkt journal "tkt-start state repo=$repo issue=$issue branch=$branch"
+# Seed the review rulings from the pool's standing ruling; set keys stay.
+pool_ruling="$(pool_ruling_url)"
+if [ -n "$pool_ruling" ]; then
+  for k in review verify overbuild verifier; do
+    [ -n "$(tkt get "ruling.$k" 2>/dev/null || true)" ] || tkt set "ruling.$k" "$pool_ruling"
+  done
+  tkt journal "tkt-start ruling.{review,verify,overbuild,verifier} from pool.md standing ruling $pool_ruling"
+fi
 # Repo reads go through the worktree once it exists, so a rerun works from
 # any directory; creating it still runs in the caller's repo.
 gdir="."; [ -e "$worktree" ] && gdir="$worktree"
