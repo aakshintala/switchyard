@@ -5755,6 +5755,66 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-retry did
 [ "$(grep -c ' grants round 3$' "$CDIR/tkt.journal")" = 1 ] || fail "roundgrant-retry repeated the grant journal entry"
 fi
 
+# A granted job in fix4 whose collect finds no open slot: its id names the slot.
+if want roundgrant-collect-shifted-slot; then
+setup_case roundgrant-collect-shifted-slot
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 949 'grants: round 3'
+run_wrapper_death roundgrant-collect-shifted-slot --ruling 949
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-collect-shifted-slot did not store j1 in fix4"
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null || fail "roundgrant-collect-shifted-slot could not clear fixopen"
+git -C "$WT" reset --hard "$OLD" >/dev/null || fail "roundgrant-collect-shifted-slot could not drop the job's commits"
+write_refused_gate_job_record j1 "$OLD" "$OLD" 0 false
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+! grep -q 'is not the job of open slot' "$T/stderr" || fail "roundgrant-collect-shifted-slot refused its own job: $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q '^TKT tkt-fix ' || fail "roundgrant-collect-shifted-slot did not reach a verdict: $out $(cat "$T/stderr")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-collect-shifted-slot changed the granted round"
+fi
+
+# The same collect still finds its slot after an abnormal end put round back.
+if want roundgrant-collect-restored-round; then
+setup_case roundgrant-collect-restored-round
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 947 'grants: round 3'
+run_wrapper_death roundgrant-collect-restored-round --ruling 947
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-collect-restored-round did not store j1 in fix4"
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null || fail "roundgrant-collect-restored-round could not clear fixopen"
+bash "$TKT_STATE" "$S" set round 2 >/dev/null || fail "roundgrant-collect-restored-round could not restore round"
+git -C "$WT" reset --hard "$OLD" >/dev/null || fail "roundgrant-collect-restored-round could not drop the job's commits"
+write_refused_gate_job_record j1 "$OLD" "$OLD" 0 false
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+! grep -q 'is not the job of open slot' "$T/stderr" || fail "roundgrant-collect-restored-round refused its own job: $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q '^TKT tkt-fix ' || fail "roundgrant-collect-restored-round did not reach a verdict: $out $(cat "$T/stderr")"
+fi
+
+# A gate-failed granted slot whose round findings were discarded is abandoned:
+# the next run under the same grant closes it and dispatches fresh.
+if want roundgrant-gate-fail-abandon; then
+setup_case roundgrant-gate-fail-abandon
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 948 'grants: round 3'
+run_wrapper_death roundgrant-gate-fail-abandon --ruling 948
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-gate-fail-abandon did not store j1 in fix4"
+# A gate-failed round restores its round and drops the slot's grant marker, as the abnormal-end path does.
+git -C "$WT" reset --hard "$OLD" >/dev/null || fail "roundgrant-gate-fail-abandon could not drop the job's commits"
+bash "$TKT_STATE" "$S" set round 2 >/dev/null || fail "roundgrant-gate-fail-abandon could not restore round"
+bash "$TKT_STATE" "$S" set fix_round.4.grant "" >/dev/null || fail "roundgrant-gate-fail-abandon could not clear the slot grant"
+bash "$TKT_STATE" "$S" journal "tkt-job GATE-FAIL rc=1 gatelog=-" >/dev/null || fail "roundgrant-gate-fail-abandon journal verdict"
+bash "$TKT_STATE" "$S" journal "fix round findings discard fix4" >/dev/null || fail "roundgrant-gate-fail-abandon journal discard"
+bash "$TKT_STATE" "$S" set fix_round.4.findings "" >/dev/null || fail "roundgrant-gate-fail-abandon clear findings"
+printf 'done' >"$T/jobmode"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 948 2>"$T/stderr")" || run_rc=$?
+! grep -q 'RECOVER' <<<"$out" || fail "roundgrant-gate-fail-abandon offered recovery: $out"
+! grep -q -- '--collect-fix' <<<"$out" || fail "roundgrant-gate-fail-abandon offered collect: $out"
+[ "$run_rc" = 0 ] || fail "roundgrant-gate-fail-abandon exited $run_rc: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "roundgrant-gate-fail-abandon did not finish FIX-OK: $out"
+grep -q '^job|.*--slot fix4 ' "$T/calls.log" || fail "roundgrant-gate-fail-abandon did not dispatch fresh in fix4: $(cat "$T/calls.log")"
+grep -Fq 'abandoned slot fix4 job=j1' "$CDIR/tkt.journal" || fail "roundgrant-gate-fail-abandon did not journal the abandoned slot"
+fi
+
 # A tkt-job refusal (exit 2) dispatched no job, so it spends no part of the grant.
 if want roundgrant-precondition-retry; then
 setup_case roundgrant-precondition-retry
@@ -6133,6 +6193,21 @@ grep -Fq 'TKT tkt-fix CHECK-OK dispatch fix slot=fix1' <<<"$out" || fail "CHECK-
 cmp -s "$before" "$S" || fail "CHECK-OK fix changed state bytes"
 [ ! -e "$CDIR/run" ] || fail "CHECK-OK fix created or wrote the run directory"
 ! grep -q '^job|' "$T/calls.log" || fail "CHECK-OK fix dispatched a job"
+
+setup_case check-alone-success
+bash "$TKT_STATE" "$S" set fix_round.1.start "$OLD" >/dev/null || fail "seed check-alone round start"
+bash "$TKT_STATE" "$S" set fix_round.1.findings "$CDIR/findings.md" >/dev/null || fail "seed check-alone round findings"
+before="$CDIR/check-before.state"
+cp "$S" "$before" || fail "save check-alone baseline"
+rmdir "$CDIR/run" || fail "remove check-alone run directory"
+: >"$T/calls.log"
+check_rc=0; out="$(bash "$TKT" "$S" --check 2>"$T/stderr")" || check_rc=$?
+[ "$check_rc" = 0 ] || fail "CHECK-OK alone exits $check_rc: $out $(cat "$T/stderr")"
+grep -Fq 'TKT tkt-fix CHECK-OK dispatch fix slot=fix1' <<<"$out" || fail "CHECK-OK alone did not name its next step: $out"
+! grep -q 'usage' "$T/stderr" || fail "CHECK-OK alone printed usage: $(cat "$T/stderr")"
+cmp -s "$before" "$S" || fail "CHECK-OK alone changed state bytes"
+[ ! -e "$CDIR/run" ] || fail "CHECK-OK alone created or wrote the run directory"
+! grep -q '^job|' "$T/calls.log" || fail "CHECK-OK alone dispatched a job"
 
 setup_case check-flag-error
 cp "$S" "$CDIR/real.state" || fail "copy invalid-flag real state"
