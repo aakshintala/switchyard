@@ -38,34 +38,32 @@ shquote() {
   printf "'%s'" "$q"
 }
 
-# normalise: print a dir with a leading ~/ expanded to $HOME/ and trailing
-# slashes removed.
+# normalise DIR: set $NORM to DIR with a leading ~/ expanded to $HOME/ and
+# trailing slashes removed. Sets a variable, not stdout, so no subshell per dir.
 normalise() {
-  n=$1
+  NORM=$1
   # shellcheck disable=SC2088  # the quoted pattern is a literal ~/ to match, not a path to expand
-  case $n in
-    '~/'*) n=${HOME%/}/${n#'~/'} ;;
+  case $NORM in
+    '~/'*) NORM=${HOME%/}/${NORM#'~/'} ;;
   esac
-  while [ "$n" != / ]; do
-    case $n in
-      */) n=${n%/} ;;
+  while [ "$NORM" != / ]; do
+    case $NORM in
+      */) NORM=${NORM%/} ;;
       *) break ;;
     esac
   done
-  printf '%s\n' "$n"
 }
 
-# watched <normalised-dir>: status 0 when a line of $procs holds `inbox-wait`
-# followed by that dir as the next word.
-watched() {
-  want=$1
+# watched_dirs: print, one per line, the normalised dir that each line of $procs
+# holds as the word after `inbox-wait`. One pass over the listing.
+watched_dirs() {
   while IFS= read -r line; do
     set -f
     prev=
     for tok in $line; do
-      if [ -n "$prev" ] && [ "$(normalise "$tok")" = "$want" ]; then
-        set +f
-        return 0
+      if [ -n "$prev" ]; then
+        normalise "$tok"
+        printf '%s\n' "$NORM"
       fi
       prev=
       case $tok in
@@ -76,17 +74,16 @@ watched() {
   done <<INBOX_WATCHERS_PROCS
 $procs
 INBOX_WATCHERS_PROCS
-  return 1
 }
 
-# unread <normalised-dir>: print the count of regular *.md files directly in it.
+# unread <normalised-dir>: set $UNREAD to the count of regular *.md files
+# directly in it.
 unread() {
-  n=0
+  UNREAD=0
   for f in "$1"/*.md; do
     [ -f "$f" ] || continue
-    n=$((n + 1))
+    UNREAD=$((UNREAD + 1))
   done
-  printf '%s\n' "$n"
 }
 
 # check DIR...: print a NO-WATCHER line for each unwatched dir.
@@ -95,11 +92,19 @@ check() {
     printf 'inbox-watchers: process listing failed\n' >&2
     exit 1
   }
+  watched=$(watched_dirs)
+  nl='
+'
+  watched="$nl$watched$nl"
   for d in "$@"; do
-    nd=$(normalise "$d")
-    if ! watched "$nd"; then
-      printf 'NO-WATCHER %s unread=%s\n' "$d" "$(unread "$nd")"
-    fi
+    normalise "$d"
+    case $watched in
+      *"$nl$NORM$nl"*) ;;
+      *)
+        unread "$NORM"
+        printf 'NO-WATCHER %s unread=%s\n' "$d" "$UNREAD"
+        ;;
+    esac
   done
 }
 

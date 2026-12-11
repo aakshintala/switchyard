@@ -142,4 +142,48 @@ out="$(bash "$WS" --host h1 2>"$T/err")"
 rc=$?
 [ "$rc" -eq 2 ] || fail "--host without a dir exits 2 (got $rc)"
 
+# 11. Several watched and unwatched dirs in one check. A trailing-slash watcher
+# and a ~/ watcher match their dirs; a dir named only as a non-following word
+# is unwatched.
+export HOME="$T/home"
+ps_lines "bash /x/bin/inbox-wait $T/m1/" "inbox-wait ~/other/" "other $T/m2" "inbox-wait $T/m3 extra"
+# shellcheck disable=SC2088  # literal ~/ dir, expanded by the script
+run_ws "$T/m1" "$T/m2" "~/other" "$T/m3" "$T/u"
+[ "$rc" -eq 0 ] || fail "mixed check exits 0 (got $rc)"
+[ "$out" = "NO-WATCHER $T/m2 unread=0
+NO-WATCHER $T/u unread=2" ] || fail "mixed check prints only the unwatched dirs (got [$out])"
+unset HOME
+
+# 12. Rough performance guard: 1000 dirs against a 1000-line listing of about
+# 30 tokens each finishes in under 5 s. Every even line watches its own dir, so
+# 500 dirs are reported.
+PERF="$T/perf"
+mkdir -p "$PERF"
+: >"$T/ps.txt"
+set --
+i=0
+while [ "$i" -lt 1000 ]; do
+  i=$((i + 1))
+  mkdir -p "$PERF/d$i"
+  set -- "$@" "$PERF/d$i"
+  line="proc$i"
+  j=0
+  while [ "$j" -lt 28 ]; do
+    j=$((j + 1))
+    line="$line a$j"
+  done
+  if [ $((i % 2)) -eq 0 ]; then
+    line="$line inbox-wait $PERF/d$i"
+  fi
+  printf '%s\n' "$line" >>"$T/ps.txt"
+done
+start=$(date +%s)
+run_ws "$@"
+end=$(date +%s)
+elapsed=$((end - start))
+[ "$rc" -eq 0 ] || fail "perf case exits 0 (got $rc)"
+[ "$(printf '%s\n' "$out" | grep -c '^NO-WATCHER ')" -eq 500 ] \
+  || fail "perf case reports the 500 unwatched dirs"
+[ "$elapsed" -lt 5 ] || fail "perf case under 5 s (took ${elapsed} s)"
+
 echo "inbox-watchers: all cases passed"
