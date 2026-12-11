@@ -1571,12 +1571,12 @@ grep -qF -- 'tkt-start: --env word is not NAME=VALUE in printable ASCII: 9LIVES=
 # Same-family scoped reviewers are rejected before tkt-start writes state.
 setup model-family-guard ONE AGAINST
 reload --model; remove_model_role lane
-ARGS+=(--model lane=openai/gpt-6.1-sol --model verify=codex/gpt-6-luna:medium)
+ARGS+=(--model lane=fiber/codex/gpt-6.1-sol --model verify=codex/gpt-6-luna:medium)
 run_start --no-preflight
 [ "$RC" -eq 2 ] || fail "model-family-guard: exit $RC, want 2"
 grep -Fq 'model.verify=codex/gpt-6-luna:medium' "$CDIR/stderr" \
   || fail "model-family-guard: refusal omitted model.verify id: $(cat "$CDIR/stderr")"
-grep -Fq 'model.lane=openai/gpt-6.1-sol' "$CDIR/stderr" \
+grep -Fq 'model.lane=fiber/codex/gpt-6.1-sol' "$CDIR/stderr" \
   || fail "model-family-guard: refusal omitted model.lane id: $(cat "$CDIR/stderr")"
 grep -Fq 'family=codex' "$CDIR/stderr" \
   || fail "model-family-guard: refusal omitted common provider family: $(cat "$CDIR/stderr")"
@@ -1584,12 +1584,12 @@ grep -Fq 'family=codex' "$CDIR/stderr" \
 
 setup model-review-family-guard ONE AGAINST
 reload --model; remove_model_role lane
-ARGS+=(--model lane=openai/gpt-6.1-sol --model review=codex/gpt-6-luna:medium)
+ARGS+=(--model lane=fiber/codex/gpt-6.1-sol --model review=codex/gpt-6-luna:medium)
 run_start --no-preflight
 [ "$RC" -eq 2 ] || fail "model-review-family-guard: exit $RC, want 2"
 grep -Fq 'model.review=codex/gpt-6-luna:medium' "$CDIR/stderr" \
   || fail "model-review-family-guard: refusal omitted model.review id: $(cat "$CDIR/stderr")"
-grep -Fq 'model.lane=openai/gpt-6.1-sol' "$CDIR/stderr" \
+grep -Fq 'model.lane=fiber/codex/gpt-6.1-sol' "$CDIR/stderr" \
   || fail "model-review-family-guard: refusal omitted model.lane id: $(cat "$CDIR/stderr")"
 [ ! -e "$RUN/widget-42.state" ] || fail "model-review-family-guard: wrote state before refusing"
 
@@ -1698,9 +1698,9 @@ want "SKIPPED filing=" 0 part-closing-no-warning
 
 # OpenAI and Fiber/Codex bare ids pass only when the pool lists that exact id; effort ids still pass.
 setup openai-pool-bare ONE AGAINST
-run_start --model lane=openai/gpt-6.1-sol
+run_start --model lane=fiber/codex/gpt-6.1-sol
 want "CURRENT " 0 openai-pool-bare
-[ "$(grep -c '^model\.lane=openai/gpt-6.1-sol$' "$RUN/widget-42.state")" -eq 1 ] \
+[ "$(grep -c '^model\.lane=fiber/codex/gpt-6.1-sol$' "$RUN/widget-42.state")" -eq 1 ] \
   || fail "openai-pool-bare: state misses the listed bare model"
 
 setup openai-bare ONE AGAINST
