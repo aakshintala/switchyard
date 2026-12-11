@@ -1703,6 +1703,89 @@ case "$(first_line)" in "TKT tkt-build CHANGES"*|"TKT tkt-build APPROVE"*) fail 
 rv="$(bash "$TKT_STATE" "$S" get review_ids)"; [ "$rv" = "r1 RESTART r3" ] || fail "missing-axis-verdict: the spec id restarts, got [$rv]"
 if bash "$TKT_STATE" "$S" get round >/dev/null 2>&1; then fail "missing-axis-verdict: round stays unset so the rerun can proceed"; fi
 
+# --- a clean merge of main onto the state head is not drift (DECISION-2506-1) ---
+# cm_main_commit <file> <content>: new commit on origin/main (pushed), worktree HEAD kept.
+cm_main_commit() {
+  local br cur
+  br="$(git -C "$WT" symbolic-ref --short HEAD)"
+  git -C "$WT" checkout -q --detach origin/main || fail "cm: checkout main"
+  mkdir -p "$(dirname "$WT/$1")"
+  printf '%s\n' "$2" >"$WT/$1"
+  git -C "$WT" add "$1"
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "main $1" || fail "cm: commit main"
+  git -C "$WT" push -q origin HEAD:main || fail "cm: push main"
+  CM_MAIN="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" checkout -q "$br" || fail "cm: return to branch"
+}
+cm_merge() { git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$1" >/dev/null 2>&1; }
+cm_point_pr_at_worktree() { printf '%s' "$(git -C "$WT" rev-parse HEAD)" >"$T/prhead"; }
+
+setup_case cm-clean
+bash "$TKT_STATE" "$S" set pr 7 || fail "cm-clean: set pr"
+bash "$TKT_STATE" "$S" set head "$H" || fail "cm-clean: set head"
+cm_main_commit docs-one.md one
+cm_merge "$CM_MAIN" || fail "cm-clean: merge"
+MH="$(git -C "$WT" rev-parse HEAD)"; cm_point_pr_at_worktree
+run_build --from gate
+case "$(first_line)" in "TKT tkt-build DRIFT"*) fail "cm-clean: drifted: $(first_line)";; esac
+expect_state head "$MH" cm-clean
+grep -q "merge-of-main head $H -> $MH" "${S%.state}.journal" || fail "cm-clean: journal lacks merge-of-main"
+
+setup_case cm-clean-review
+bash "$TKT_STATE" "$S" set pr 7 || fail "cm-clean-review: set pr"
+bash "$TKT_STATE" "$S" set head "$H" || fail "cm-clean-review: set head"
+cm_main_commit docs-one.md one
+cm_merge "$CM_MAIN" || fail "cm-clean-review: merge"
+MH="$(git -C "$WT" rev-parse HEAD)"; cm_point_pr_at_worktree
+run_build --from review
+case "$(first_line)" in "TKT tkt-build DRIFT"*) fail "cm-clean-review: drifted: $(first_line)";; esac
+expect_state head "$MH" cm-clean-review
+
+setup_case cm-conflict
+bash "$TKT_STATE" "$S" set pr 7 || fail "cm-conflict: set pr"
+bash "$TKT_STATE" "$S" set head "$H" || fail "cm-conflict: set head"
+printf 'ours\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m ours || fail "cm-conflict: ours"
+H="$(git -C "$WT" rev-parse HEAD)"; bash "$TKT_STATE" "$S" set head "$H" || fail "cm-conflict: set head"
+cm_main_commit clash.txt theirs
+cm_merge "$CM_MAIN" && fail "cm-conflict: expected conflict"
+printf 'resolved\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m resolved || fail "cm-conflict: commit"
+cm_point_pr_at_worktree
+run_build --from gate
+[ "$RC" -eq 3 ] || fail "cm-conflict exits 3 (rc=$RC)"
+expect_verdict "TKT tkt-build DRIFT state=$H worktree=*" "cm-conflict"
+expect_state head "$H" cm-conflict
+
+setup_case cm-edit
+bash "$TKT_STATE" "$S" set pr 7 || fail "cm-edit: set pr"
+bash "$TKT_STATE" "$S" set head "$H" || fail "cm-edit: set head"
+cm_main_commit docs-one.md one
+cm_merge "$CM_MAIN" || fail "cm-edit: merge"
+printf 'extra\n' >"$WT/extra.txt"; git -C "$WT" add extra.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q --amend --no-edit || fail "cm-edit: amend"
+cm_point_pr_at_worktree
+run_build --from gate
+[ "$RC" -eq 3 ] || fail "cm-edit exits 3 (rc=$RC)"
+expect_verdict "TKT tkt-build DRIFT state=$H worktree=*" "cm-edit"
+expect_state head "$H" cm-edit
+
+setup_case cm-offmain
+bash "$TKT_STATE" "$S" set pr 7 || fail "cm-offmain: set pr"
+bash "$TKT_STATE" "$S" set head "$H" || fail "cm-offmain: set head"
+br="$(git -C "$WT" symbolic-ref --short HEAD)"
+git -C "$WT" checkout -q --detach "$H^"
+printf 'side\n' >"$WT/side.txt"; git -C "$WT" add side.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m side || fail "cm-offmain: side"
+SIDE="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" checkout -q "$br"
+cm_merge "$SIDE" || fail "cm-offmain: merge"
+cm_point_pr_at_worktree
+run_build --from gate
+[ "$RC" -eq 3 ] || fail "cm-offmain exits 3 (rc=$RC)"
+expect_verdict "TKT tkt-build DRIFT state=$H worktree=*" "cm-offmain"
+expect_state head "$H" cm-offmain
+
 # --- a moved PR head is rejected before state writes ---
 setup_case moved-head
 bash "$TKT_STATE" "$S" set pr 7 || fail "set pr"

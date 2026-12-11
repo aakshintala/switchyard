@@ -43,6 +43,10 @@ plan_gate_lib="$script_dir/lib/plan-gate-args.sh"
 if [ ! -r "$plan_gate_lib" ]; then echo "tkt-build: cannot read shared lib: $plan_gate_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$plan_gate_lib"
+merge_of_main_lib="$script_dir/lib/merge-of-main.sh"
+if [ ! -r "$merge_of_main_lib" ]; then echo "tkt-build: cannot read shared lib: $merge_of_main_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$merge_of_main_lib"
 namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-build: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -408,6 +412,10 @@ if stored_head="$(tkt get head 2>/dev/null)"; then
         early_pr=""
       fi
     fi
+    # DECISION-2506-1: a clean merge of origin/main onto the state head is not drift.
+    if tkt_accept_merge_of_main "$worktree" "$stored_head" "$early_pr" tkt; then
+      stored_head="$early_pr"
+    fi
     if [ "$stored_head" != "$actual" ] || [ "$stored_head" != "$early_pr" ]; then
       msg="tkt-build: head drift: state $state head=$stored_head worktree $worktree HEAD=$actual pr ${early_pr:-unreadable}"
       if [ "$early_pr_list_empty" = 1 ]; then
@@ -624,6 +632,9 @@ else
     pr="$(tkt get pr 2>/dev/null || true)"; head="$(tkt get head 2>/dev/null || true)"
   fi
   pr_head="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
+  if [ "$pr_head" != "$head" ] && tkt_accept_merge_of_main "$worktree" "$head" "$pr_head" tkt; then
+    head="$pr_head"
+  fi
   if [ "$pr_head" != "$head" ]; then
     msg="tkt-build: head drift: state head=$head worktree $worktree HEAD=$head pr $pr head=${pr_head:-unreadable}"
     printf '%s\n' "$msg" >&2; emit "DRIFT state=$head worktree=$head pr=${pr_head:-unreadable}" 3 "$msg"

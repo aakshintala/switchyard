@@ -3691,6 +3691,67 @@ out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")"
 grep -q "RECOVER" <<<"$out" && fail "second call printed RECOVER"
 expect_slot fix2
 
+
+# --- a clean merge of main onto the state head is not drift (DECISION-2506-1) ---
+if want cm; then
+cm_main_commit() {
+  git -C "$WT" checkout -q --detach origin/main || fail "cm: checkout main"
+  printf '%s\n' "$2" >"$WT/$1"
+  git -C "$WT" add "$1"
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "main $1" || fail "cm: commit main"
+  git -C "$WT" push -q origin HEAD:main || fail "cm: push main"
+  CM_MAIN="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" checkout -q tkt-529 || fail "cm: return to branch"
+}
+cm_merge() { git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$1" >/dev/null 2>&1; }
+cm_run() { printf 'WT:%s' "$WT" >"$T/prhead"; run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?; }
+
+setup_case cm-clean
+cm_main_commit docs-one.md one
+cm_merge "$CM_MAIN" || fail "cm-clean: merge"
+MH="$(git -C "$WT" rev-parse HEAD)"
+cm_run
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" && fail "cm-clean drifted: $(head -n 1 <<<"$out")"
+[ "$(bash "$TKT_STATE" "$S" get head)" != "$OLD" ] || fail "cm-clean: head not advanced"
+grep -q "merge-of-main head $OLD -> $MH" "${S%.state}.journal" || fail "cm-clean: journal lacks merge-of-main"
+
+setup_case cm-conflict
+fixture_commit clash.txt ours "ours"
+OURS="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin tkt-529
+bash "$TKT_STATE" "$S" set head "$OURS" >/dev/null
+cm_main_commit clash.txt theirs
+cm_merge "$CM_MAIN" && fail "cm-conflict: expected conflict"
+printf 'resolved\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m resolved || fail "cm-conflict: commit"
+cm_run
+[ "$run_rc" = "3" ] || fail "cm-conflict exited $run_rc, want 3"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "cm-conflict bad verdict: $(head -n 1 <<<"$out")"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OURS" ] || fail "cm-conflict: head moved"
+
+setup_case cm-edit
+cm_main_commit docs-one.md one
+cm_merge "$CM_MAIN" || fail "cm-edit: merge"
+printf 'extra\n' >"$WT/extra.txt"; git -C "$WT" add extra.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q --amend --no-edit || fail "cm-edit: amend"
+cm_run
+[ "$run_rc" = "3" ] || fail "cm-edit exited $run_rc, want 3"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "cm-edit bad verdict: $(head -n 1 <<<"$out")"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "cm-edit: head moved"
+
+setup_case cm-offmain
+git -C "$WT" checkout -q --detach "$OLD^"
+printf 'side\n' >"$WT/side.txt"; git -C "$WT" add side.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m side || fail "cm-offmain: side"
+SIDE="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" checkout -q tkt-529
+cm_merge "$SIDE" || fail "cm-offmain: merge"
+cm_run
+[ "$run_rc" = "3" ] || fail "cm-offmain exited $run_rc, want 3"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "cm-offmain bad verdict: $(head -n 1 <<<"$out")"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "cm-offmain: head moved"
+fi
+
 # 8. DRIFT A: forward worktree commit with no job recorded exits 3.
 setup_case drifta
 printf 'outside\n' >"$WT/evil.txt"

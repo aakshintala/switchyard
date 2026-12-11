@@ -112,6 +112,10 @@ if [ -n "$collect_verify_job" ]; then collect_verify_job="$(resolve_job_id_argum
 
 # shellcheck disable=SC1090
 . "$script_dir/lib/job-refusal.sh"
+merge_of_main_lib="$script_dir/lib/merge-of-main.sh"
+if [ ! -r "$merge_of_main_lib" ]; then echo "tkt-fix: cannot read shared lib: $merge_of_main_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$merge_of_main_lib"
 model_family_lib="$script_dir/lib/model-family.sh"
 if [ ! -r "$model_family_lib" ]; then echo "tkt-fix: cannot read shared lib: $model_family_lib" >&2; exit 2; fi
 models_file="$script_dir/../delegate/config/models.json"
@@ -1040,6 +1044,8 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
       adopt_pending=0
     fi
   fi
+  # DECISION-2506-1: a clean merge of origin/main onto the state head is not drift.
+  if tkt_accept_merge_of_main "$worktree" "$stored" "$prhead" t; then stored="$prhead"; fi
   if [ "$stored" = "$prhead" ] && [ "$prhead" = "$actual" ]; then :; else
     # Drift the open fix job's own push caused is accepted: the PR head
     # descends from the state head and the worktree matches the PR head,
@@ -1370,17 +1376,8 @@ fill_round_head() {
   t journal "fix_round.$n.head filled from branch head $target at $why"
 }
 
-is_clean_main_merge() {
-  local commit="$1" parents merge_commit parent1 parent2 extra automatic_tree commit_tree
-  parents="$(git -C "$worktree" rev-list --parents -n 1 "$commit" 2>/dev/null)" || return 1
-  read -r merge_commit parent1 parent2 extra <<<"$parents"
-  [ -n "$parent1" ] && [ -n "$parent2" ] && [ -z "$extra" ] || return 1
-  git -C "$worktree" merge-base --is-ancestor "$parent2" origin/main 2>/dev/null || return 1
-  # merge-tree --write-tree (Git 2.38+) fails on conflicts; those merges stay unaccounted.
-  automatic_tree="$(git -C "$worktree" merge-tree --write-tree "$parent1" "$parent2" 2>/dev/null)" || return 1
-  commit_tree="$(git -C "$worktree" rev-parse --verify "${commit}^{tree}" 2>/dev/null)" || return 1
-  [ "$automatic_tree" = "$commit_tree" ]
-}
+# The coverage scan accepts a clean merge of main onto any first parent.
+is_clean_main_merge() { tkt_clean_merge_of_main "$worktree" "$1"; }
 
 repair_ruling_is_spent_grant() {
   local ruling_id="$1" grant_candidate recorded_grant slot_grant
