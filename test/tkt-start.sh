@@ -1744,6 +1744,35 @@ grep -qF "tkt-start: --model role 'lane' requires an effort suffix (e.g. :medium
   || fail "openai-dot-prefix-bare: stderr does not name the role: $(cat "$CDIR/stderr")"
 [ ! -e "$RUN/widget-42.state" ] || fail "openai-dot-prefix-bare: state was written"
 
+# The pool's standing ruling seeds ruling.* in new state; set keys stay; no URL sets nothing.
+RURL=https://github.com/aakshintala/switchyard/issues/2365#issuecomment-7626556319
+RULING_FIXTURE="$T/ruling-pool"
+mkdir -p "$RULING_FIXTURE/bin"
+cp "$SCRIPT_DIR/../bin/tkt-start" "$SCRIPT_DIR/../bin/tkt-state" "$RULING_FIXTURE/bin/"
+cp -R "$SCRIPT_DIR/../bin/lib" "$RULING_FIXTURE/bin/"
+printf 'Reviews: x, with --model-ruling %s\n' "$RURL" >"$RULING_FIXTURE/bin/lib/pool.md"
+setup ruling-seed ONE AGAINST
+TKT="$RULING_FIXTURE/bin/tkt-start"
+run_start --no-preflight
+want "SKIPPED filing=" 0 ruling-seed
+for k in review verify overbuild verifier; do
+  grep -qxF "ruling.$k=$RURL" "$RUN/widget-42.state" || fail "ruling-seed: ruling.$k not set"
+done
+grep -qF "tkt-start ruling.{review,verify,overbuild,verifier} from pool.md standing ruling $RURL" "$RUN/widget-42.journal" \
+  || fail "ruling-seed: journal line missing"
+bash "$RULING_FIXTURE/bin/tkt-state" "$RUN/widget-42.state" set ruling.review https://example.test/kept
+bash "$RULING_FIXTURE/bin/tkt-state" "$RUN/widget-42.state" set ruling.verify ""
+run_start --no-preflight
+want "SKIPPED filing=" 0 ruling-kept
+grep -qxF "ruling.review=https://example.test/kept" "$RUN/widget-42.state" || fail "ruling-kept: pre-set key overwritten"
+grep -qxF "ruling.overbuild=$RURL" "$RUN/widget-42.state" || fail "ruling-kept: set key lost"
+printf 'No ruling here.\n' >"$RULING_FIXTURE/bin/lib/pool.md"
+setup ruling-none ONE AGAINST
+run_start --no-preflight
+want "SKIPPED filing=" 0 ruling-none
+grep -q '^ruling\.' "$RUN/widget-42.state" && fail "ruling-none: ruling key written"
+TKT="$SCRIPT_DIR/../bin/tkt-start"
+
 setup openai-suffixed ONE AGAINST
 remove_model_role planner
 run_start --no-preflight --model planner=openai/gpt-6-luna:medium
