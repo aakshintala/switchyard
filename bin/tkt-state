@@ -190,7 +190,10 @@ check_write_authority() {
       echo 'tkt-state: invalid repair URL; expected an https://github.com/<owner>/<repo>/(issues|pull)/<n>#issuecomment-<digits> comment' >&2
       stop_provenance_refusal
     fi
-    tkt_refuse_inside_delegate tkt-state
+    if [ -n "${DELEGATE_JOB_ID:-}" ]; then
+      (tkt_refuse_inside_delegate tkt-state)
+      stop_provenance_refusal
+    fi
     if repair_url_is_grant; then
       echo 'tkt-state: refusing to cite a grant as a repair: a grant authorises a round, not a provenance write' >&2
       stop_provenance_refusal

@@ -65,6 +65,8 @@ DELEGATE_JOB_ID=job-1 bash "$REAL_BIN/tkt-state" --repair "$URL" "$JOB_STATE" se
 [ "$rc" -eq 2 ] || { echo "tkt-state guard: repair inside a job returned $rc, want 2" >&2; exit 1; }
 grep -Fq 'refusing to run inside delegate job job-1' "$T/err" \
   || { echo "tkt-state guard: repair inside a job omitted the job refusal: $(cat "$T/err")" >&2; exit 1; }
+grep -Fq 'stop: report this refusal to flywheel' "$T/err" \
+  || { echo "tkt-state guard: repair inside a job omitted the stop line: $(cat "$T/err")" >&2; exit 1; }
 cmp -s "$T/job-before.state" "$JOB_STATE" || { echo 'tkt-state guard: repair inside a job changed state' >&2; exit 1; }
 [ ! -e "$JOB_JOURNAL" ] || { echo 'tkt-state guard: repair inside a job changed the journal' >&2; exit 1; }
 [ "$(DELEGATE_JOB_ID=job-1 bash "$REAL_BIN/tkt-state" "$JOB_STATE" get round)" = 1 ] \
