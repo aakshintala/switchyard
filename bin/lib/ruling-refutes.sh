@@ -309,6 +309,34 @@ ruling_carry_comment_ok() {
   return 1
 }
 
+# Map line $2 of path $1 from commit $3 to commit $4 through the diff (#2541).
+# Prints "<new path> <new line>" and succeeds only when the diff left that line
+# untouched: a line inside a changed old range, a path missing at the new
+# commit or an unreadable commit gives no mapping. Uses ruling_carry_worktree.
+ruling_map_line() {
+  local path="$1" line="$2" since_sha="$3" now="$4" wt="${ruling_carry_worktree:-}" status old new newpath diff
+  [ -n "$wt" ] && [ -n "$since_sha" ] && [ -n "$now" ] || return 1
+  git -C "$wt" rev-parse --verify -q "$since_sha^{commit}" >/dev/null 2>&1 || return 1
+  git -C "$wt" rev-parse --verify -q "$now^{commit}" >/dev/null 2>&1 || return 1
+  newpath="$path"
+  while IFS=$'\t' read -r status old new; do
+    case "$status" in
+      D*) [ "$old" != "$path" ] || return 1 ;;
+      R*) [ "$old" != "$path" ] || newpath="$new" ;;
+    esac
+  done < <(git -C "$wt" -c core.quotepath=off diff --name-status -M "$since_sha" "$now" 2>/dev/null)
+  diff="$(git -C "$wt" -c core.quotepath=off diff -U0 -M "$since_sha" "$now" -- "$path" "$newpath" 2>/dev/null)" || return 1
+  printf '%s\n' "$diff" | awk -v path="$newpath" -v line="$line" '
+    /^@@ / {
+      split($2, o, ","); split($3, n, ",")
+      a = substr(o[1], 2) + 0; b = (o[2] == "" ? 1 : o[2] + 0); d = (n[2] == "" ? 1 : n[2] + 0)
+      if (b > 0 && line >= a && line <= a + b - 1) { bad = 1; exit }
+      end = (b > 0 ? a + b - 1 : a)
+      if (end < line) offset += d - b
+    }
+    END { if (bad) exit 1; printf "%s %d\n", path, line + offset }'
+}
+
 # Carry refutes journaled earlier forward (#2532). Reads the `ruling <url>
 # refutes <prefix>` lines of the journal ($1) and re-matches each prefix against
 # the sources given after it (the same <kind> <file> pairs the passed refutes
@@ -316,20 +344,34 @@ ruling_carry_comment_ok() {
 # ruling_refute_* arrays and its index to ruling_refute_carried; none drops it
 # silently; several rows skip it with a line in ruling_carry_notes. A
 # location-only prefix, or one the arrays already hold, is skipped.
+# A `P<n> <path>:<line> <text>` prefix that matches no row is retried with the
+# line mapped through the diff from the commit it was journaled at (its
+# trailing ` at=<sha>`, else the verify head of the nearest earlier `tkt-fix
+# verify round=<n> ... head=<sha>` journal line) to ruling_carry_head, in
+# ruling_carry_worktree (#2541). The comment re-check keeps the original prefix.
 # ruling_carry_lines gets the journal-form line of each carried refute.
 ruling_refutes_carry() {
-  local journal="$1" line rest url prefix index seen
+  local journal="$1" line rest url prefix index seen at since_sha vhead="" mapped new_prefix old_line
+  local mapped_path mapped_line carried_suffix check_prefix
   shift
   ruling_carry_lines=()
   ruling_carry_notes=()
   [ -r "$journal" ] || return 0
   local -a done_keys=()
   while IFS= read -r line; do
+    case "$line" in
+      *" tkt-fix verify round="*" head="*)
+        vhead="${line##* head=}"; vhead="${vhead%% *}"; continue ;;
+    esac
     case "$line" in *" ruling "*" refutes "*) ;; *) continue ;; esac
     rest="${line#* ruling }"
     url="${rest%% refutes *}"
     prefix="${rest#* refutes }"
+    # A mapped carry is journaled with its old line; the original line carries it again.
+    case "$prefix" in *" (carried, "*) continue ;; esac
     prefix="${prefix% (carried)}"
+    at=""
+    if [[ "$prefix" =~ ^(.*)\ at=([0-9a-f]{7,40})$ ]]; then prefix="${BASH_REMATCH[1]}"; at="${BASH_REMATCH[2]}"; fi
     case "$url" in *[[:space:]]*|'') continue ;; esac
     ruling_refute_prefix_is_location_only "$prefix" && continue
     ruling_match_has "$url $prefix" ${done_keys[@]+"${done_keys[@]}"} && continue
@@ -343,12 +385,34 @@ ruling_refutes_carry() {
     [ "$seen" -eq 0 ] || continue
     ruling_match_begin
     ruling_match_sources "$prefix" "$@"
+    check_prefix="$prefix"
+    carried_suffix=" (carried)"
+    if [ "$ruling_match_count" -eq 0 ]; then
+      since_sha="${at:-$vhead}"
+      if [[ "$prefix" =~ ^(P[123][[:space:]]+)([^[:space:]]+):([0-9]+)(.*)$ ]] \
+        && mapped="$(ruling_map_line "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "$since_sha" "${ruling_carry_head:-}")"; then
+        mapped_path="${mapped% *}"; mapped_line="${mapped##* }"
+        new_prefix="${BASH_REMATCH[1]}$mapped_path:$mapped_line${BASH_REMATCH[4]}"
+        old_line="${BASH_REMATCH[3]}"
+        [ "$new_prefix" != "$prefix" ] || continue
+        for ((index = 0; index < ${#ruling_refute_ids[@]}; index++)); do
+          if [ "${ruling_refute_urls[$index]}" = "$url" ] && [ "${ruling_refute_prefixes[$index]}" = "$new_prefix" ]; then
+            seen=1
+          fi
+        done
+        [ "$seen" -eq 0 ] || continue
+        ruling_match_begin
+        ruling_match_sources "$new_prefix" "$@"
+        carried_suffix=" (carried, $old_line->$mapped_line at $(git -C "$ruling_carry_worktree" rev-parse "$since_sha")..$(git -C "$ruling_carry_worktree" rev-parse "${ruling_carry_head}"))"
+        prefix="$new_prefix"
+      fi
+    fi
     [ "$ruling_match_count" -ne 0 ] || continue
     if [ "$ruling_match_count" -ne 1 ]; then
       ruling_carry_notes+=("carried refute not applied, it now matches $ruling_match_count rows: $prefix")
       continue
     fi
-    if ! ruling_carry_comment_ok "$url" "${ruling_carry_alt_pr:-}" "$prefix"; then
+    if ! ruling_carry_comment_ok "$url" "${ruling_carry_alt_pr:-}" "$check_prefix"; then
       ruling_carry_notes+=("carried refute not applied: comment ${url##*issuecomment-} could not be re-verified")
       continue
     fi
@@ -357,7 +421,9 @@ ruling_refutes_carry() {
     ruling_refute_prefixes+=("$prefix")
     ruling_refute_bases+=("$ruling_match_base")
     ruling_refute_carried+=("$((${#ruling_refute_ids[@]} - 1))")
-    ruling_carry_lines+=("ruling $url refutes $prefix (carried)")
+    # shellcheck disable=SC2034 # read by the caller
+    ruling_refute_suffix[${#ruling_refute_ids[@]} - 1]="$carried_suffix"
+    ruling_carry_lines+=("ruling $url refutes $prefix$carried_suffix")
   done <"$journal"
 }
 

@@ -643,6 +643,8 @@ ruling_ids=(); ruling_urls=(); ruling_bodies=(); ruling_notes=()
 ruling_refute_ids=(); ruling_refute_urls=(); ruling_refute_prefixes=(); ruling_refute_bases=()
 # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
 ruling_refute_carried=()
+# shellcheck disable=SC2034 # set by lib/ruling-refutes.sh
+ruling_refute_suffix=()
 ruling_carry_lines=(); ruling_carry_notes=()
 ruling_grant_ids=()
 grant_comment_count=0; grant_accepted=0; grant_id=""; grant_url=""; grant_round=""
@@ -1000,7 +1002,8 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
     limited=0
   fi
   for ruling_index in "${!ruling_refute_ids[@]}"; do
-    t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
+    refute_at="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+    t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}${refute_at:+ at=$refute_at}"
   done
   for ruling_index in "${!ruling_ids[@]}"; do
     ruling_notes+=("ruling: ${ruling_urls[$ruling_index]}")
@@ -1661,6 +1664,10 @@ run_scoped_verify() {
   # Refutes journaled in earlier rounds still apply to a row that is re-listed (#2532).
   # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
   ruling_carry_alt_pr="$(t get pr 2>/dev/null || true)"
+  # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+  ruling_carry_worktree="$worktree"
+  # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+  ruling_carry_head="$new_head"
   ruling_refutes_carry "${state%.state}.journal" history "$history_file"
   for carried_line in ${ruling_carry_lines[@]+"${ruling_carry_lines[@]}"}; do
     t journal "$carried_line"
