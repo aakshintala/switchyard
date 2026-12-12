@@ -96,6 +96,9 @@ emit() {
   shift 2
   printf 'TKT tkt-verify %s\n' "$message"
   [ "$#" -eq 0 ] || printf '%s\n' "$@"
+  local carry_line
+  for carry_line in ${ruling_carry_notes[@]+"${ruling_carry_notes[@]}"}; do printf 'tkt-verify: %s\n' "$carry_line"; done
+  for carry_line in ${ruling_carry_lines[@]+"${ruling_carry_lines[@]}"}; do printf '%s\n' "$carry_line"; done
   if [ -n "${grant_url:-}" ]; then
     printf 'Recorded round grant: %s (round %s)\n' "$grant_url" "$grant_round"
   fi
@@ -191,7 +194,9 @@ if [ "$reverify" -eq 1 ]; then
   [ "$recorded_head" = "$head" ] || emit "PRECONDITION reverify=head-mismatch" 2 "last verify head=$recorded_head does not equal reviewed HEAD=$head"
   head_is_reviewed=1
 elif [ "$head" = "$reviewed" ]; then
-  [ "${#ruling_requested[@]}" -gt 0 ] || emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
+  # Earlier journaled refutes may still close rows (#2532); with none, nothing to verify.
+  [ "${#ruling_requested[@]}" -gt 0 ] || ruling_refutes_journaled "${state%.state}.journal" \
+    || emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
   head_is_reviewed=1
 fi
 if [ "$reverify" -eq 1 ]; then
@@ -212,10 +217,18 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/tkt-verify.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 ruling_ids=(); ruling_urls=(); ruling_bodies=(); ruling_grant_ids=()
 ruling_refute_ids=(); ruling_refute_urls=(); ruling_refute_prefixes=(); ruling_refute_bases=()
+# shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+ruling_refute_carried=()
+ruling_carry_lines=(); ruling_carry_notes=(); ruling_passed_count=0
 grant_comment_count=0
 grant_accepted=0
 grant_id=""
 grant_url=""
+journal_refute() {
+  local index="$1" suffix=""
+  ! ruling_refute_is_carried "$index" || suffix=" (carried)"
+  t journal "ruling ${ruling_refute_urls[$index]} refutes ${ruling_refute_prefixes[$index]}$suffix"
+}
 ruling_refuse() {
   local reason="$1" comment="$2" hint="${3:-}"
   if [ -n "$hint" ]; then emit "RULING-REFUSED reason=$reason comment=$comment" 2 "$hint"; fi
@@ -262,12 +275,18 @@ verify_ruling_closes_recorded_p12() {
 
 if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
   state_findings="$(t get findings 2>/dev/null || true)"
+  if [ "${#ruling_requested[@]}" -eq 0 ] && [ -z "$state_findings" ]; then
+    emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
+  fi
   if [ -z "$state_findings" ]; then
     ruling_refuse findings-mismatch "${ruling_requested[0]}" \
       "state findings path is missing; set the state's findings key and pass the same path with --findings"
   fi
   state_findings_abs="$(absolute_findings_path "$state_findings" 2>/dev/null || true)"
   findings_abs="$(absolute_findings_path "$findings" 2>/dev/null || true)"
+  if [ "${#ruling_requested[@]}" -eq 0 ] && { [ -z "$state_findings_abs" ] || [ "$state_findings_abs" != "$findings_abs" ]; }; then
+    emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
+  fi
   if [ -z "$state_findings_abs" ] || [ "$state_findings_abs" != "$findings_abs" ]; then
     ruling_refuse findings-mismatch "${ruling_requested[0]}" \
       "state findings path is $state_findings; pass --findings to this path"
@@ -375,6 +394,10 @@ for ruling_index in "${!ruling_ids[@]}"; do
       "$ruling_refutes_hint"
   fi
 done
+ruling_passed_count="${#ruling_refute_ids[@]}"
+# shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+ruling_carry_alt_pr="$pr"
+ruling_refutes_carry "${state%.state}.journal" "${ruling_match_sources[@]}"
 reviewed_all_refuted=0
 if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ] && ruling_refutes_all_open_rows "$findings_for_review" "$ruling_history_source"; then
   reviewed_all_refuted=1
@@ -400,7 +423,7 @@ fi
 if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
   if [ "$reviewed_all_refuted" -eq 1 ]; then
     for ruling_index in "${!ruling_refute_ids[@]}"; do
-      t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
+      journal_refute "$ruling_index"
     done
     if [ -n "$issue" ]; then set_namebase "$repo" "$issue"; else namebase="${repo##*/}"; fi
     part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
@@ -417,6 +440,7 @@ if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ]; then
     ship_command="tkt-ship $(printf '%q' "$state")"
     emit "RULED unverified head=$head" 0 "$ship_command"
   fi
+  ruling_carry_lines=()
   # NOTHING-TO-VERIFY records no grant, so emit must not print one.
   grant_url=""
   emit "NOTHING-TO-VERIFY" 1 "HEAD=$head is already reviewed"
@@ -447,7 +471,7 @@ if [ "$ruling_closed_verify_head" -eq 1 ]; then
     emit "HEAD-MOVED head=$head worktree=$post_worktree_head origin/$branch=$post_origin_head pr=$post_pr_head" 1
   fi
   for ruling_index in "${!ruling_refute_ids[@]}"; do
-    t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
+    journal_refute "$ruling_index"
   done
   if [ -n "$issue" ]; then set_namebase "$repo" "$issue"; else namebase="${repo##*/}"; fi
   part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
@@ -478,7 +502,7 @@ if [ "$grant_accepted" -eq 1 ]; then
 fi
 # Archived refute-only rulings at the newest recorded verify head re-score it without counting a round.
 refute_only_rescore=0
-if [ "$reverify" -eq 0 ] && [ "$grant_comment_count" -eq 0 ] && [ "${#ruling_refute_ids[@]}" -gt 0 ] \
+if [ "$reverify" -eq 0 ] && [ "$grant_comment_count" -eq 0 ] && [ "$ruling_passed_count" -gt 0 ] \
   && [ -n "$last_recorded_verify_head" ] && [ "$head" = "$last_recorded_verify_head" ]; then
   refute_only_rescore=1
   for ruling_id in "${ruling_ids[@]}"; do
@@ -503,7 +527,7 @@ if [ "${#ruling_refute_ids[@]}" -gt 0 ]; then
     esac
   fi
   for ruling_index in "${!ruling_refute_ids[@]}"; do
-    t journal "ruling ${ruling_refute_urls[$ruling_index]} refutes ${ruling_refute_prefixes[$ruling_index]}"
+    journal_refute "$ruling_index"
   done
 fi
 fixslot="$(t get fixslot 2>/dev/null || printf '0')"

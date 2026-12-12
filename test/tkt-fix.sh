@@ -1070,6 +1070,25 @@ journal="${S%.state}.journal"
 grep -Fq "ruling $html_url refutes P2 fix.txt:2" "$journal" || fail "ruling-refutes-one journal lacks ruling record"
 fi
 
+# #2532: a refute journaled in an earlier round marks the re-listed row with no --ruling.
+if want ruling-refutes-carry; then
+setup_case ruling-refutes-carry
+printf 'P1 fix.txt:1 — a\nP2 fix.txt:2 — b\n' >"$CDIR/findings.md"
+bash "$TKT_STATE" "$S" set findings "$CDIR/findings.md" >/dev/null
+repo="$(bash "$TKT_STATE" "$S" get repo)"
+issue="$(bash "$TKT_STATE" "$S" get issue)"
+html_url="https://github.com/switchyard/switchyard/issues/$issue#issuecomment-99"
+printf '2026-11-14T00:00:00Z ruling %s refutes P2 fix.txt:2 — b\n2026-11-14T00:00:00Z ruling %s refutes P1 fix.txt:1\n' "$html_url" "$html_url" >>"${S%.state}.journal"
+write_ruling_comment 99 $'refutes: P2 fix.txt:2 — b, because'
+printf 'ruling' >"$T/vermode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = "1" ] || fail "ruling-refutes-carry exited $run_rc, want 1: $out $(cat "$T/stderr")"
+awk '/^P2 fix.txt:2 — b/ { if (getline <= 0 || $0 !~ /^refuted: recorded ruling /) exit 1; found=1 } END { exit !found }' "$T/verify-input-1.md" || fail "ruling-refutes-carry did not mark P2"
+if awk '/^P1 fix.txt:1 — a/ { if (getline > 0 && $0 ~ /^refuted:/) found=1 } END { exit !found }' "$T/verify-input-1.md"; then fail "ruling-refutes-carry carried a location-only refute onto P1"; fi
+grep -Fxq "ruling $html_url refutes P2 fix.txt:2 — b (carried)" <<<"$out" || fail "ruling-refutes-carry output lacks the carried line: $out"
+grep -Fxq "ruling $html_url refutes P2 fix.txt:2 — b (carried)" <(cut -d' ' -f2- "${S%.state}.journal") || fail "ruling-refutes-carry journal lacks the carried line"
+fi
+
 if want ruling-refutes-backtick; then
   run_ruling_refutes_row ruling-refutes-backtick 'P2 `fix.txt:2` — b' 'P2 fix.txt:2'
 fi

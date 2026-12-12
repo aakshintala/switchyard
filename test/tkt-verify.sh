@@ -476,8 +476,119 @@ run_ruling_refutes_reviewed_spent_grant() {
     || fail "ruling-refutes-reviewed-spent-grant did not journal its refutation"
 }
 
+carry_journal() {
+  printf '2026-11-14T00:00:00Z ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-%s refutes %s\n' "$1" "$2" >>"${S%.state}.journal"
+}
+
+# #2532: a refute journaled earlier closes the same re-listed row with no --ruling.
+run_carry_closes() {
+  local name="$1" start_round="${2:-0}" line journal
+  setup_case "$name"
+  install_delegate_probe
+  set_state reviewed "$HEAD"
+  set_state round "$start_round"
+  printf 'P1 src/main.sh:1 — initial finding\nP2 src/worker.sh:2 — another finding\n' >"$F"
+  set_state findings "$F"
+  carry_journal 950 'P1 src/main.sh:1 — initial finding'
+  carry_journal 951 'P2 src/worker.sh:2 — another'
+  write_ruling_comment 950 'refutes: P1 src/main.sh:1 — initial finding'
+  write_ruling_comment 951 $'refutes: P2 src/worker.sh:2 — another, with a reason'
+  journal="${S%.state}.journal"
+  run_verify_rulings
+  [ "$RC" = 0 ] || fail "$name exited $RC, want 0: $OUT $(cat "$T/stderr")"
+  assert_first_verdict 'RULED unverified' "$name"
+  for line in 'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-950 refutes P1 src/main.sh:1 — initial finding (carried)' \
+    'ruling https://github.com/switchyard/switchyard/issues/1756#issuecomment-951 refutes P2 src/worker.sh:2 — another (carried)'; do
+    grep -Fxq "$line" <<<"$OUT" || fail "$name output omitted: $line: $OUT"
+    grep -Fq "$line" "$journal" || fail "$name journal omitted: $line"
+  done
+  [ "$(read_state round)" = "$start_round" ] || fail "$name changed round"
+  [ -z "$(read_state grant.1 2>/dev/null || true)" ] || fail "$name recorded a grant"
+  assert_no_review "$name"
+}
+
+run_carry_location_only() {
+  setup_case carry-location-only
+  set_state reviewed "$HEAD"
+  printf 'P2 src/a.rs:12 — a different finding on the same line\n' >"$F"
+  set_state findings "$F"
+  carry_journal 952 'P2 src/a.rs:12'
+  carry_journal 953 'P2 src/a.rs'
+  carry_journal 954 'P2 src/a.rs:12 —'
+  run_verify_rulings
+  [ "$RC" = 1 ] || fail "carry-location-only exited $RC, want 1: $OUT $(cat "$T/stderr")"
+  assert_first_verdict NOTHING-TO-VERIFY carry-location-only
+  ! grep -Fq '(carried)' <<<"$OUT" || fail "carry-location-only carried a location-only prefix: $OUT"
+  ! grep -Fq '(carried)' "${S%.state}.journal" || fail "carry-location-only journalled a carry"
+}
+
+run_carry_ambiguous() {
+  setup_case carry-ambiguous
+  set_state reviewed "$HEAD"
+  printf 'P2 src/a.rs flaky retry loop\nP2 src/a.rs flaky retry in teardown\n' >"$F"
+  set_state findings "$F"
+  carry_journal 955 'P2 src/a.rs flaky retry'
+  run_verify_rulings
+  [ "$RC" = 1 ] || fail "carry-ambiguous exited $RC, want 1: $OUT $(cat "$T/stderr")"
+  assert_first_verdict NOTHING-TO-VERIFY carry-ambiguous
+  grep -Fq 'carried refute not applied, it now matches 2 rows: P2 src/a.rs flaky retry' <<<"$OUT" || fail "carry-ambiguous printed no note: $OUT"
+  ! grep -Fq '(carried)' "${S%.state}.journal" || fail "carry-ambiguous journalled a carry"
+}
+
+# A journal line is lane-writable: a line no GitHub comment backs is not carried.
+run_carry_forged() {
+  setup_case carry-forged
+  set_state reviewed "$HEAD"
+  printf 'P1 src/main.sh:1 — initial finding\nP2 src/worker.sh:2 — another finding\n' >"$F"
+  set_state findings "$F"
+  carry_journal 958 'P1 src/main.sh:1 — initial finding'
+  carry_journal 959 'P2 src/worker.sh:2 — another'
+  write_ruling_comment 959 $'refutes: P2 src/other.sh:9 — something else\nrefutes: P2 src/worker.sh:2'
+  run_verify_rulings
+  [ "$RC" = 1 ] || fail "carry-forged exited $RC, want 1: $OUT $(cat "$T/stderr")"
+  assert_first_verdict NOTHING-TO-VERIFY carry-forged
+  grep -Fq 'carried refute not applied: comment 958 could not be re-verified' <<<"$OUT" || fail "carry-forged (no comment) printed no note: $OUT"
+  grep -Fq 'carried refute not applied: comment 959 could not be re-verified' <<<"$OUT" || fail "carry-forged (no matching refutes line) printed no note: $OUT"
+  ! grep -Fq '(carried)' "${S%.state}.journal" || fail "carry-forged journalled a carry"
+}
+
+run_carry_row_gone() {
+  setup_case carry-row-gone
+  set_state reviewed "$HEAD"
+  printf 'P2 src/other.rs:3 — unrelated finding\n' >"$F"
+  set_state findings "$F"
+  carry_journal 956 'P2 src/a.rs:12 — flaky retry loop'
+  run_verify_rulings
+  [ "$RC" = 1 ] || fail "carry-row-gone exited $RC, want 1: $OUT $(cat "$T/stderr")"
+  assert_first_verdict NOTHING-TO-VERIFY carry-row-gone
+  ! grep -Fq 'carried' <<<"$OUT" || fail "carry-row-gone was not silent: $OUT"
+  ! grep -Fq '(carried)' "${S%.state}.journal" || fail "carry-row-gone journalled a carry"
+}
+
+run_carry_passed_no_duplicate() {
+  local count
+  setup_case carry-passed-no-duplicate
+  install_delegate_probe
+  set_state reviewed "$HEAD"
+  printf 'P1 src/main.sh:1 — initial finding\n' >"$F"
+  set_state findings "$F"
+  carry_journal 957 'P1 src/main.sh:1 — initial finding'
+  write_ruling_comment 957 'refutes: P1 src/main.sh:1 — initial finding'
+  run_verify_ruling 957
+  [ "$RC" = 0 ] || fail "carry-passed-no-duplicate exited $RC, want 0: $OUT $(cat "$T/stderr")"
+  ! grep -Fq '(carried)' <<<"$OUT" || fail "carry-passed-no-duplicate carried a passed refute: $OUT"
+  count="$(grep -c 'issuecomment-957 refutes' "${S%.state}.journal")"
+  [ "$count" = 2 ] || fail "carry-passed-no-duplicate journal has $count lines for 957, want 2 (seed plus one)"
+}
+
 if [ -n "${CASE:-}" ]; then
   case "$CASE" in
+    carry-closes) run_carry_closes carry-closes; run_carry_closes carry-closes-round2 2; exit 0 ;;
+    carry-location-only) run_carry_location_only; exit 0 ;;
+    carry-ambiguous) run_carry_ambiguous; exit 0 ;;
+    carry-row-gone) run_carry_row_gone; exit 0 ;;
+    carry-forged) run_carry_forged; exit 0 ;;
+    carry-passed-no-duplicate) run_carry_passed_no_duplicate; exit 0 ;;
     ruling-refutes-reviewed-all) run_ruling_refutes_reviewed_all; exit 0 ;;
     ruling-refutes-line-drift) run_ruling_refutes_line_drift; exit 0 ;;
     ruling-refutes-line-drift-ambiguous) run_ruling_refutes_line_drift_ambiguous; exit 0 ;;
