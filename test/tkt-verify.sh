@@ -581,8 +581,74 @@ run_carry_passed_no_duplicate() {
   [ "$count" = 2 ] || fail "carry-passed-no-duplicate journal has $count lines for 957, want 2 (seed plus one)"
 }
 
+# #2541: a refute follows its line through the diff. Args: case name, shell
+# that edits the worktree between THEN and NOW, findings row, expected carried
+# suffix (empty means not carried), journal form (at | recorded).
+run_carry_moved() {
+  local name="$1" mutate="$2" row="$3" want="$4" form="${5:-at}" since_sha now journal url prefix
+  setup_case "$name"
+  install_delegate_probe
+  mkdir -p "$WT/src"
+  seq -f 'line%g' 1 10 >"$WT/src/m.sh"
+  git -C "$WT" add src/m.sh
+  git -C "$WT" commit --quiet -m 'test: then'
+  since_sha="$(git -C "$WT" rev-parse HEAD)"
+  (cd "$WT" && eval "$mutate") || fail "$name mutate failed"
+  git -C "$WT" add -A
+  git -C "$WT" commit --quiet -m 'test: now'
+  now="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push --quiet origin "$BRANCH" || fail "$name push"
+  printf '%s\n' "$now" >"$PR_HEAD"
+  set_state head "$now"
+  set_state reviewed "$now"
+  printf '%s\n' "$row" >"$F"
+  set_state findings "$F"
+  journal="${S%.state}.journal"
+  url=https://github.com/switchyard/switchyard/issues/1756#issuecomment-
+  if [ "$form" = at ]; then
+    carry_journal 960 "P2 src/m.sh:5 — flaky retry loop at=$since_sha"
+  else
+    printf '2026-11-14T00:00:00Z tkt-fix verify round=1 slot=1 head=%s\n' "$since_sha" >>"$journal"
+    carry_journal 960 'P2 src/m.sh:5 — flaky retry loop'
+  fi
+  write_ruling_comment 960 'refutes: P2 src/m.sh:5 — flaky retry loop'
+  run_verify_rulings
+  if [ -z "$want" ]; then
+    [ "$RC" = 1 ] || fail "$name exited $RC, want 1: $OUT $(cat "$T/stderr")"
+    assert_first_verdict NOTHING-TO-VERIFY "$name"
+    ! grep -Fq '(carried' <<<"$OUT" || fail "$name carried: $OUT"
+    ! grep -Fq '(carried' "$journal" || fail "$name journalled a carry"
+    return 0
+  fi
+  [ "$RC" = 0 ] || fail "$name exited $RC, want 0: $OUT $(cat "$T/stderr")"
+  assert_first_verdict 'RULED unverified' "$name"
+  prefix="${want%%|*}"
+  want="ruling ${url}960 refutes $prefix (carried, ${want#*|} at $since_sha..$now)"
+  grep -Fxq "$want" <<<"$OUT" || fail "$name output omitted: $want: $OUT"
+  grep -Fq "$want" "$journal" || fail "$name journal omitted: $want"
+  assert_no_review "$name"
+}
+
+run_carry_moved_all() {
+  run_carry_moved carry-moved-insert "{ printf 'x1\nx2\n'; cat src/m.sh; } >t && mv t src/m.sh" \
+    'P2 src/m.sh:7 — flaky retry loop' 'P2 src/m.sh:7 — flaky retry loop|5->7'
+  run_carry_moved carry-moved-edited "{ echo x1; perl -pe 's/^line5\$/line5 edit/' src/m.sh; } >t && mv t src/m.sh" \
+    'P2 src/m.sh:6 — flaky retry loop' ''
+  run_carry_moved carry-moved-delete "sed -e 1,2d src/m.sh >t && mv t src/m.sh" \
+    'P2 src/m.sh:3 — flaky retry loop' 'P2 src/m.sh:3 — flaky retry loop|5->3'
+  run_carry_moved carry-moved-rename "git mv src/m.sh src/n.sh" \
+    'P2 src/n.sh:5 — flaky retry loop' 'P2 src/n.sh:5 — flaky retry loop|5->5'
+  run_carry_moved carry-moved-recorded "{ printf 'x1\n'; cat src/m.sh; } >t && mv t src/m.sh" \
+    'P2 src/m.sh:6 — flaky retry loop' 'P2 src/m.sh:6 — flaky retry loop|5->6' recorded
+  run_carry_moved carry-moved-text 'sed -e 1d src/m.sh >t && mv t src/m.sh' \
+    'P2 src/m.sh:4 — a different finding' ''
+  run_carry_moved carry-moved-gone 'git rm -q src/m.sh' \
+    'P2 src/m.sh:6 — flaky retry loop' ''
+}
+
 if [ -n "${CASE:-}" ]; then
   case "$CASE" in
+    carry-moved) run_carry_moved_all; exit 0 ;;
     carry-closes) run_carry_closes carry-closes; run_carry_closes carry-closes-round2 2; exit 0 ;;
     carry-location-only) run_carry_location_only; exit 0 ;;
     carry-ambiguous) run_carry_ambiguous; exit 0 ;;

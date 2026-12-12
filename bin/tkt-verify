@@ -218,7 +218,7 @@ trap 'rm -rf "$tmp"' EXIT
 ruling_ids=(); ruling_urls=(); ruling_bodies=(); ruling_grant_ids=()
 ruling_refute_ids=(); ruling_refute_urls=(); ruling_refute_prefixes=(); ruling_refute_bases=()
 # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
-ruling_refute_carried=()
+ruling_refute_carried=(); ruling_refute_suffix=()
 ruling_carry_lines=(); ruling_carry_notes=(); ruling_passed_count=0
 grant_comment_count=0
 grant_accepted=0
@@ -226,8 +226,12 @@ grant_id=""
 grant_url=""
 journal_refute() {
   local index="$1" suffix=""
-  ! ruling_refute_is_carried "$index" || suffix=" (carried)"
-  t journal "ruling ${ruling_refute_urls[$index]} refutes ${ruling_refute_prefixes[$index]}$suffix"
+  ! ruling_refute_is_carried "$index" || suffix="${ruling_refute_suffix[$index]:- (carried)}"
+  if [ -n "$suffix" ]; then
+    t journal "ruling ${ruling_refute_urls[$index]} refutes ${ruling_refute_prefixes[$index]}$suffix"
+  else
+    t journal "ruling ${ruling_refute_urls[$index]} refutes ${ruling_refute_prefixes[$index]} at=$head"
+  fi
 }
 ruling_refuse() {
   local reason="$1" comment="$2" hint="${3:-}"
@@ -397,6 +401,10 @@ done
 ruling_passed_count="${#ruling_refute_ids[@]}"
 # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
 ruling_carry_alt_pr="$pr"
+# shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+ruling_carry_worktree="$worktree"
+# shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+ruling_carry_head="$head"
 ruling_refutes_carry "${state%.state}.journal" "${ruling_match_sources[@]}"
 reviewed_all_refuted=0
 if [ "$head_is_reviewed" -eq 1 ] && [ "$reverify" -eq 0 ] && ruling_refutes_all_open_rows "$findings_for_review" "$ruling_history_source"; then
