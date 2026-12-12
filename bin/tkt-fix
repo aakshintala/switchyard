@@ -1383,6 +1383,23 @@ fill_round_head() {
 # The coverage scan accepts a clean merge of main onto any first parent.
 is_clean_main_merge() { tkt_clean_merge_of_main "$worktree" "$1"; }
 
+# adopt_job_merges N BOUND (#2537, DECISION-2537-1): a resolve job's conflicted
+# merge of main sitting on round N's head, on the way to BOUND (the next round's
+# start), belongs to round N. Advance fix_round.N.head over each such merge.
+adopt_job_merges() {
+  local n="$1" bound="$2" cur c p1
+  cur="$(t get "fix_round.$n.head" 2>/dev/null || true)"
+  [ -n "$cur" ] && [ -n "$bound" ] || return 0
+  for c in $(git -C "$worktree" rev-list --first-parent --reverse "$cur..$bound" 2>/dev/null); do
+    p1="$(git -C "$worktree" rev-parse --verify -q "$c^1" 2>/dev/null)" || break
+    [ "$p1" = "$cur" ] || break
+    tkt_job_merge_of_main "$worktree" "$c" "$cur" "$tkt_state_file" || break
+    t set "fix_round.$n.head" "$c"
+    t journal "job-merge-of-main $c round=$n resolved=$TKT_JMM_PATHS"
+    cur="$c"
+  done
+}
+
 repair_ruling_is_spent_grant() {
   local ruling_id="$1" grant_candidate recorded_grant slot_grant
   for grant_candidate in ${ruling_grant_ids[@]+"${ruling_grant_ids[@]}"}; do
@@ -1421,6 +1438,7 @@ verify_round_coverage() {
   while [ "$n" -le "$limit" ]; do
     next_start="$(t get "fix_round.$((n + 1)).start" 2>/dev/null || true)"
     fill_round_head "$n" "${next_start:-$new_head}" "round $n coverage check"
+    adopt_job_merges "$n" "$next_start"
     n=$((n + 1))
   done
   for commit in $commits; do
@@ -1462,6 +1480,9 @@ verify_round_coverage() {
       :
     else
       printf '%s unknown\n' "$commit" >>"$unaccounted_file"
+      if [ "$(git -C "$worktree" rev-list --parents -n 1 "$commit" | wc -w)" -ge 3 ]; then
+        tkt_job_merge_of_main "$worktree" "$commit" "$(git -C "$worktree" rev-parse "$commit^1")" "$tkt_state_file" || tkt_job_merge_refusal "$commit"
+      fi
     fi
   done
   if [ -s "$unaccounted_file" ]; then
