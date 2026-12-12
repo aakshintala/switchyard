@@ -1073,6 +1073,8 @@ cmd_start() {
           fi
           exit 2
         fi
+        # shellcheck disable=SC2154 # set by lib/ruling-refutes.sh
+        for ruling_note in ${ruling_refutes_notes[@]+"${ruling_refutes_notes[@]}"}; do echo "review-pr: $ruling_note" >&2; done
       done
       if ! ruling_refutes_prepare "$verify" "$run_dir/findings-with-rulings.md" \
         "$run_dir/findings-with-rulings-marked.md"; then

@@ -331,6 +331,31 @@ setup_two_hop_adoption() {
   set_state head "$HEAD"
 }
 
+run_ruling_refutes_multi_prefix() {
+  setup_case ruling-refutes-multi-prefix
+  install_delegate_probe
+  set_state reviewed "$HEAD"
+  printf 'P1 src/main.sh:1 — initial finding\n' >"$F"
+  set_state findings "$F"
+  write_ruling_comment 940 'refutes: P1 src/main.sh:1, P2 src/worker.sh:2 P3 src/old.sh:3'
+  run_verify_rulings 940
+  [ "$RC" = 0 ] || fail "ruling-refutes-multi-prefix exited $RC, want 0: $OUT $(cat "$T/stderr")"
+  grep -Fq 'refutes line holds 3 prefixes; write one refutes: line per row: P1 src/main.sh:1, P2 src/worker.sh:2 P3 src/old.sh:3' "$T/stderr" || fail "ruling-refutes-multi-prefix omitted note: $(cat "$T/stderr")"
+  grep -Fq 'refutes P1 src/main.sh:1' "${S%.state}.journal" || fail "ruling-refutes-multi-prefix did not apply the line as written"
+}
+
+run_ruling_refutes_prose_p2() {
+  setup_case ruling-refutes-prose-p2
+  install_delegate_probe
+  set_state reviewed "$HEAD"
+  printf 'P2 src/a.rs:4 retries P2 traffic\n' >"$F"
+  set_state findings "$F"
+  write_ruling_comment 941 'refutes: P2 src/a.rs:4 retries P2 traffic'
+  run_verify_rulings 941
+  [ "$RC" = 0 ] || fail "ruling-refutes-prose-p2 exited $RC, want 0: $OUT $(cat "$T/stderr")"
+  ! grep -Fq 'prefixes; write one' "$T/stderr" || fail "ruling-refutes-prose-p2 printed a note: $(cat "$T/stderr")"
+}
+
 run_ruling_refutes_reviewed_all() {
   local history_file history journal ship_command
   setup_case ruling-refutes-reviewed-all
@@ -656,6 +681,8 @@ if [ -n "${CASE:-}" ]; then
     carry-forged) run_carry_forged; exit 0 ;;
     carry-passed-no-duplicate) run_carry_passed_no_duplicate; exit 0 ;;
     ruling-refutes-reviewed-all) run_ruling_refutes_reviewed_all; exit 0 ;;
+    ruling-refutes-multi-prefix) run_ruling_refutes_multi_prefix; exit 0 ;;
+    ruling-refutes-prose-p2) run_ruling_refutes_prose_p2; exit 0 ;;
     ruling-refutes-line-drift) run_ruling_refutes_line_drift; exit 0 ;;
     ruling-refutes-line-drift-ambiguous) run_ruling_refutes_line_drift_ambiguous; exit 0 ;;
     ruling-refutes-reviewed-partial) run_ruling_refutes_reviewed_partial; exit 0 ;;
@@ -1136,6 +1163,8 @@ assert_no_slot NOTHING-TO-VERIFY
 
 if [ -z "${CASE:-}" ]; then
   run_ruling_refutes_reviewed_all
+  run_ruling_refutes_multi_prefix
+  run_ruling_refutes_prose_p2
   run_ruling_refutes_line_drift
   run_ruling_refutes_line_drift_ambiguous
   run_ruling_refutes_reviewed_partial

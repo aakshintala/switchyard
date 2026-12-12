@@ -997,6 +997,8 @@ if [ "${#ruling_requested[@]}" -gt 0 ]; then
       ruling_refuse "$ruling_refutes_failure" "$ruling_refutes_failure_id" \
         "$ruling_refutes_hint"
     fi
+    # shellcheck disable=SC2154 # set by lib/ruling-refutes.sh
+    for ruling_note in ${ruling_refutes_notes[@]+"${ruling_refutes_notes[@]}"}; do ruling_notes+=("$ruling_note"); done
   done
   if [ "$grant_accepted" -eq 1 ]; then
     limited=0

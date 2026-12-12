@@ -397,6 +397,8 @@ for ruling_index in "${!ruling_ids[@]}"; do
     ruling_refuse "$ruling_refutes_failure" "$ruling_refutes_failure_id" \
       "$ruling_refutes_hint"
   fi
+  # shellcheck disable=SC2154 # set by lib/ruling-refutes.sh
+  for ruling_note in ${ruling_refutes_notes[@]+"${ruling_refutes_notes[@]}"}; do echo "tkt-verify: $ruling_note" >&2; done
 done
 ruling_passed_count="${#ruling_refute_ids[@]}"
 # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
