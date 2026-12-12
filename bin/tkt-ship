@@ -120,6 +120,8 @@ emit() {
   fi
   printf '%s\n' "$out" | tee -a "$runlog"
   release_lock
+  # The stale-lock note waits for the release: the journal needs the lock.
+  if [ -n "${stale_note:-}" ]; then tkt journal "$stale_note"; stale_note=""; fi
   tkt journal "tkt-ship $verdict"
   case "$verdict" in
     MERGED*)
@@ -390,18 +392,42 @@ longest_wait=144000
 longest_hours=$((longest_wait / 3600))
 echo "tkt-ship: no shell timeout: waits are bounded at ${longest_wait} s (${longest_hours} h), worst case; a clean run takes minutes" >&2
 
-if mkdir "$lockdir" 2>/dev/null; then
+host="$(hostname)"
+stale_note=""
+lock_taken=0
+for lock_try in 1 2; do
+  if mkdir "$lockdir" 2>/dev/null; then lock_taken=1; break; fi
+  [ "$lock_try" -eq 1 ] || break
+  # A killed tkt-ship leaves "<host> <pid>" behind: clear it when the holder is
+  # on this host and dead, as tkt-state does. Anything else stays BUSY.
+  owner=""
+  [ ! -r "$lockdir/pid" ] || IFS= read -r owner <"$lockdir/pid" || owner=""
+  owner_host=""; owner_pid=""; owner_extra=""
+  IFS=' ' read -r owner_host owner_pid owner_extra <<<"$owner"
+  if [ -n "$owner_host" ] && [ -n "$owner_pid" ] && [ -z "$owner_extra" ] \
+    && [ "$owner_host" = "$host" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
+    rm -rf "$lockdir" || true
+    stale_note="tkt-ship removed stale lock holder=$owner_host $owner_pid"
+  else
+    break
+  fi
+done
+if [ "$lock_taken" -eq 1 ]; then
   locked=1
-  printf '%s\n' "$$" >"$lockdir/pid"
+  printf '%s %s\n' "$host" "$$" >"$lockdir/pid"
 else
   holder="$(cat "$lockdir/pid" 2>/dev/null || true)"
+  holder_host=""
+  case "$holder" in
+    *' '*) holder_host="${holder% *}"; holder="${holder##* }" ;;
+  esac
   [ -n "$holder" ] || holder="unknown"
   msg="tkt-ship: ship already running (pid $holder): $lockdir"
   printf '%s\n' "$msg" >&2
   # BUSY bypasses emit: the lock is held by someone else, so a journal
   # write (which takes the same lock) cannot succeed. Same stdout shape
   # as emit, without the journal.
-  out="TKT tkt-ship BUSY holder=$holder log=$runlog
+  out="TKT tkt-ship BUSY holder=$holder${holder_host:+ host=$holder_host} log=$runlog
 $msg"
   printf '%s\n' "$out" | tee -a "$runlog"
   exit 2
