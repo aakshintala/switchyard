@@ -1085,6 +1085,64 @@ grep -Fq 'Recorded round grant: https://github.com/switchyard/switchyard/issues/
   || fail "grant-fix-then-verify did not acknowledge the round-3 grant"
 fi
 
+# After a reset the fix-round and grant numbers drift apart: the fix round being
+# verified is accepted by the grant its fix_round.<n>.grant recorded.
+if [ -z "${CASE:-}" ] || [ "$CASE" = grant-misaligned-own ]; then
+setup_case grant-misaligned-own
+set_state round 6
+set_state fixslot 7
+set_state fix_round.7.start "$OLD"
+set_state fix_round.7.head "$HEAD"
+set_state fix_round.7.findings "$F"
+set_state fix_round.7.grant 911
+set_state grant.4 '911 https://github.com/switchyard/switchyard/issues/1756#issuecomment-911'
+write_ruling_comment 911 'grants: round 4'
+printf 'incomplete\n' >"$T/vermode"
+run_verify_ruling 911
+[ "$RC" = 1 ] || fail "grant-misaligned-own exited $RC, want FIX-INCOMPLETE: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-INCOMPLETE 'grant-misaligned-own'
+[ "$(read_state round)" = 7 ] || fail "grant-misaligned-own did not count round 7"
+fi
+
+# The fiber #5951 shape: fix_round numbers skip 4, grant.3..6 are recorded and
+# round=6 still keys the grant that dispatched fix round 7.
+if [ -z "${CASE:-}" ] || [ "$CASE" = grant-5951-shape ]; then
+setup_case grant-5951-shape
+set_state round 6
+set_state fixslot 7
+set_state fix_round.7.start "$OLD"
+set_state fix_round.7.head "$HEAD"
+set_state fix_round.7.findings "$F"
+set_state fix_round.7.grant 914
+set_state grant.3 '913 https://github.com/switchyard/switchyard/issues/1756#issuecomment-913'
+set_state grant.6 '914 https://github.com/switchyard/switchyard/issues/1756#issuecomment-914'
+write_ruling_comment 914 'grants: round 6'
+printf 'incomplete\n' >"$T/vermode"
+run_verify_ruling 914
+[ "$RC" = 1 ] || fail "grant-5951-shape exited $RC, want FIX-INCOMPLETE: $OUT $(cat "$T/stderr")"
+assert_first_verdict FIX-INCOMPLETE 'grant-5951-shape'
+fi
+
+# In the same drifted state a grant recorded for an earlier fix round stays spent.
+if [ -z "${CASE:-}" ] || [ "$CASE" = grant-misaligned-earlier ]; then
+setup_case grant-misaligned-earlier
+set_state round 6
+set_state fixslot 7
+set_state fix_round.7.start "$OLD"
+set_state fix_round.7.head "$HEAD"
+set_state fix_round.7.findings "$F"
+set_state fix_round.7.grant 911
+set_state grant.4 '911 https://github.com/switchyard/switchyard/issues/1756#issuecomment-911'
+set_state fix_round.5.grant 912
+set_state grant.3 '912 https://github.com/switchyard/switchyard/issues/1756#issuecomment-912'
+write_ruling_comment 912 'grants: round 3'
+run_verify_ruling 912
+[ "$RC" = 2 ] || fail "grant-misaligned-earlier exited $RC, want 2: $OUT"
+grep -Fq 'TKT tkt-verify RULING-REFUSED reason=reused comment=912' <<<"$OUT" \
+  || fail "grant-misaligned-earlier was not refused as reused: $OUT"
+[ "$(read_state round)" = 6 ] || fail "grant-misaligned-earlier changed the round"
+fi
+
 # A spent grant remains refused once verification has moved into a later round.
 if [ -z "${CASE:-}" ] || [ "$CASE" = grant-next-round-reuse ]; then
 setup_case grant-next-round-reuse

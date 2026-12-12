@@ -382,7 +382,16 @@ fi
 if [ "$head_is_reviewed" -ne 1 ] || [ "$reviewed_all_refuted" -ne 1 ]; then
   for grant_id in "${ruling_grant_ids[@]+${ruling_grant_ids[@]}}"; do
     ruling_json="$tmp/ruling-$grant_id.json"
-    if ! check_round_grant "$ruling_json" "$grant_id" "$round" t verify; then
+    # The fix round being verified: the newest slot whose recorded start and
+    # produced head are the reviewed and current heads (as for knum below).
+    grant_fix_round="$(t get fixslot 2>/dev/null || true)"
+    case "$grant_fix_round" in ''|*[!0-9]*) grant_fix_round="" ;; esac
+    if [ -n "$grant_fix_round" ] \
+      && { [ "$(t get "fix_round.$grant_fix_round.start" 2>/dev/null || true)" != "$reviewed" ] \
+        || [ "$(t get "fix_round.$grant_fix_round.head" 2>/dev/null || true)" != "$head" ]; }; then
+      grant_fix_round=""
+    fi
+    if ! check_round_grant "$ruling_json" "$grant_id" "$round" t verify "$grant_fix_round"; then
       ruling_refuse "$ruling_comment_failure" "$grant_id" "$ruling_comment_hint"
     fi
     grant_accepted=1

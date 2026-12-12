@@ -49,7 +49,7 @@ fetch_issue_comment() {
 check_round_grant() {
   local comment_json="$1" comment_id="$2" round="$3" state_fn="$4"
   local comment_error="${comment_json%.json}.err" next_round grant_value grant_id key_round
-  local grant_mode="${5:-fix}" grant_round_expected allow_current=0 current_round_grant
+  local grant_mode="${5:-fix}" fix_round_verified="${6:-}" grant_round_expected exempt_key=0 current_round_grant
   local created_at verdict_at journal_path journal_line journal_stamp journal_stamp_candidate journal_event
   local grant_count grant_number body_row existing_grant_id existing_comment_json existing_comment_error existing_created_at stale_grant
   grant_round=""
@@ -71,16 +71,29 @@ check_round_grant() {
     if [ "${current_round_grant%% *}" = "$comment_id" ]; then
       # tkt-fix already consumed this grant to dispatch the round now being
       # verified. It is valid here, but only for this exact recorded round.
-      grant_round_expected="$round"
-      allow_current=1
+      exempt_key="$round"
+    elif [[ "$fix_round_verified" =~ ^[0-9]+$ ]] \
+      && [ "$("$state_fn" get "fix_round.$fix_round_verified.grant" 2>/dev/null || true)" = "$comment_id" ]; then
+      # Fix-round and grant numbering can drift apart after a reset: the grant
+      # tkt-fix recorded for the fix round being verified sits under the
+      # grant.<k> key that holds its id, not necessarily grant.$round.
+      key_round=1
+      while [ "$key_round" -le "$round" ]; do
+        grant_value="$("$state_fn" get "grant.$key_round" 2>/dev/null || true)"
+        if [ -n "$grant_value" ] && [ "${grant_value%% *}" = "$comment_id" ]; then
+          exempt_key="$key_round"
+        fi
+        key_round=$((key_round + 1))
+      done
     fi
+    [ "$exempt_key" -eq 0 ] || grant_round_expected="$exempt_key"
   fi
   key_round=1
   while [ "$key_round" -le "$round" ]; do
     grant_value="$("$state_fn" get "grant.$key_round" 2>/dev/null || true)"
     grant_id="${grant_value%% *}"
     if [ -n "$grant_value" ] && [ "$grant_id" = "$comment_id" ] \
-      && { [ "$allow_current" -ne 1 ] || [ "$key_round" -ne "$round" ]; }; then
+      && [ "$key_round" -ne "$exempt_key" ]; then
       ruling_comment_failure=reused
       ruling_comment_hint="grant comment $comment_id has already been consumed; post a new ruling comment with \`grants: round $next_round\` and retry with --ruling <comment id>"
       return 1
