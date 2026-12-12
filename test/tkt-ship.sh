@@ -80,6 +80,7 @@ if [ -r "$T/incomplete-p3-expected" ]; then
   fi
   echo 'review-verdict: incomplete-p3' >&2
 fi
+[ -z "\${STUB_LOCKPID:-}" ] || cp "\$STUB_LOCKPID" "$T/lockseen"
 n="\$(cat "$T/count")"; printf '%s' "\$((n+1))" >"$T/count"
 codes="\$(cat "$T/exitcodes")"
 code="\$(printf '%s' "\$codes" | awk -v i="\$((n+1))" '{print (i<=NF ? \$i : \$NF)}')"
@@ -844,6 +845,53 @@ run_ship
 expect_line1 "BUSY holder=$$" livelock
 grep -q "$$" "$CDIR/stderr" || fail "livelock: stderr does not name pid"
 [ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "livelock: ship-pr must not run"
+rm -rf "$S.lock"
+
+# --- lock pid file is "<host> <pid>"; a dead same-host holder is cleared; the rest stay BUSY ---
+dead_sub() { ( : ) & dead_pid=$!; wait "$dead_pid"; }
+this_host="$(hostname)"
+reset_stub; setup_case lockfmt
+printf "0" >"$T/exitcodes"
+rm -f "$T/lockseen"
+STUB_LOCKPID="$S.lock/pid" run_ship
+[ "$RC" -eq 0 ] || fail "lockfmt: exit $RC"
+[ "$(cat "$T/lockseen")" = "$this_host $(cat "$T/lockseen" | awk '{print $2}')" ] || fail "lockfmt: pid file [$(cat "$T/lockseen")]"
+case "$(awk '{print $2}' "$T/lockseen")" in ''|*[!0-9]*) fail "lockfmt: pid not numeric" ;; esac
+
+reset_stub; setup_case lockstale
+printf "0" >"$T/exitcodes"
+dead_sub
+mkdir "$S.lock"; printf '%s %s\n' "$this_host" "$dead_pid" >"$S.lock/pid"
+run_ship
+[ "$RC" -eq 0 ] || fail "lockstale: exit $RC"
+expect_journal lockstale "removed stale lock holder=$this_host $dead_pid"
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -ge 1 ] || fail "lockstale: ship-pr must run"
+[ ! -d "$S.lock" ] || fail "lockstale: lock left behind"
+
+reset_stub; setup_case lockotherhost
+dead_sub
+mkdir "$S.lock"; printf 'otherhost-not-this-host %s\n' "$dead_pid" >"$S.lock/pid"
+run_ship
+[ "$RC" -eq 2 ] || fail "lockotherhost: exit $RC"
+expect_line1 "BUSY holder=$dead_pid host=otherhost-not-this-host" lockotherhost
+[ -d "$S.lock" ] || fail "lockotherhost: lock removed"
+rm -rf "$S.lock"
+
+reset_stub; setup_case lockbare
+dead_sub
+mkdir "$S.lock"; printf '%s\n' "$dead_pid" >"$S.lock/pid"
+run_ship
+[ "$RC" -eq 2 ] || fail "lockbare: exit $RC"
+expect_line1 "BUSY holder=$dead_pid" lockbare
+[ -d "$S.lock" ] || fail "lockbare: lock removed"
+rm -rf "$S.lock"
+
+reset_stub; setup_case locklivehost
+mkdir "$S.lock"; printf '%s %s\n' "$this_host" "$$" >"$S.lock/pid"
+run_ship
+[ "$RC" -eq 2 ] || fail "locklivehost: exit $RC"
+expect_line1 "BUSY holder=$$ host=$this_host" locklivehost
+[ "$(grep -c '^ship-pr|' "$T/calls.log")" -eq 0 ] || fail "locklivehost: ship-pr must not run"
 rm -rf "$S.lock"
 
 # --- legacy body keys are ignored; state-backed ship receives the state file ---
