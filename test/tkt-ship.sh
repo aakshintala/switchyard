@@ -1732,4 +1732,55 @@ fi
   || fail "scratch e2e: a GitHub call reached the product repo: $(cat "$T/calls.log")"
 echo 'ok scratch-repo-start-ruling-read-and-ship'
 
+# --- job-commits: a fast-forward of this state's own job commits is not drift (#2534) ---
+jc_record() { # id sha...
+  mkdir -p "$T/jobs"
+  jq -n --args '{result:{changeSet:{newCommits:$ARGS.positional[1:]}}}' "$@" >"$T/jobs/$1.json"
+}
+jc_commit() { # file: one new commit on the worktree HEAD; prints sha
+  printf '%s\n' "$1" >"$WT/$1"; git -C "$WT" add "$1"
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "$1" || fail "jc: commit"
+  git -C "$WT" rev-parse HEAD
+}
+rm -f "$T/scratch-e2e"
+export DELEGATE_JOBS_DIR="$T/jobs"
+
+reset_stub; setup_case jc-ff
+rm -rf "$T/jobs"; printf '0' >"$T/exitcodes"
+J1="$(jc_commit j1)"; J2="$(jc_commit j2)"
+jc_record jobaaaa1 "$J1" "${J2:0:12}"
+bash "$FIXTURE_STATE" "$S" set job.lane jobaaaa1
+cm_ship
+[ "$RC" -eq 0 ] || fail "jc-ff: exit $RC: $OUT"
+[ "$(bash "$REAL_BIN/tkt-state" "$S" get head)" = "$J2" ] || fail "jc-ff: head not advanced"
+grep -Fq "job-commits head $H -> $J2 jobs=jobaaaa1 commits=$J1,$J2" "${S%.state}.journal" || fail "jc-ff: journal"
+
+reset_stub; setup_case jc-hand
+rm -rf "$T/jobs"
+J1="$(jc_commit j1)"; jc_commit j2 >/dev/null
+jc_record jobaaaa1 "$J1"
+bash "$FIXTURE_STATE" "$S" set job.lane jobaaaa1
+cm_ship
+[ "$RC" -eq 3 ] || fail "jc-hand: exit $RC"
+expect_line1 "DRIFT state=$H" jc-hand
+
+reset_stub; setup_case jc-nff
+rm -rf "$T/jobs"
+J1="$(jc_commit j1)"
+git -C "$WT" checkout -q --detach "$H"; X="$(jc_commit x)"
+jc_record jobaaaa1 "$J1" "$X"
+bash "$FIXTURE_STATE" "$S" set head "$J1"
+bash "$FIXTURE_STATE" "$S" set job.lane jobaaaa1
+cm_ship
+[ "$RC" -eq 3 ] || fail "jc-nff: exit $RC"
+expect_line1 "DRIFT state=$J1" jc-nff
+
+reset_stub; setup_case jc-missing
+rm -rf "$T/jobs"; jc_commit j1 >/dev/null
+bash "$FIXTURE_STATE" "$S" set job.lane jobmissing1
+cm_ship
+[ "$RC" -eq 3 ] || fail "jc-missing: exit $RC"
+expect_line1 "DRIFT state=$H" jc-missing
+unset DELEGATE_JOBS_DIR
+
 echo "tkt-ship: all cases passed"
