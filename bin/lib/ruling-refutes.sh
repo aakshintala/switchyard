@@ -188,6 +188,18 @@ ruling_refutes_print_candidates() {
   [ "$total" -le "$limit" ] || echo "$label: ... $((total - limit)) more candidate rows" >&2
 }
 
+# Note, in ruling_refutes_notes, a refutes line that holds several row prefixes
+# (#2545): a second ` P[123] <token with / or .ext>` after the first prefix.
+# The line applies as written; callers print the notes.
+ruling_refutes_note_multi() {
+  local rest="${1:2}" count=1 re='[[:space:]]P[123][[:space:]]+[^[:space:]]*(/|\.[A-Za-z0-9])'
+  while [[ "$rest" =~ $re ]]; do
+    count=$((count + 1))
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+  done
+  [ "$count" -le 1 ] || ruling_refutes_notes+=("refutes line holds $count prefixes; write one refutes: line per row: ${1:0:80}")
+}
+
 # Parse and validate every column-0 refutes: line in one ruling comment.
 # Failure details are returned in ruling_refutes_failure{,_id,_prefix}; success
 # appends the validated rows to the caller's ruling_refute_* arrays.
@@ -200,6 +212,7 @@ ruling_refutes_validate_file() {
   ruling_refutes_failure_id="$comment_id"
   ruling_refutes_failure_prefix=""
   ruling_refutes_hint=""
+  ruling_refutes_notes=()
   while IFS= read -r ruling_line || [ -n "$ruling_line" ]; do
     ruling_line="${ruling_line%$'\r'}"
     case "$ruling_line" in
@@ -242,6 +255,7 @@ ruling_refutes_validate_file() {
       ruling_refutes_failure_prefix="$ruling_prefix"
       return 1
     fi
+    ruling_refutes_note_multi "$full_prefix"
     ruling_refute_ids+=("$comment_id")
     ruling_refute_urls+=("$comment_url")
     ruling_refute_prefixes+=("$ruling_prefix")
