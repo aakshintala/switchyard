@@ -295,6 +295,38 @@ expect_logfile merged
 [ ! -e "$S.lock" ] || fail "merged: lock not released"
 [ "$(printf '%s\n' "$OUT" | wc -l)" -le 41 ] || fail "merged: over 40 digest lines"
 
+# --- merged: the lane worktree's target/ goes, the worktree stays (#2485) ---
+reset_stub; setup_case target-rm
+mkdir -p "$WT/target/debug"; printf 'x' >"$WT/target/debug/f"
+printf '0' >"$T/exitcodes"
+run_ship
+[ "$RC" -eq 0 ] || fail "target-rm: exit $RC"
+[ ! -e "$WT/target" ] || fail "target-rm: target/ still there"
+[ -d "$WT/.git" ] || [ -f "$WT/.git" ] || fail "target-rm: worktree removed"
+grep -Eq "tkt-ship removed target .*/target \(" "${S%.state}.journal" || fail "target-rm: journal line missing"
+
+reset_stub; setup_case target-symlink
+mkdir -p "$CDIR/outside"; printf 'x' >"$CDIR/outside/keep"
+ln -s "$CDIR/outside" "$WT/target"
+printf '0' >"$T/exitcodes"
+run_ship
+[ "$RC" -eq 0 ] || fail "target-symlink: exit $RC"
+[ -L "$WT/target" ] && [ -f "$CDIR/outside/keep" ] || fail "target-symlink: followed or removed"
+grep -q "tkt-ship kept target: .* is a symlink" "${S%.state}.journal" || fail "target-symlink: journal"
+
+reset_stub; setup_case target-nomerge
+mkdir -p "$WT/target"
+printf '1' >"$T/exitcodes"; printf 'ship-pr: gate failed\n' >"$T/shiplog"
+run_ship
+[ "$RC" -eq 1 ] || fail "target-nomerge: exit $RC"
+[ -d "$WT/target" ] || fail "target-nomerge: target/ removed on a non-merge"
+
+reset_stub; setup_case target-none
+printf '0' >"$T/exitcodes"
+run_ship
+[ "$RC" -eq 0 ] || fail "target-none: exit $RC"
+! grep -q "target" "${S%.state}.journal" || fail "target-none: unexpected journal line"
+
 # merge_gate=gate is retired: CI on the exact head and review verdict gate shipping.
 reset_stub; setup_case retired-merge-gate
 printf 'merge_gate=gate\n' >>"$S"

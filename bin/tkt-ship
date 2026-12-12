@@ -125,6 +125,7 @@ emit() {
   tkt journal "tkt-ship $verdict"
   case "$verdict" in
     MERGED*)
+      if [ -n "${target_note:-}" ]; then tkt journal "$target_note"; fi
       while IFS= read -r dependent; do
         [ -n "$dependent" ] || continue
         printf 'DEPENDENT %s\n' "$dependent"
@@ -471,7 +472,38 @@ while [ "$attempt" -lt 4 ]; do
   break
 done
 
+# After a merge only: remove <worktree>/target (the cargo cache), never the
+# worktree. Every failed check keeps it with a note; nothing here fails the ship.
+prune_target() {
+  local wt target top size
+  target_note=""
+  wt="$(cd "$worktree" 2>/dev/null && pwd -P)" || wt=""
+  target="$wt/target"
+  if [ -z "$wt" ] || [ "$wt" = / ] || [ "$wt" = "${HOME:-}" ]; then
+    target_note="tkt-ship kept target: unsafe worktree path"
+  elif [ -L "$target" ]; then
+    target_note="tkt-ship kept target: $target is a symlink"
+  elif [ ! -d "$target" ]; then
+    return 0
+  else
+    top="$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -z "$top" ] || top="$(cd "$top" 2>/dev/null && pwd -P)" || top=""
+    if [ "$top" != "$wt" ]; then
+      target_note="tkt-ship kept target: $wt is not a git worktree root"
+    else
+      size="$(du -sh "$target" 2>/dev/null | awk '{print $1}' || true)"
+      if rm -rf "$target" 2>/dev/null; then
+        target_note="tkt-ship removed target $target (${size:-unknown})"
+      else
+        target_note="tkt-ship kept target: rm failed on $target"
+      fi
+    fi
+  fi
+  [ -z "$target_note" ] || echo "$target_note" >&2
+}
+
 if [ "$rc" -eq 0 ]; then
+  prune_target || true
   sha="$(grep -m1 '^merged ' "$runlog" | awk '{print $2}' || true)"
   note=""
   if grep -q 'file the flake' "$runlog"; then
