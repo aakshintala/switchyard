@@ -12,7 +12,9 @@
 #        line is `comment: <id>` is step 4's archive copy of a posted
 #        ruling: it exits 2 with that comment's URL before any gh call.
 #        1. Allocate: read every comment (gh api --paginate
-#        repos/R/issues/<issue>/comments) and take the highest n over
+#        repos/R/issues/<issue>/comments, and the same for each PR in the
+#        same repo that the issue's timeline cross-references; a failed
+#        timeline read exits 1 with nothing posted) and take the highest n over
 #        every word-bounded `RULING-<issue>-<n>` token; the new id is
 #        RULING-<issue>-<n+1>, or RULING-<issue>-1 when there is none. A
 #        failed read exits 1 with nothing posted. A body that, minus its
@@ -104,9 +106,24 @@ if [ -n "$archived" ]; then
   exit 2
 fi
 
-# comments: the issue's comments, as gh api's concatenated JSON pages.
+# comments: the issue's comments, then the comments of every PR in the same
+# repo that the issue's timeline cross-references, as gh api's concatenated
+# JSON pages. A ruling posted on the PR counts toward the number. Any failed
+# read fails the whole call, so a number is never taken from a partial view.
 comments() {
-  gh api --paginate "repos/$repo/issues/$issue/comments"
+  local timeline prs pr
+  timeline="$(gh api --paginate "repos/$repo/issues/$issue/timeline")" || {
+    echo "post-ruling: cannot read the timeline of $repo issue $issue to find its linked PRs" >&2
+    return 1
+  }
+  prs="$(jq -r --arg repo "$repo" --argjson self "$issue" \
+    '.[] | select(.event == "cross-referenced") | .source.issue
+     | select(.pull_request != null and .repository.full_name == $repo and .number != $self)
+     | .number' <<<"$timeline" | sort -un)" || return 1
+  gh api --paginate "repos/$repo/issues/$issue/comments" || return 1
+  for pr in $prs; do
+    gh api --paginate "repos/$repo/issues/$pr/comments" || return 1
+  done
 }
 
 # rulings: one `<comment id> <n>` line per RULING-<issue>-<n> token in any
