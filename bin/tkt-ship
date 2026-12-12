@@ -261,6 +261,8 @@ fi
 # DECISION-2506-1: a clean merge of origin/main onto the state head is not drift.
 if tkt_accept_merge_of_main "$worktree" "$stored_head" "$pr_head" tkt; then
   stored_head="$pr_head"
+elif tkt_accept_job_commits "$worktree" "$stored_head" "$pr_head" tkt "$state"; then
+  stored_head="$pr_head"
 fi
 if [ "$stored_head" != "$actual" ] || [ "$stored_head" != "$pr_head" ]; then
   msg="tkt-ship: head drift: state head=$stored_head worktree $worktree HEAD=$actual pr $pr head=$pr_head"

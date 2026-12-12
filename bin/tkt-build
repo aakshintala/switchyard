@@ -415,6 +415,8 @@ if stored_head="$(tkt get head 2>/dev/null)"; then
     # DECISION-2506-1: a clean merge of origin/main onto the state head is not drift.
     if tkt_accept_merge_of_main "$worktree" "$stored_head" "$early_pr" tkt; then
       stored_head="$early_pr"
+    elif tkt_accept_job_commits "$worktree" "$stored_head" "$early_pr" tkt "$state"; then
+      stored_head="$early_pr"
     fi
     if [ "$stored_head" != "$actual" ] || [ "$stored_head" != "$early_pr" ]; then
       msg="tkt-build: head drift: state $state head=$stored_head worktree $worktree HEAD=$actual pr ${early_pr:-unreadable}"
@@ -633,6 +635,8 @@ else
   fi
   pr_head="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
   if [ "$pr_head" != "$head" ] && tkt_accept_merge_of_main "$worktree" "$head" "$pr_head" tkt; then
+    head="$pr_head"
+  elif [ "$pr_head" != "$head" ] && tkt_accept_job_commits "$worktree" "$head" "$pr_head" tkt "$state"; then
     head="$pr_head"
   fi
   if [ "$pr_head" != "$head" ]; then

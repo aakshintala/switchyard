@@ -1312,6 +1312,63 @@ grep -q "$H" "$CDIR/stderr.txt" || fail "drift names the worktree HEAD"
 grep -q "tkt-state" "$CDIR/stderr.txt" || fail "drift names tkt-state"
 grep -q "set head" "$CDIR/stderr.txt" || fail "drift names set head"
 
+# --- job-commits: a fast-forward of this state's own job commits is not drift (#2534) ---
+# jc_case <name> <commits...>: state head = HEAD, then one commit per name; a job
+# record lists the first <n> of them; origin/tkt-plan = new HEAD.
+jc_fake_record() { # id sha...
+  local id="$1"; shift
+  mkdir -p "$T/jobs"
+  jq -n --args '{id:$ARGS.positional[0], result:{changeSet:{newCommits:$ARGS.positional[1:]}}}' "$id" "$@" >"$T/jobs/$id.json"
+}
+jc_setup() {
+  setup_case "$1"
+  JC_S="$(git -C "$WT" rev-parse HEAD)"
+  bash "$TKT_STATE" "$S" set head "$JC_S" || fail "$1: seed head"
+  wcommit "$WT" j1.txt one; JC_1="$(git -C "$WT" rev-parse HEAD)"
+  wcommit "$WT" j2.txt two; JC_2="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" update-ref refs/remotes/origin/tkt-plan HEAD
+  rm -rf "$T/jobs"; export DELEGATE_JOBS_DIR="$T/jobs"
+}
+jc_ok() { [ "$RC" -ne 3 ] || fail "$1: drifted: $(cat "$CDIR/stderr.txt")"; }
+jc_drift() { [ "$RC" -eq 3 ] || fail "$1: expected drift, rc=$RC"; grep -q "head drift" "$CDIR/stderr.txt" || fail "$1: no drift message"; [ "$(state_get head)" = "$JC_S" ] || fail "$1: head moved"; }
+
+jc_setup jc-ff
+jc_fake_record jobaaaa1 "$JC_1" "${JC_2:0:12}"
+bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-ff: job key"
+run_plan verify
+jc_ok jc-ff
+[ "$(state_get head)" = "$JC_2" ] || fail "jc-ff: head not advanced"
+grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobaaaa1 commits=$JC_1,$JC_2" "$CDIR/tkt.journal" || fail "jc-ff: journal: $(cat "$CDIR/tkt.journal")"
+
+jc_setup jc-hand
+jc_fake_record jobaaaa1 "$JC_1"
+bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-hand: job key"
+run_plan verify
+jc_drift jc-hand
+
+jc_setup jc-nff
+jc_fake_record jobaaaa1 "$JC_1" "$JC_2"
+bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-nff: job key"
+git -C "$WT" checkout -q --detach "$JC_1~1" 2>/dev/null || fail "jc-nff: checkout"
+wcommit "$WT" other.txt x; git -C "$WT" update-ref refs/remotes/origin/tkt-plan HEAD
+JC_X="$(git -C "$WT" rev-parse HEAD)"; jc_fake_record jobaaaa1 "$JC_1" "$JC_2" "$JC_X"
+bash "$TKT_STATE" "$S" set head "$JC_2" || fail "jc-nff: head"; JC_S="$JC_2"
+run_plan verify
+jc_drift jc-nff
+
+jc_setup jc-missing
+bash "$TKT_STATE" "$S" set job.planner jobmissing1 || fail "jc-missing: job key"
+run_plan verify
+jc_drift jc-missing
+
+jc_setup jc-origin
+jc_fake_record jobaaaa1 "$JC_1" "$JC_2"
+bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-origin: job key"
+git -C "$WT" update-ref refs/remotes/origin/tkt-plan "$JC_1"
+run_plan verify
+jc_drift jc-origin
+unset DELEGATE_JOBS_DIR
+
 # --- verify with no --model resolves model.verifier through the real tkt-job ---
 mkdir -p "$T/realbin" "$T/home/.agents/skills/planning/briefs"
 for b in plan-check plan-gate post-plan plan-sweep; do ln -s "$T/bin/$b" "$T/realbin/$b" || fail "symlink $b"; done
