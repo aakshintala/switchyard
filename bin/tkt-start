@@ -385,7 +385,7 @@ fi
 lockdir="$state.lock"; lock_owned=0
 lock_or_busy() {
   if ! mkdir "$lockdir" 2>/dev/null; then
-    holder="$(cat "$lockdir/pid" 2>/dev/null || true)"; [ -n "$holder" ] || holder="unknown"
+    holder="$(cat "$lockdir/pid" 2>/dev/null || true)"; holder="${holder##* }"; [ -n "$holder" ] || holder="unknown"
     deny "BUSY holder=$holder" 2 "tkt-start: state locked by pid $holder"
   fi
   lock_owned=1
