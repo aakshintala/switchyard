@@ -2428,6 +2428,52 @@ cmp -s "$CDIR/before.state" "$S" || fail "already-collected verify-only changed 
 ! grep -Eq '^(review-pr|job)\|' "$T/calls.log" || fail "already-collected verify-only started a job: $(cat "$T/calls.log")"
 fi
 
+# After a full re-review reset (round 0), the previous cycle's fix_round.*
+# records must not shadow the new round 1: --verify-only reads the new one.
+if want verify-only-after-reset; then
+setup_case verify-only-after-reset
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "after-reset seed verify exited $?: $out $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "after-reset seed verify is not FIX-OK: $out"
+old_job="$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job)"
+mkdir -p "$TMPDIR/delegate-jobs"
+printf '{"status":"DONE"}\n' >"$TMPDIR/delegate-jobs/$old_job.json"
+# The reset as tkt-build did it before the fix: round 0 and no grants, old per-round keys kept.
+# A re-review reviews the branch afresh: new findings, reviewed and head at the branch head.
+git -C "$WT" reset -q --hard "$OLD" || fail "after-reset: rewind worktree"
+printf 'P1 fix.txt:1 — fresh finding\n' >"$CDIR/findings.md"
+for kv in "findings=$CDIR/findings.md" "reviewed=$OLD" "head=$OLD" round=0; do
+  bash "$TKT_STATE" "$S" set "${kv%%=*}" "${kv#*=}" >/dev/null || fail "after-reset: seed ${kv%%=*}"
+done
+printf 'WT:%s' "$WT" >"$T/prhead"
+cp "$S" "$CDIR/reset.state"
+cp "${S%.state}.journal" "$CDIR/reset.journal" 2>/dev/null || : >"$CDIR/reset.journal"
+fresh_round() {
+  printf 'nostart' >"$T/vermode"; : >"$T/calls.log"
+  run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+  [ "$run_rc" = 1 ] || fail "after-reset fresh round exited $run_rc, want VERIFY-FAIL: $out $(cat "$T/stderr")"
+  printf '%s' "$1" >"$T/vermode"; : >"$T/calls.log"
+  run_rc=0; vo_out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
+}
+fresh_round nostart
+if [ "$run_rc" = 2 ] && grep -Fq "round 1 verify job $old_job was already collected" <<<"$vo_out"; then
+  : # the old behaviour, reproduced: the stale round-1 record wins
+else
+  fail "after-reset without the unset did not reproduce the stale round-1 refusal ($run_rc): $vo_out"
+fi
+# Now the reset retires the previous cycle's per-round keys.
+cp "$CDIR/reset.state" "$S"; cp "$CDIR/reset.journal" "${S%.state}.journal"
+git -C "$WT" reset -q --hard "$OLD" || fail "after-reset: rewind worktree"
+# tkt-build's retire_fix_rounds also sets the old round findings files aside.
+mv -f "$CDIR/run/switchyard-529-fix-round-1-findings.md" "$CDIR/run/switchyard-529-fix-round-1-findings.md.prev-cycle" || fail "after-reset: set old round findings aside"
+bash "$TKT_STATE" --repair "https://github.com/example/repo/issues/1#issuecomment-1" "$S" unset fix-rounds || fail "after-reset: unset fix-rounds"
+[ -z "$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job 2>/dev/null || true)" ] || fail "after-reset: old verify job survived"
+fresh_round ok
+[ "$run_rc" = 0 ] || fail "after-reset verify-only exited $run_rc, want 0: $vo_out $(cat "$T/stderr")"
+head -n 1 <<<"$vo_out" | grep -q 'TKT tkt-fix FIX-OK' || fail "after-reset verify-only is not FIX-OK: $vo_out"
+! grep -Fq "was already collected" <<<"$vo_out" || fail "after-reset verify-only still reads the old round 1: $vo_out"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.verify_job)" != "$old_job" ] || fail "after-reset verify-only did not record a new round-1 verify job"
+fi
+
 # A --collect-verify with no reviewed key reads the since its round's verify
 # used; with neither a recorded since nor --since it refuses instead of
 # misreporting SINCE-NOT-ANCESTOR (#2264).
