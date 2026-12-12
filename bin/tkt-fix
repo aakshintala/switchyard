@@ -188,6 +188,13 @@ close_slot() {
   if [ "$1" -gt "$cur" ]; then t set fixslot "$1"; fi
 }
 
+# fresh_fix_slot_number ROUND: the slot a fresh dispatch at ROUND uses, the one
+# calculation dispatch, RECOVER and --collect-fix share. A grant dispatches at
+# its granted round, so callers pass that round, never the pre-grant one.
+fresh_fix_slot_number() {
+  if [ "$1" -gt "$fixslot" ]; then printf '%s\n' "$(($1 + 1))"; else printf '%s\n' "$((fixslot + 1))"; fi
+}
+
 # slot_verified K: true when a verify was dispatched for a round that fix<K>
 # produced. The verify runs only after that slot's job finished and its gate
 # passed, so a STOP-LIST, cancelled, errored, STALLED or BLOCKED slot never
@@ -334,6 +341,45 @@ fix_slot_abandoned() {
     END { if (discarded && dispatched && last == "GATE-FAIL") print "yes" }' \
     "${state%.state}.journal" 2>/dev/null || true)"
   [ "$verdict" = yes ]
+}
+
+# collect_fix_slot JOB DEFAULT: the slot --collect-fix JOB works in. The open
+# slot (fixopen) wins when it holds a job, then the slot whose record holds JOB
+# (a granted fresh dispatch runs in fix<max(round,fixslot)+1>, which the
+# pre-grant DEFAULT can miss; the scan reaches one slot further, for a round
+# an abnormal end restored). A gate-failed end closes its slot (fixslot) and
+# restores round, so fix<fixslot> itself is scanned too, but only while its job
+# is uncollected.
+collect_fix_slot() {
+  local job="$1" found="$2" openfix open_job scan last
+  openfix="$(t get fixopen 2>/dev/null || printf '0')"
+  case "$openfix" in ''|*[!0-9]*) openfix=0 ;; *) openfix=$((10#$openfix)) ;; esac
+  if [ "$openfix" -gt 0 ] && open_job="$(t get "job.fix$openfix" 2>/dev/null || true)" && [ -n "$open_job" ]; then
+    found="fix$openfix"
+  fi
+  if [ "$(t get "job.$found" 2>/dev/null || true)" != "$job" ]; then
+    scan=$((fixslot + 1)); last=$((round > fixslot ? round : fixslot)); last=$((last + 2))
+    if [ "$fixslot" -gt 0 ] && [ "$(t get "job.fix$fixslot" 2>/dev/null || true)" = "$job" ] \
+      && fix_slot_uncollected "fix$fixslot" "$job"; then
+      scan="$fixslot"
+    fi
+    while [ "$scan" -le "$last" ]; do
+      if [ "$(t get "job.fix$scan" 2>/dev/null || true)" = "$job" ]; then found="fix$scan"; break; fi
+      scan=$((scan + 1))
+    done
+  fi
+  printf '%s\n' "$found"
+}
+
+# fix_slot_findings_discarded SLOT: tkt-fix journaled a discard of SLOT's round
+# findings after the slot's last dispatch, and none are recorded now.
+fix_slot_findings_discarded() {
+  local k="${1#fix}"
+  [ -z "$(t get "fix_round.$k.findings" 2>/dev/null || true)" ] || return 1
+  awk -v s="slot=$1" -v k="fix$k" '
+    $2 == "tkt-job" && $3 == "dispatch" && $4 == s { dispatched = 1; discarded = 0 }
+    dispatched && $2 == "fix" && $3 == "round" && $4 == "findings" && $5 == "discard" && $6 == k { discarded = 1 }
+    END { exit !discarded }' "${state%.state}.journal" 2>/dev/null
 }
 
 # fix_slot_uncollected SLOT JOB: true when tkt-job journaled JOB's dispatch
@@ -485,36 +531,14 @@ round="$(t get round 2>/dev/null || printf '0')"; case "$round" in ''|*[!0-9]*) 
 grant_previous_round="$round"
 fixslot="$(t get fixslot 2>/dev/null || printf '0')"; case "$fixslot" in ''|*[!0-9]*) fixslot=0;; esac
 part_suffix="$(part_findings_suffix "$(t get part 2>/dev/null || true)")"
-if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
+n="$(fresh_fix_slot_number "$round")"
 slot="fix$n"
 round_granted=0
 grant_dispatch=0
 adopt_pending=0
 adopt_job=""
 resume_owner=""
-if [ -n "$collect_fix_job" ]; then
-  openfix="$(t get fixopen 2>/dev/null || printf '0')"
-  case "$openfix" in ''|*[!0-9]*) openfix=0 ;; *) openfix=$((10#$openfix)) ;; esac
-  if [ "$openfix" -gt 0 ] && open_job="$(t get "job.fix$openfix" 2>/dev/null || true)" && [ -n "$open_job" ]; then
-    slot="fix$openfix"
-  fi
-  # A granted fresh dispatch runs in fix<max(round,fixslot)+1>, which this
-  # pre-grant slot can miss. Use the open slot whose record holds this id.
-  # The scan reaches one slot further, for a round an abnormal end restored.
-  # A gate-failed end closes its slot (fixslot) and restores round, so
-  # fix<fixslot> itself is scanned too, but only while its job is uncollected.
-  if [ "$(t get "job.$slot" 2>/dev/null || true)" != "$collect_fix_job" ]; then
-    scan=$((fixslot + 1)); last=$((round > fixslot ? round : fixslot)); last=$((last + 2))
-    if [ "$fixslot" -gt 0 ] && [ "$(t get "job.fix$fixslot" 2>/dev/null || true)" = "$collect_fix_job" ] \
-      && fix_slot_uncollected "fix$fixslot" "$collect_fix_job"; then
-      scan="$fixslot"
-    fi
-    while [ "$scan" -le "$last" ]; do
-      if [ "$(t get "job.fix$scan" 2>/dev/null || true)" = "$collect_fix_job" ]; then slot="fix$scan"; break; fi
-      scan=$((scan + 1))
-    done
-  fi
-fi
+if [ -n "$collect_fix_job" ]; then slot="$(collect_fix_slot "$collect_fix_job" "$slot")"; fi
 if [ -n "$resume" ]; then
   # A resume reuses the slot that owns its id; an id no walk reaches falls
   # back to the fresh slot. An id with no record at all is refused only
@@ -810,7 +834,7 @@ verify_only_refuse() {
 # before it started one). Sets verify_only_slot and verify_only_head.
 verify_only_precheck() {
   local recorded_job recorded_rec recorded_st recorded_pid recorded_live recorded_head recorded_slot slot_number slot_head openk
-  local verify_only_journal collected_verdict
+  local verify_only_journal collected_verdict openjob
   [ "$round" -ge 1 ] || verify_only_refuse "no completed tkt-fix round to verify"
   recorded_job="$(t get "fix_round.$round.verify_job" 2>/dev/null || true)"
   # A recorded job refuses only while it can still give a verdict: its delegate
@@ -864,7 +888,17 @@ verify_only_precheck() {
     }
   fi
   openk="$(t get fixopen 2>/dev/null || printf '0')"; case "$openk" in ''|*[!0-9]*) openk=0;; esac
-  [ "$openk" -eq 0 ] || verify_only_refuse "fix slot fix$openk is still open; collect it with: tkt-fix $(printf '%q' "$state") --verify --collect-fix <job id>"
+  if [ "$openk" -ne 0 ]; then
+    openjob="$(t get "job.fix$openk" 2>/dev/null || true)"
+    if [ -n "$openjob" ] && [ -n "$(t get "fix_round.$openk.findings" 2>/dev/null || true)" ]; then
+      verify_only_refuse "fix slot fix$openk is still open; collect it with: tkt-fix $(printf '%q' "$state") --verify --collect-fix $(printf '%q' "$openjob")"
+    fi
+    # No findings are recorded, so a collect could only refuse. The slot is
+    # abandoned (its findings were discarded) or its state is stale.
+    verify_only_refuse "fix slot fix$openk is still open but has no recorded round findings (abandoned); no collect command works" \
+      "stop: report this to flywheel; a role repairs it with tkt-state --repair <ruling URL> ..." \
+      "tkt-state --repair <ruling URL> $state set fixopen 0"
+  fi
   recorded_slot="$(t get "fix_round.$round.verify_slot" 2>/dev/null || true)"
   [ -n "$recorded_slot" ] || recorded_slot="fix$fixslot"
   [[ "$recorded_slot" =~ ^fix[1-9][0-9]*$ ]] || \
@@ -1158,7 +1192,7 @@ if [ "$grant_accepted" -eq 1 ] && [ "$recover_unpushed" -ne 1 ] \
   round_granted=1
   grant_dispatch=1
   if [ -z "$resume" ]; then
-    if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
+    n="$(fresh_fix_slot_number "$round")"
     slot="fix$n"
     knum="$n"
     history_file="$(history_path "$knum")"
@@ -1172,6 +1206,13 @@ if [ "$recover_unpushed" -eq 0 ] && [ -z "$resume" ] && [ -z "$collect_fix_job" 
   if [ -n "$job" ] && fix_slot_abandoned "$slot" "$job"; then
     abandon_fix_slot "$slot" "$job" || { echo "tkt-fix: cannot close abandoned slot $slot" >&2; exit 2; }
     job=""
+  fi
+  if [ -n "$job" ] && fix_slot_findings_discarded "$slot"; then
+    # tkt-fix discarded this slot's findings, so --collect-fix could only refuse.
+    emit "RECOVER" 3 "job=$job" "slot=$slot" \
+      "slot $slot is abandoned: its round findings were discarded, so there is no collect command" \
+      "resume it with: tkt-fix $(printf '%q' "$state") --verify --resume $(printf '%q' "$job") --prompt <file>" \
+      "or a role clears it with: tkt-state --repair <ruling URL> $state set job.$slot ''"
   fi
   if [ -n "$job" ]; then
     recovery_cmd="tkt-fix $(printf '%q' "$state") --verify --collect-fix $(printf '%q' "$job")"
@@ -1827,7 +1868,7 @@ if [ "$recover_unpushed" -eq 1 ]; then
       fi
       if [ -z "$resume" ]; then
         fixslot="$(t get fixslot 2>/dev/null || printf '0')"; case "$fixslot" in ''|*[!0-9]*) fixslot=0;; esac
-        if [ "$round" -gt "$fixslot" ]; then n=$((round + 1)); else n=$((fixslot + 1)); fi
+        n="$(fresh_fix_slot_number "$round")"
         slot="fix$n"; knum="$n"
         history_file="$(history_path "$knum")"
         findings="$recover_digest_file"
@@ -2075,6 +2116,14 @@ if [ "$recover_unpushed" -eq 0 ]; then
             round="$grant_previous_round"
             t set round "$round"
             t set "fix_round.$knum.grant" ""
+            case "$(head -n 1 "$tmp/job.out")" in
+              "TKT tkt-job GATE-FAIL "*)
+                # The gate-failed job's findings were discarded above, so no
+                # collect can work: close the slot as the exit-2 path does.
+                t set fixopen "$fixopen_before"
+                t journal "fix slot fix$knum abandoned job=$(t get "job.fix$knum" 2>/dev/null || true)"
+                ;;
+            esac
             ;;
         esac
       fi

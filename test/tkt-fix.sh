@@ -268,6 +268,12 @@ case "\$(cat "$T/jobmode")" in
     fi
     commit_as_job fix.txt "fixed-\$n"
     echo "TKT tkt-job DONE id=j1 head=h commits=1 gate=PASS log=x";;
+  gate-fail)
+    commit_as_job fix.txt "gate-failed"
+    "$TKT_STATE" "\$state" journal "tkt-job dispatch slot=\$slot id=j1" >/dev/null
+    "$TKT_STATE" "\$state" journal "tkt-job GATE-FAIL rc=1 gatelog=x" >/dev/null
+    echo "TKT tkt-job GATE-FAIL rc=1 gatelog=x"
+    exit 1;;
   stalled)
     commit_as_job fix.txt "stalled"
     echo "TKT tkt-job NEEDS_CONTEXT id=j1 log=x"
@@ -6054,6 +6060,57 @@ bash "$TKT_STATE" "$S" journal "tkt-job DONE id=j1 head=$GF_HEAD commits=1 gate=
 run_rc=0; bash "$TKT" "$S" --verify --check --collect-fix j1 >"$T/collected.out" 2>"$T/stderr" || run_rc=$?
 [ "$run_rc" = 2 ] || fail "roundgrant-collect-gate-fail-fixslot collected slot exited $run_rc, want 2: $(cat "$T/collected.out") $(cat "$T/stderr")"
 grep -q 'is not the job of open slot' "$T/stderr" || fail "roundgrant-collect-gate-fail-fixslot accepted a collected slot: $(cat "$T/stderr")"
+fi
+
+# #2540: a granted dispatch that commits and gate-fails closes its slot: fixopen
+# is restored, the abandonment is journaled and --verify-only gets past the
+# open-slot check.
+if want roundgrant-gate-fail-closes-slot; then
+setup_case roundgrant-gate-fail-closes-slot
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 960 'grants: round 3'
+printf 'gate-fail' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 960 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "roundgrant-gate-fail-closes-slot exited $run_rc, want 1: $out $(cat "$T/stderr")"
+[ "$(git -C "$WT" rev-parse HEAD)" != "$OLD" ] || fail "roundgrant-gate-fail-closes-slot job left no commits"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 0 ] || fail "roundgrant-gate-fail-closes-slot left fixopen set"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-gate-fail-closes-slot kept the granted round"
+grep -Fq 'fix slot fix4 abandoned job=j1' "$CDIR/tkt.journal" || fail "roundgrant-gate-fail-closes-slot did not journal the abandoned slot: $(cat "$CDIR/tkt.journal")"
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
+! grep -Fq 'is still open' <<<"$out" || fail "roundgrant-gate-fail-closes-slot verify-only still refused on the open slot: $out"
+fi
+
+# #2487: a granted job interrupted without a gate failure (wrapper death) stays
+# collectable in its shifted slot fix<round+1>, with fixopen still set.
+if want roundgrant-collect-open-shifted-slot; then
+setup_case roundgrant-collect-open-shifted-slot
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 961 'grants: round 3'
+run_wrapper_death roundgrant-collect-open-shifted-slot --ruling 961
+[ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-collect-open-shifted-slot did not store j1 in fix4"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 4 ] || fail "roundgrant-collect-open-shifted-slot did not leave fixopen=4"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --check --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+! grep -q 'is not the job of open slot' "$T/stderr" || fail "roundgrant-collect-open-shifted-slot refused its own job: $(cat "$T/stderr")"
+fi
+
+# fiber#5875: fixopen=K left in an old state with the slot's findings discarded.
+# --verify-only prints the repair, not a collect command, and RECOVER offers no collect.
+if want roundgrant-stale-fixopen-discarded; then
+setup_case roundgrant-stale-fixopen-discarded
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+write_ruling_comment 962 'grants: round 3'
+run_wrapper_death roundgrant-stale-fixopen-discarded --ruling 962
+bash "$TKT_STATE" "$S" journal "fix round findings discard fix4" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.4.findings "" >/dev/null
+bash "$TKT_STATE" "$S" set fix_round.4.grant "" >/dev/null
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "roundgrant-stale-fixopen-discarded verify-only exited $run_rc, want 2: $out"
+grep -Fq 'set fixopen 0' <<<"$out" || fail "roundgrant-stale-fixopen-discarded verify-only gave no repair: $out"
+! grep -q -- '--collect-fix' <<<"$out" || fail "roundgrant-stale-fixopen-discarded verify-only offered collect: $out"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 962 2>"$T/stderr")" || run_rc=$?
+! grep -q -- '--collect-fix' <<<"$out" || fail "roundgrant-stale-fixopen-discarded RECOVER offered collect: $out"
 fi
 
 # A tkt-job refusal (exit 2) dispatched no job, so it spends no part of the grant.
