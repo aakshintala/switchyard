@@ -1781,6 +1781,63 @@ bash "$FIXTURE_STATE" "$S" set job.lane jobmissing1
 cm_ship
 [ "$RC" -eq 3 ] || fail "jc-missing: exit $RC"
 expect_line1 "DRIFT state=$H" jc-missing
+# --- job-merge-of-main: a resolve job's conflicted merge of main is not drift (#2537) ---
+# jm_build <mode> builds B, a main commit and a lane commit that both change
+# conf.txt, then a conflicted merge. Modes: ok, extra (also edits only.txt,
+# which only main changed), offmain (second parent is not on origin/main).
+# Sets JB (state head), JL (lane commit), JM (merge), JX (side commit or empty).
+jm_git() { git -C "$WT" -c user.email=t@t -c user.name=t "$@"; }
+jm_build() {
+  local mode="$1" main
+  printf 'base\n' >"$WT/conf.txt"; printf 'base\n' >"$WT/only.txt"
+  git -C "$WT" add conf.txt only.txt; jm_git commit -q -m base; JB="$(git -C "$WT" rev-parse HEAD)"
+  printf 'main\n' >"$WT/conf.txt"; printf 'main\n' >"$WT/only.txt"
+  jm_git commit -q -am mainwork; main="$(git -C "$WT" rev-parse HEAD)"
+  JX=""
+  if [ "$mode" = offmain ]; then JX="$main"; else git -C "$WT" update-ref refs/remotes/origin/main "$main"; fi
+  git -C "$WT" checkout -q --detach "$JB"
+  printf 'lane\n' >"$WT/conf.txt"; jm_git commit -q -am lanework; JL="$(git -C "$WT" rev-parse HEAD)"
+  jm_git merge -q --no-ff -m resolve "$main" >/dev/null 2>&1 && fail "jm-$mode: expected conflict"
+  printf 'both\n' >"$WT/conf.txt"; git -C "$WT" add conf.txt
+  if [ "$mode" = extra ]; then printf 'sneaky\n' >>"$WT/only.txt"; git -C "$WT" add only.txt; fi
+  jm_git commit -q -m resolve || fail "jm-$mode: commit"
+  JM="$(git -C "$WT" rev-parse HEAD)"
+  bash "$FIXTURE_STATE" "$S" set head "$JB"
+  bash "$FIXTURE_STATE" "$S" set job.lane jobaaaa1
+}
+
+reset_stub; setup_case jm-ok
+rm -rf "$T/jobs"; printf '0' >"$T/exitcodes"
+jm_build ok; jc_record jobaaaa1 "$JL" "$JM"
+cm_ship
+[ "$RC" -eq 0 ] || fail "jm-ok: exit $RC: $OUT"
+[ "$(bash "$REAL_BIN/tkt-state" "$S" get head)" = "$JM" ] || fail "jm-ok: head not advanced"
+grep -Fq "job-merge-of-main $JM round=head resolved=conf.txt" "${S%.state}.journal" || fail "jm-ok: journal"
+
+reset_stub; setup_case jm-nojob
+rm -rf "$T/jobs"
+jm_build ok; jc_record jobaaaa1 "$JL"
+cm_ship
+[ "$RC" -eq 3 ] || fail "jm-nojob: exit $RC"
+expect_line1 "DRIFT state=$JB" jm-nojob
+grep -Fq "job-merge-of-main refused $JM: not-a-job-commit" "$CDIR/stderr" || fail "jm-nojob: stderr: $(cat "$CDIR/stderr")"
+
+reset_stub; setup_case jm-extra
+rm -rf "$T/jobs"
+jm_build extra; jc_record jobaaaa1 "$JL" "$JM"
+cm_ship
+[ "$RC" -eq 3 ] || fail "jm-extra: exit $RC"
+expect_line1 "DRIFT state=$JB" jm-extra
+grep -Fq "job-merge-of-main refused $JM: non-conflict-edit only.txt" "$CDIR/stderr" || fail "jm-extra: stderr: $(cat "$CDIR/stderr")"
+
+reset_stub; setup_case jm-offmain
+rm -rf "$T/jobs"
+jm_build offmain; jc_record jobaaaa1 "$JL" "$JX" "$JM"
+cm_ship
+[ "$RC" -eq 3 ] || fail "jm-offmain: exit $RC"
+expect_line1 "DRIFT state=$JB" jm-offmain
+grep -Fq "job-merge-of-main refused $JM: parents" "$CDIR/stderr" || fail "jm-offmain: stderr: $(cat "$CDIR/stderr")"
+
 unset DELEGATE_JOBS_DIR
 
 echo "tkt-ship: all cases passed"

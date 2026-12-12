@@ -1952,6 +1952,63 @@ grep -Fq "$MAIN2" <<<"$out" && fail "main-merge-multi reported main's second com
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "main-merge-multi bad verdict: $(head -n 1 <<<"$out")"
 fi
 
+# A resolve job's conflicted merge of main between rounds belongs to the round
+# before it (#2537, DECISION-2537-1); without a job record it stays unaccounted.
+if want job-merge; then
+for jm_mode in job nojob; do
+setup_case "job-merge-$jm_mode"
+printf 'lane\n' >>"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" commit -qm 'lane: work'
+OLD="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set reviewed "$OLD" >/dev/null
+git -C "$WT" checkout -q main
+printf 'main side\n' >"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" commit -qm 'main: base'
+git -C "$WT" push -q origin main
+git -C "$WT" checkout -q tkt-529
+printf 'round one side\n' >"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" commit -qm 'fix: round one'
+ROUND1_FIX="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-edit main >/dev/null 2>&1 && fail "job-merge: expected conflict"
+printf 'both sides\n' >"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m 'resolve main' || fail "job-merge: resolve"
+MERGE="$(git -C "$WT" rev-parse HEAD)"
+printf 'round two fix\n' >"$WT/fix.txt"
+git -C "$WT" add fix.txt
+git -C "$WT" commit -qm 'fix: round two'
+ROUND2_FIX="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin tkt-529
+bash "$TKT_STATE" "$S" set head "$ROUND2_FIX" >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
+record_test_round 1 "$ROUND1_FIX"
+record_test_round 2 "$ROUND2_FIX"
+bash "$TKT_STATE" "$S" set fix_round.2.start "$MERGE" >/dev/null
+mkdir -p "$T/jm-jobs"; rm -f "$T/jm-jobs"/*
+if [ "$jm_mode" = job ]; then
+  jq -n --args '{result:{changeSet:{newCommits:$ARGS.positional}}}' "$MERGE" >"$T/jm-jobs/jobaaaa1.json"
+  bash "$TKT_STATE" "$S" set job.fix1 jobaaaa1 >/dev/null
+fi
+export DELEGATE_JOBS_DIR="$T/jm-jobs"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || run_rc=$?
+unset DELEGATE_JOBS_DIR
+if [ "$jm_mode" = job ]; then
+  [ "$run_rc" = 0 ] || fail "job-merge exited $run_rc: $(head -n 3 <<<"$out") $(cat "$T/stderr")"
+  grep -Fq FINDINGS-UNACCOUNTED <<<"$out" && fail "job-merge: merge still unaccounted: $out"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "job-merge bad verdict: $(head -n 1 <<<"$out")"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$MERGE" ] || fail "job-merge: round 1 head not advanced to the merge"
+  grep -Fq "job-merge-of-main $MERGE round=1 resolved=base.txt" "${S%.state}.journal" || fail "job-merge: journal"
+else
+  [ "$run_rc" = 1 ] || fail "job-merge-nojob exited $run_rc, want 1: $out"
+  grep -Fq "FINDINGS-UNACCOUNTED commits=$MERGE" <<<"$out" || fail "job-merge-nojob: want the merge unaccounted: $(head -n 1 <<<"$out")"
+  grep -Fq "job-merge-of-main refused $MERGE: not-a-job-commit" "$T/stderr" || fail "job-merge-nojob: stderr: $(cat "$T/stderr")"
+fi
+done
+fi
+
 # FIX-OK followed by punctuation and prose flows through the tkt-fix consumer.
 if want punct-verify; then
 setup_case punct-verify

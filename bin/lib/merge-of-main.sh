@@ -35,28 +35,12 @@ tkt_accept_merge_of_main() {
   "$fn" journal "merge-of-main head $stored -> $prhead"
 }
 
-# tkt_accept_job_commits <worktree> <stored head> <target> <state fn> <state file> [<branch>]
-# For the drift path (#2534, DECISION-2534-1). Accepts the worktree HEAD when it
-# equals <target> (the PR head, or with <branch> the fetched origin/<branch>),
-# the state head is an ancestor of it, and every commit in stored..HEAD is in
-# .result.changeSet.newCommits of a delegate job record named by a job.* key of
-# <state file> (supersededBy chains followed; records come from job-record only).
-# On accept it sets head through <state fn> (the tool's own state wrapper),
-# journals "job-commits head S -> H jobs=<ids> commits=<shas>" and returns 0.
-# Otherwise returns 1 and changes nothing. Needs $script_dir (job-record's dir).
-tkt_accept_job_commits() {
-  local wt="$1" stored="$2" target="$3" fn="$4" sf="$5" branch="${6:-}"
-  local actual range key val id rec next seen c jobs="" owned="" in_range
-  [ -n "$stored" ] && [ -n "$target" ] && [ "$stored" != "$target" ] && [ -r "$sf" ] || return 1
-  actual="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
-  [ "$actual" = "$target" ] || return 1
-  if [ -n "$branch" ]; then
-    git -C "$wt" fetch -q origin "$branch" >/dev/null 2>&1 || true
-    [ "$(git -C "$wt" rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null)" = "$actual" ] || return 1
-  fi
-  git -C "$wt" merge-base --is-ancestor "$stored" "$actual" 2>/dev/null || return 1
-  range="$(git -C "$wt" rev-list "$stored..$actual" 2>/dev/null)" || return 1
-  [ -n "$range" ] || return 1
+# tkt_job_commit_lines <worktree> <state file>
+# Prints "<full sha> <job id>" for every commit in .result.changeSet.newCommits
+# of a delegate job record named by a job.* key of <state file> (supersededBy
+# chains followed; records come from job-record only). Needs $script_dir.
+tkt_job_commit_lines() {
+  local wt="$1" sf="$2" key val id rec next seen c
   while IFS= read -r key; do
     val="${key#*=}"
     case "$val" in ''|*[!0-9a-zA-Z._-]*) continue ;; esac
@@ -70,17 +54,108 @@ tkt_accept_job_commits() {
       while IFS= read -r c; do
         [ -n "$c" ] || continue
         c="$(git -C "$wt" rev-parse --verify -q "$c^{commit}" 2>/dev/null)" || continue
-        owned="$owned $c"
-        case "|$jobs|" in *"|$id|"*) ;; *) in_range=$(printf '%s\n' "$range" | grep -cx "$c" || true); [ "$in_range" -eq 0 ] || jobs="${jobs:+$jobs|}$id" ;; esac
+        printf '%s %s\n' "$c" "$id"
       done < <(jq -r '.result.changeSet.newCommits[]? | if type=="object" then (.sha // .oid // .id // .commit // empty) else . end' "$rec" 2>/dev/null)
       next="$(jq -r '.supersededBy // empty' "$rec" 2>/dev/null || true)"
       case "$next" in ''|*/*|.|..) break ;; esac
       id="$next"
     done
   done < <(grep -E '^job\.[^=]+=' "$sf" 2>/dev/null)
+}
+
+# tkt_job_merge_of_main <worktree> <merge> <prev> <state file> [<owned shas>]
+# #2537, DECISION-2537-1. True when <merge> is a resolve job's merge of main:
+# 1. two parents, the first is <prev>, the second is an ancestor of origin/main;
+# 2. <merge> is in a recorded job's newCommits;
+# 3. every path of its remerge-diff changed on both sides since their merge
+#    base, so the resolution touched only conflicted files (needs git 2.36+;
+#    without it the predicate fails closed).
+# Sets TKT_JMM_WHY (parents | not-a-job-commit | non-conflict-edit <paths>) on
+# failure and TKT_JMM_PATHS (comma list of resolved paths) on success.
+tkt_job_merge_of_main() {
+  local wt="$1" merge="$2" prev="$3" sf="$4" owned="${5:-}" parents _c p1 p2 extra base d1 d2 p bad="" paths
+  TKT_JMM_WHY="parents"; TKT_JMM_PATHS=""
+  git -C "$wt" fetch -q origin main >/dev/null 2>&1 || true
+  parents="$(git -C "$wt" rev-list --parents -n 1 "$merge" 2>/dev/null)" || return 1
+  read -r _c p1 p2 extra <<<"$parents"
+  [ -n "$p1" ] && [ -n "$p2" ] && [ -z "$extra" ] && [ "$p1" = "$prev" ] || return 1
+  git -C "$wt" merge-base --is-ancestor "$p2" origin/main 2>/dev/null || return 1
+  [ -n "$owned" ] || owned="$(tkt_job_commit_lines "$wt" "$sf" | awk '{print $1}')"
+  TKT_JMM_WHY="not-a-job-commit"
+  case " $(printf '%s' "$owned" | tr '\n' ' ') " in *" $merge "*) ;; *) return 1 ;; esac
+  TKT_JMM_WHY="non-conflict-edit (remerge-diff unavailable)"
+  base="$(git -C "$wt" merge-base "$p1" "$p2" 2>/dev/null)" || return 1
+  paths="$(git -C "$wt" show --remerge-diff --format= --name-only "$merge" 2>/dev/null)" || return 1
+  d1="$(git -C "$wt" diff --name-only "$base" "$p1" 2>/dev/null)" || return 1
+  d2="$(git -C "$wt" diff --name-only "$base" "$p2" 2>/dev/null)" || return 1
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if printf '%s\n' "$d1" | grep -Fxq -- "$p" && printf '%s\n' "$d2" | grep -Fxq -- "$p"; then :
+    else bad="${bad:+$bad,}$p"; fi
+  done <<<"$paths"
+  if [ -n "$bad" ]; then TKT_JMM_WHY="non-conflict-edit $bad"; return 1; fi
+  TKT_JMM_WHY=""
+  TKT_JMM_PATHS="$(printf '%s\n' "$paths" | grep -v '^$' | paste -sd, -)"
+}
+
+# tkt_job_merge_refusal <merge>: the stderr line naming the failed condition.
+tkt_job_merge_refusal() {
+  echo "job-merge-of-main refused $1: ${TKT_JMM_WHY:-parents}" >&2
+}
+
+# tkt_accept_job_commits <worktree> <stored head> <target> <state fn> <state file> [<branch>]
+# For the drift path (#2534, DECISION-2534-1). Accepts the worktree HEAD when it
+# equals <target> (the PR head, or with <branch> the fetched origin/<branch>),
+# the state head is an ancestor of it, and every commit in stored..HEAD is in
+# .result.changeSet.newCommits of a delegate job record named by a job.* key of
+# <state file> (supersededBy chains followed; records come from job-record only).
+# On accept it sets head through <state fn> (the tool's own state wrapper),
+# journals "job-commits head S -> H jobs=<ids> commits=<shas>" and returns 0.
+# Commits already on origin/main are skipped, and a merge in the range must be
+# a job's merge of main (tkt_job_merge_of_main, #2537), journaled as
+# "job-merge-of-main <merge> round=head resolved=<paths>".
+# Otherwise returns 1 and changes nothing. Needs $script_dir (job-record's dir).
+tkt_accept_job_commits() {
+  local wt="$1" stored="$2" target="$3" fn="$4" sf="$5" branch="${6:-}"
+  local actual range c owned lines jobs="" id parents _c p1 p2 extra mj=""
+  [ -n "$stored" ] && [ -n "$target" ] && [ "$stored" != "$target" ] && [ -r "$sf" ] || return 1
+  actual="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
+  [ "$actual" = "$target" ] || return 1
+  if [ -n "$branch" ]; then
+    git -C "$wt" fetch -q origin "$branch" >/dev/null 2>&1 || true
+    [ "$(git -C "$wt" rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null)" = "$actual" ] || return 1
+  fi
+  git -C "$wt" merge-base --is-ancestor "$stored" "$actual" 2>/dev/null || return 1
+  git -C "$wt" fetch -q origin main >/dev/null 2>&1 || true
+  range="$(git -C "$wt" rev-list --reverse "$stored..$actual" 2>/dev/null)" || return 1
+  [ -n "$range" ] || return 1
+  # Commits already on origin/main (the main side of a merge) are not job work.
+  if git -C "$wt" rev-parse --verify -q origin/main >/dev/null 2>&1; then
+    range="$(git -C "$wt" rev-list --reverse "$stored..$actual" ^origin/main 2>/dev/null)" || return 1
+    [ -n "$range" ] || return 1
+  fi
+  lines="$(tkt_job_commit_lines "$wt" "$sf")"
+  owned="$(printf '%s\n' "$lines" | awk '{print $1}')"
   while IFS= read -r c; do
-    case " $owned " in *" $c "*) ;; *) return 1 ;; esac
+    parents="$(git -C "$wt" rev-list --parents -n 1 "$c" 2>/dev/null)" || return 1
+    read -r _c p1 p2 extra <<<"$parents"
+    if [ -z "$p2" ]; then
+      case " $(printf '%s' "$owned" | tr '\n' ' ') " in *" $c "*) continue ;; *) return 1 ;; esac
+    fi
+    if [ "$p1" != "$stored" ] && ! printf '%s\n' "$range" | grep -qx "$p1"; then
+      TKT_JMM_WHY=parents; tkt_job_merge_refusal "$c"; return 1
+    fi
+    tkt_job_merge_of_main "$wt" "$c" "$p1" "$sf" "$owned" || { tkt_job_merge_refusal "$c"; return 1; }
+    mj="$mj$c $TKT_JMM_PATHS"$'\n'
   done <<<"$range"
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    case "|$jobs|" in *"|$id|"*) ;; *) jobs="${jobs:+$jobs|}$id" ;; esac
+  done < <(while read -r c id; do printf '%s\n' "$range" | grep -qx "$c" && printf '%s\n' "$id"; done <<<"$lines")
   "$fn" set head "$actual"
   "$fn" journal "job-commits head $stored -> $actual jobs=${jobs//|/,} commits=$(git -C "$wt" rev-list --reverse "$stored..$actual" | paste -sd, -)"
+  while read -r c p; do
+    [ -n "$c" ] && "$fn" journal "job-merge-of-main $c round=head resolved=$p"
+  done <<<"$mj"
+  return 0
 }
