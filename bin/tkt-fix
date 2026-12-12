@@ -617,6 +617,9 @@ fi
 
 ruling_ids=(); ruling_urls=(); ruling_bodies=(); ruling_notes=()
 ruling_refute_ids=(); ruling_refute_urls=(); ruling_refute_prefixes=(); ruling_refute_bases=()
+# shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+ruling_refute_carried=()
+ruling_carry_lines=(); ruling_carry_notes=()
 ruling_grant_ids=()
 grant_comment_count=0; grant_accepted=0; grant_id=""; grant_url=""; grant_round=""
 if [ "${#ruling_requested[@]}" -gt 0 ] && [ -z "$findings" ]; then
@@ -1588,11 +1591,20 @@ fi
 # and slot, record it, and route its result. A review-pr that exits before it
 # starts a verify job records nothing for the round and names --verify-only.
 run_scoped_verify() {
-  local verify_history verify_ruling ruling_index vrc verify_job_id recovery_cmd verify_findings_copy
+  local verify_history verify_ruling ruling_index carried_line vrc verify_job_id recovery_cmd verify_findings_copy
   verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch verify slot=$slot head=$new_head" 0; fi
   write_findings_history prepare "" "$tmp/verify-rounds"
   verify_history="$history_file"
+  # Refutes journaled in earlier rounds still apply to a row that is re-listed (#2532).
+  # shellcheck disable=SC2034 # read by lib/ruling-refutes.sh
+  ruling_carry_alt_pr="$(t get pr 2>/dev/null || true)"
+  ruling_refutes_carry "${state%.state}.journal" history "$history_file"
+  for carried_line in ${ruling_carry_lines[@]+"${ruling_carry_lines[@]}"}; do
+    t journal "$carried_line"
+    ruling_notes+=("$carried_line")
+  done
+  for carried_line in ${ruling_carry_notes[@]+"${ruling_carry_notes[@]}"}; do ruling_notes+=("tkt-fix: $carried_line"); done
   if [ "${#ruling_refute_ids[@]}" -gt 0 ]; then
     verify_history="$tmp/verify-history.md"
     if ! ruling_refutes_prepare "$history_file" "$verify_history" "$tmp/verify-history-with-rulings.md"; then

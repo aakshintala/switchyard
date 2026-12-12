@@ -249,6 +249,121 @@ ruling_refutes_validate_file() {
   done <"$refutes_file"
 }
 
+# True when a refute prefix stops at the location: `P<n> <path>` or
+# `P<n> <path>:<line>`, with any trailing space, punctuation or dash.
+ruling_refute_prefix_is_location_only() {
+  local prefix
+  prefix="$(normalize_finding_line "$1")"
+  while :; do
+    case "$prefix" in
+      *[[:space:][:punct:]]) prefix="${prefix%?}" ;;
+      *—|*–) prefix="${prefix%?}" ;;
+      *) break ;;
+    esac
+  done
+  [[ "$prefix" =~ ^P[123][[:space:]]+[^[:space:]]+$ ]]
+}
+
+# True when the journal ($1) holds a `ruling <url> refutes <prefix>` line.
+ruling_refutes_journaled() { [ -r "$1" ] && grep -q ' ruling [^ ]* refutes ' "$1"; }
+
+# Re-establish a journaled refute from GitHub (#2532): the journal is writable
+# by a lane, so its text alone is never trusted. Succeeds when comment <url>
+# fetches through fetch_issue_comment (same issue/PR and author checks as
+# --ruling; $2 is the alternate PR number) and one of its column-0 refutes:
+# lines gives prefix $3, whole or cut at ", " / " — ". Each comment is fetched
+# once per run, cached under $tmp.
+# shellcheck disable=SC2154 # callers set tmp
+ruling_carry_comment_ok() {
+  local url="$1" alt_pr="$2" prefix="$3" id line rest cut alt want json
+  id="${url##*issuecomment-}"
+  case "$id" in ''|*[!0-9]*) return 1 ;; esac
+  json="$tmp/carry-$id.json"
+  if [ ! -e "$tmp/carry-$id.refutes" ] && [ ! -e "$tmp/carry-$id.bad" ]; then
+    if fetch_issue_comment "$id" "$json" "$tmp/carry-$id.err" "$alt_pr" \
+      && jq -r '.body' "$json" >"$tmp/carry-$id.body" 2>/dev/null; then
+      : >"$tmp/carry-$id.refutes"
+      while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in
+          'refutes: '*) rest="${line#refutes: }" ;;
+          'refutes:'*) rest="${line#refutes:}" ;;
+          *) continue ;;
+        esac
+        if declare -F tkt_is_pr_body_finding >/dev/null && tkt_is_pr_body_finding "$rest"; then continue; fi
+        printf '%s\n' "$rest" >>"$tmp/carry-$id.refutes"
+      done <"$tmp/carry-$id.body"
+    else
+      : >"$tmp/carry-$id.bad"
+    fi
+  fi
+  [ ! -e "$tmp/carry-$id.bad" ] || return 1
+  while IFS= read -r rest; do
+    cut="${rest%%, *}"
+    alt="${rest%% — *}"
+    want="$(normalize_finding_line "$prefix")"
+    [ "$(normalize_finding_line "$rest")" != "$want" ] \
+      && [ "$(normalize_finding_line "$cut")" != "$want" ] \
+      && [ "$(normalize_finding_line "$alt")" != "$want" ] || return 0
+  done <"$tmp/carry-$id.refutes"
+  return 1
+}
+
+# Carry refutes journaled earlier forward (#2532). Reads the `ruling <url>
+# refutes <prefix>` lines of the journal ($1) and re-matches each prefix against
+# the sources given after it (the same <kind> <file> pairs the passed refutes
+# used). A prefix that matches exactly one open row is appended to the
+# ruling_refute_* arrays and its index to ruling_refute_carried; none drops it
+# silently; several rows skip it with a line in ruling_carry_notes. A
+# location-only prefix, or one the arrays already hold, is skipped.
+# ruling_carry_lines gets the journal-form line of each carried refute.
+ruling_refutes_carry() {
+  local journal="$1" line rest url prefix index seen
+  shift
+  ruling_carry_lines=()
+  ruling_carry_notes=()
+  [ -r "$journal" ] || return 0
+  local -a done_keys=()
+  while IFS= read -r line; do
+    case "$line" in *" ruling "*" refutes "*) ;; *) continue ;; esac
+    rest="${line#* ruling }"
+    url="${rest%% refutes *}"
+    prefix="${rest#* refutes }"
+    prefix="${prefix% (carried)}"
+    case "$url" in *[[:space:]]*|'') continue ;; esac
+    ruling_refute_prefix_is_location_only "$prefix" && continue
+    ruling_match_has "$url $prefix" ${done_keys[@]+"${done_keys[@]}"} && continue
+    done_keys+=("$url $prefix")
+    seen=0
+    for ((index = 0; index < ${#ruling_refute_ids[@]}; index++)); do
+      if [ "${ruling_refute_urls[$index]}" = "$url" ] && [ "${ruling_refute_prefixes[$index]}" = "$prefix" ]; then
+        seen=1
+      fi
+    done
+    [ "$seen" -eq 0 ] || continue
+    ruling_match_begin
+    ruling_match_sources "$prefix" "$@"
+    [ "$ruling_match_count" -ne 0 ] || continue
+    if [ "$ruling_match_count" -ne 1 ]; then
+      ruling_carry_notes+=("carried refute not applied, it now matches $ruling_match_count rows: $prefix")
+      continue
+    fi
+    if ! ruling_carry_comment_ok "$url" "${ruling_carry_alt_pr:-}" "$prefix"; then
+      ruling_carry_notes+=("carried refute not applied: comment ${url##*issuecomment-} could not be re-verified")
+      continue
+    fi
+    ruling_refute_ids+=("${url##*issuecomment-}")
+    ruling_refute_urls+=("$url")
+    ruling_refute_prefixes+=("$prefix")
+    ruling_refute_bases+=("$ruling_match_base")
+    ruling_refute_carried+=("$((${#ruling_refute_ids[@]} - 1))")
+    ruling_carry_lines+=("ruling $url refutes $prefix (carried)")
+  done <"$journal"
+}
+
+# True when refute index $1 was carried by ruling_refutes_carry.
+ruling_refute_is_carried() { ruling_match_has "$1" ${ruling_refute_carried[@]+"${ruling_refute_carried[@]}"}; }
+
 # Copy a source file, mark its refuted rows, then replace the copy with the
 # marked output. Failure details are returned in
 # ruling_refutes_prepare_failure and ruling_refutes_drift_{id,prefix}.
