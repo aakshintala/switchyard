@@ -65,7 +65,14 @@ gh() (
     [ ! -e "$T/edit-fail" ] || { echo "fake gh: edit failed" >&2; exit 1; }
     exit 0
   fi
+  if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ] && [[ "${3:-}" == */timeline ]]; then
+    [ ! -e "$T/timeline-fail" ] || { echo "fake gh: timeline failed" >&2; exit 1; }
+    if [ -e "$T/timeline.json" ]; then jq -c '.[] | [.]' "$T/timeline.json"; fi
+    exit 0
+  fi
   if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ]; then
+    pr_file="${3%/comments}"; pr_file="$T/pr-${pr_file##*/}.json"
+    if [ -e "$pr_file" ]; then jq -c '.[] | [.]' "$pr_file"; exit 0; fi
     [ ! -e "$T/api-fail" ] || { echo "fake gh: api failed" >&2; exit 1; }
     if [ -e "$T/reread-fail" ] && [ -e "$T/posts" ]; then
       echo "fake gh: re-read failed" >&2; exit 1
@@ -94,7 +101,7 @@ export -f gh
 stage() {
   rm -rf "$T/fbin" "$T/gh.log" "$T/inbox.log" "$T/inbox-body.txt" "$T/posted.md"
   rm -f "$T/comment-fail" "$T/edit-fail" "$T/inbox-fail" "$T/api-fail" "$T/reread-fail" "$T/patch-fail"
-  rm -f "$T/comments.json" "$T/inject.json" "$T/posts" "$T/patched.md" "$T/patch.log"
+  rm -f "$T"/pr-*.json "$T/timeline.json" "$T/timeline-fail" "$T/comments.json" "$T/inject.json" "$T/posts" "$T/patched.md" "$T/patch.log"
   rm -f "$T/stdout.txt" "$T/stderr.txt"
   mkdir -p "$T/fbin/lib"
   cp "$POST" "$T/fbin/post-ruling" || fail "cannot stage post-ruling"
@@ -492,5 +499,44 @@ with_id RULING-504-1 "$T/ruling-fresh.md" | cmp -s - "$T/posted.md" || fail "fre
 run_post 504 "$T/ruling-dup.md" --repo example/switchyard --run "$RUN"
 [ "$rc" = "0" ] || fail "a second, different ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
 grep -Fq "id=RULING-504-2 " "$T/stdout.txt" || fail "a second, different ruling gets 2 (got: $(cat "$T/stdout.txt"))"
+
+# --- cases: rulings on a PR the issue's timeline cross-references
+tl_pr() { # tl_pr <pr> <repo>: a timeline with one cross-referenced PR
+  jq -n --argjson n "$1" --arg r "$2" \
+    '[{event: "commented"}, {event: "cross-referenced", source: {issue: {number: $n, pull_request: {}, repository: {full_name: $r}}}},
+      {event: "cross-referenced", source: {issue: {number: 77, repository: {full_name: $r}}}}]' >"$T/timeline.json"
+}
+stage
+RUN="$T/run-pr"; mkdir -p "$RUN"
+printf 'pr ruling\n' >"$T/ruling-pr.md"
+jq -n '[{id: 100, body: "RULING-504-2\n\nx", html_url: "x", created_at: "2026-11-29T12:00:00Z"}]' >"$T/comments.json"
+jq -n '[{id: 200, body: "RULING-504-4\n\ny", html_url: "x", created_at: "2026-11-29T12:00:00Z"}]' >"$T/pr-31.json"
+tl_pr 31 example/switchyard
+run_post 504 "$T/ruling-pr.md" --repo example/switchyard --run "$RUN"
+[ "$rc" = "0" ] || fail "PR ruling exits 0 (got $rc: $(cat "$T/stderr.txt"))"
+grep -Fq "id=RULING-504-5 " "$T/stdout.txt" || fail "a ruling on the linked PR counts (got: $(cat "$T/stdout.txt"))"
+
+stage
+RUN="$T/run-pr-other"; mkdir -p "$RUN"
+jq -n '[{id: 100, body: "RULING-504-2\n\nx", html_url: "x", created_at: "2026-11-29T12:00:00Z"}]' >"$T/comments.json"
+jq -n '[{id: 200, body: "RULING-504-4\n\ny", html_url: "x", created_at: "2026-11-29T12:00:00Z"}]' >"$T/pr-31.json"
+tl_pr 31 other/repo
+run_post 504 "$T/ruling-pr.md" --repo example/switchyard --run "$RUN"
+grep -Fq "id=RULING-504-3 " "$T/stdout.txt" || fail "a PR in another repo is ignored (got: $(cat "$T/stdout.txt"))"
+
+stage
+RUN="$T/run-pr-none"; mkdir -p "$RUN"
+jq -n '[{id: 100, body: "RULING-504-2\n\nx", html_url: "x", created_at: "2026-11-29T12:00:00Z"}]' >"$T/comments.json"
+echo '[]' >"$T/timeline.json"
+run_post 504 "$T/ruling-pr.md" --repo example/switchyard --run "$RUN"
+grep -Fq "id=RULING-504-3 " "$T/stdout.txt" || fail "no linked PRs gives today's numbering (got: $(cat "$T/stdout.txt"))"
+
+stage
+RUN="$T/run-pr-fail"; mkdir -p "$RUN"
+touch "$T/timeline-fail"
+run_post 504 "$T/ruling-pr.md" --repo example/switchyard --run "$RUN"
+[ "$rc" != "0" ] || fail "timeline failure exits non-zero"
+posted_nothing "timeline failure"
+grep -Fq "timeline" "$T/stderr.txt" || fail "timeline failure says so (got: $(cat "$T/stderr.txt"))"
 
 echo "post-ruling: all cases passed"
