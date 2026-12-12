@@ -6,6 +6,10 @@
 #   set <key> <value>: replace every line for the key with one line (not an append).
 #   unset head: remove every head line, journaling each removed value.
 #   unset grants: remove every grant.<digits> line, journaling each removed value.
+#   unset fix-rounds: remove the previous cycle's per-round keys, journaling each
+#     removed value: fix_round.<digits>.*, verify.*, job.fix<digits>,
+#     job.fix<digits>.prompt, fixslot and fixopen. Readers treat a missing
+#     fixslot or fixopen as 0. Cycle-independent keys stay.
 #   add <key> <value>: append one line for the key (the append form of set).
 #   journal <line>: append a timestamped line to the sibling .journal file.
 #   require <key>...: exit 2 naming the first missing key, exit 0 when all
@@ -70,6 +74,7 @@ usage() {
   echo "  set <key> <value>" >&2
   echo "  unset head" >&2
   echo "  unset grants" >&2
+  echo "  unset fix-rounds" >&2
   echo "  add <key> <value>" >&2
   echo "  journal <line>" >&2
   echo "  require <key>..." >&2
@@ -531,8 +536,9 @@ case "$cmd" in
           fi
         done <<<"$old_values"
         ;;
-      grants)
-        check_write_authority grant.1
+      grants|fix-rounds)
+        unset_form="$1"
+        if [ "$unset_form" = grants ]; then check_write_authority grant.1; else check_write_authority fix_round.1; fi
         take_lock
         stage "$state"
         keptfile="$(mktemp "$(dirname "$state")/.tkt-state.XXXXXX")"
@@ -540,15 +546,29 @@ case "$cmd" in
         while IFS= read -r line || [ -n "$line" ]; do
           remove_grant=0
           if split_line "$line"; then
-            case "$prefix" in
-              grant.*)
-                grant_suffix="${prefix#grant.}"
-                case "$grant_suffix" in
-                  ""|*[!0-9]*) ;;
-                  *) remove_grant=1 ;;
-                esac
-                ;;
-            esac
+            if [ "$unset_form" = grants ]; then
+              case "$prefix" in
+                grant.*)
+                  grant_suffix="${prefix#grant.}"
+                  case "$grant_suffix" in
+                    ""|*[!0-9]*) ;;
+                    *) remove_grant=1 ;;
+                  esac
+                  ;;
+              esac
+            else
+              case "$prefix" in
+                fixslot|fixopen|verify.*) remove_grant=1 ;;
+                fix_round.[0-9]*.*|job.fix[0-9]*)
+                  grant_suffix="${prefix#fix_round.}"; grant_suffix="${grant_suffix#job.fix}"
+                  grant_suffix="${grant_suffix%%.*}"
+                  case "$grant_suffix" in
+                    ""|*[!0-9]*) ;;
+                    *) remove_grant=1 ;;
+                  esac
+                  ;;
+              esac
+            fi
           fi
           if [ "$remove_grant" = 1 ]; then
             printf '%s\n' "$line" >>"$removedfile"
@@ -573,7 +593,7 @@ case "$cmd" in
         removedfile=""
         ;;
       *)
-        echo "tkt-state: unset accepts only head or grants, not: $1" >&2
+        echo "tkt-state: unset accepts only head, grants or fix-rounds, not: $1" >&2
         exit 2
         ;;
     esac

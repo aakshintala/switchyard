@@ -506,6 +506,16 @@ bash "$TKT_STATE" "$S" set round 1 >/dev/null || fail "ruled-rereview: seed roun
 bash "$TKT_STATE" "$S" set review_ids 'old-standards old-spec old-overbuild' >/dev/null || fail "ruled-rereview: seed old review ids"
 bash "$TKT_STATE" "$S" set review_head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/dev/null || fail "ruled-rereview: seed earlier review head"
 bash "$TKT_STATE" "$S" set grant.1 '900 https://example.invalid/old-grant' >/dev/null || fail "ruled-rereview: seed grant"
+for n in 1 2 3; do
+  bash "$TKT_STATE" "$S" set "fix_round.$n.head" "$H" >/dev/null || fail "ruled-rereview: seed fix_round.$n.head"
+  bash "$TKT_STATE" "$S" set "fix_round.$n.verify_job" "old-verify-$n" >/dev/null || fail "ruled-rereview: seed fix_round.$n.verify_job"
+done
+printf 'P1 old\n' >"$T/old-round-1.md"
+bash "$TKT_STATE" "$S" set fix_round.1.findings "$T/old-round-1.md" >/dev/null || fail "ruled-rereview: seed round findings"
+bash "$TKT_STATE" "$S" set job.fix2 old-fix-2 >/dev/null || fail "ruled-rereview: seed job.fix2"
+bash "$TKT_STATE" "$S" set fixopen 2 >/dev/null || fail "ruled-rereview: seed fixopen"
+bash "$TKT_STATE" "$S" set fixslot 3 >/dev/null || fail "ruled-rereview: seed fixslot"
+bash "$TKT_STATE" "$S" set verify.head "$H" >/dev/null || fail "ruled-rereview: seed verify.head"
 jq -n '{body:"full re-review",issue_url:"https://api.github.com/repos/switchyard/issues/528",author_association:"OWNER"}' >"$T/comment.json"
 run_build --from review --ruling 721500
 [ "$RC" -eq 0 ] || fail "ruled-rereview exits 0 (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
@@ -520,6 +530,8 @@ grep -Fq "tkt-build REREVIEW ruling=721500 from_round=1 head=$H" "$CDIR/tkt.jour
 expect_state reviewed "$H" "ruled-rereview records the current reviewed head"
 expect_state round 0 "ruled-rereview resets the fix-round count"
 [ -z "$(grep '^grant[.]' "$S" || true)" ] || fail "ruled-rereview clears grants"
+if grep -Eq '^(fix_round[.][0-9]+[.]|job[.]fix|fixopen=|fixslot=|verify[.])' "$S"; then fail "ruled-rereview leaves the previous cycle's fix-round keys: $(grep -E '^(fix_round|job[.]fix|fixopen|fixslot|verify[.])' "$S")"; fi
+[ -e "$T/old-round-1.md.prev-cycle" ] && [ ! -e "$T/old-round-1.md" ] || fail "ruled-rereview sets the old round findings file aside"
 
 # --- a ruled re-review starts fresh even when stored review_head is current ---
 setup_case ruled-rereview-same-head

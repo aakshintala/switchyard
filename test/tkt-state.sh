@@ -85,6 +85,18 @@ bash "$TKT" --repair "$RULING_URL" "$GS_EMPTY" unset grants || fail "unset grant
 cmp -s "$T/unset-grants-empty.expected" "$GS_EMPTY" || fail "unset grants without grant keys preserves state"
 [ ! -e "${GS_EMPTY%.state}.journal" ] || fail "unset grants without grant keys writes no journal"
 
+# unset fix-rounds removes the per-round keys, keeps the rest, journals each value.
+FR="$T/unset-fr.state"
+printf 'head=%s\nreviewed=abc\nfix_round.1.start=aa\nfix_round.12.verify_job=j1\nfix_round.x.keep=1\nverify.head=vh\nverify.model=m\nverify_keep=1\njob.fix2=jf\njob.fix2.prompt=p\njob.fixx=keep\njob.review=keep\nfixslot=3\nfixopen=2\nround=2\nfindings=/f\nruling.review=r\nmodel.fix=m\n' "$UHEAD" >"$FR"
+bash "$TKT" "$FR" unset fix-rounds 2>"$T/err-fr.txt" && fail "unset fix-rounds without provenance is refused"
+bash "$TKT" --repair "$RULING_URL" "$FR" unset fix-rounds || fail "repair unset fix-rounds exits 0"
+printf 'head=%s\nreviewed=abc\nfix_round.x.keep=1\nverify_keep=1\njob.fixx=keep\njob.review=keep\nround=2\nfindings=/f\nruling.review=r\nmodel.fix=m\n' "$UHEAD" >"$T/unset-fr.expected"
+cmp -s "$T/unset-fr.expected" "$FR" || fail "unset fix-rounds removes only the per-round keys"
+JFR="${FR%.state}.journal"
+[ "$(wc -l <"$JFR" | tr -d ' ')" = "8" ] || fail "unset fix-rounds journals one line per removed key"
+grep -Eq 'repair fix_round[.]12[.]verify_job j1 -> <none> by '"$RULING_URL"'$' "$JFR" || fail "unset fix-rounds journals the removed value"
+grep -Eq 'repair fixopen 2 -> <none> by ' "$JFR" || fail "unset fix-rounds journals fixopen"
+
 NGS="$T/unset-non-head.state"
 printf 'gate=required\nother=unchanged\n' >"$NGS"
 cp "$NGS" "$T/unset-non-head.expected"
@@ -248,6 +260,7 @@ for sub in get list set unset add journal require; do
 done
 grep -q '^  unset head$' "$T/err-u1.txt" || fail "usage documents unset head"
 grep -q '^  unset grants$' "$T/err-u1.txt" || fail "usage documents unset grants"
+grep -q '^  unset fix-rounds$' "$T/err-u1.txt" || fail "usage documents unset fix-rounds"
 # a flag in the state-file position is usage, and creates no lock file there
 ( cd "$T" && bash "$TKT" --help set k v >/dev/null 2>"$T/err-u5.txt" ); [ "$?" = "2" ] || fail "--help as the state file exits 2"
 grep -q 'usage' "$T/err-u5.txt" || fail "--help as the state file prints usage"

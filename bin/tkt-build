@@ -81,6 +81,16 @@ reviewpr="$bin_dir/review-pr"; plangate="$bin_dir/plan-gate"
 delegate="${TKT_BIN:+$TKT_BIN/}delegate"
 lane_brief="$HOME/.agents/skills/planning/briefs/lane.md"
 tkt() { "$tkt_state" "$state" "$@"; }
+# A full review starts a new fix cycle: set aside the last cycle's round
+# findings files (a new round 1 would otherwise find its path taken), then
+# drop the per-round keys.
+retire_fix_rounds() {
+  local f
+  while IFS= read -r f; do
+    [ -z "$f" ] || [ ! -e "$f" ] || mv -f "$f" "$f.prev-cycle" 2>/dev/null || true
+  done < <(sed -n -E 's/^fix_round\.[0-9]+\.findings(_pending)?=(.+)$/\2/p' "$state")
+  tkt unset fix-rounds
+}
 lockdir="$state.lock"
 require_state_file tkt-build "$state"
 take_state_lock tkt-build "$lockdir"
@@ -653,7 +663,7 @@ fi
 if [ "$outcome" = measurement ]; then
   # The gate passed: no PR, review or CI follows. Record the terminal outcome
   # and the intentional review skip.
-  tkt set reviewed "$head"; tkt unset grants; tkt set round 0; stamp_verdict_at tkt; tkt set review_status skipped
+  tkt set reviewed "$head"; tkt unset grants; retire_fix_rounds; tkt set round 0; stamp_verdict_at tkt; tkt set review_status skipped
   emit "MEASURED head=$head" 0
 fi
 tkt set review_status ready
@@ -780,7 +790,7 @@ p1="$(grep -c '^P1 ' "$findings_file" || true)"; p2="$(grep -c '^P2 ' "$findings
 n_approve="$(grep -cE 'VERDICT (standards|spec): APPROVE' <<<"$collect_out" || true)"
 # One bad-count sum: a P3 alone never blocks.
 bad=$((2 - n_approve + p1 + p2))
-tkt set reviewed "$head"; tkt set review_status done; tkt set findings "$findings_file"; tkt unset grants; tkt set round 0; stamp_verdict_at tkt
+tkt set reviewed "$head"; tkt set review_status done; tkt set findings "$findings_file"; tkt unset grants; retire_fix_rounds; tkt set round 0; stamp_verdict_at tkt
 approve_digest="$collect_out"; digest="$(cat "$findings_file")"
 plan_verdict_read "$tkt_state" "$state" "$plan" "$worktree"
 if [ -n "$context_file" ]; then
