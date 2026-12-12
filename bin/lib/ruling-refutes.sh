@@ -193,7 +193,7 @@ ruling_refutes_print_candidates() {
 # appends the validated rows to the caller's ruling_refute_* arrays.
 ruling_refutes_validate_file() {
   local comment_id="$1" comment_url="$2" refutes_file="$3"
-  local ruling_line ruling_prefix
+  local ruling_line ruling_prefix full_prefix cut_prefix alt
   local -a match_sources=("${@:4}")
   local ruling_refutes_pattern='^P[123] ([^[:space:]]|[^[:space:]].*[^[:space:]])$'
   ruling_refutes_failure=""
@@ -213,10 +213,28 @@ ruling_refutes_validate_file() {
     fi
     ruling_match_begin
     ruling_match_sources "$ruling_prefix" "${match_sources[@]}"
+    full_prefix="$ruling_prefix"
+    if [ "$ruling_match_count" -eq 0 ]; then
+      # A reason may follow the row prefix on the same line, after ", " or " — ".
+      cut_prefix="${ruling_prefix%%, *}"
+      alt="${ruling_prefix%% — *}"
+      [ "${#alt}" -ge "${#cut_prefix}" ] || cut_prefix="$alt"
+      if [ "$cut_prefix" != "$ruling_prefix" ] \
+        && [[ "$(normalize_finding_line "$cut_prefix")" =~ $ruling_refutes_pattern ]]; then
+        ruling_match_begin
+        ruling_match_sources "$cut_prefix" "${match_sources[@]}"
+        if [ "$ruling_match_count" -eq 0 ]; then
+          ruling_match_begin
+          ruling_match_sources "$ruling_prefix" "${match_sources[@]}"
+        else
+          ruling_prefix="$cut_prefix"
+        fi
+      fi
+    fi
     if [ "$ruling_match_count" -eq 0 ]; then
       ruling_refutes_failure=no-match
-      ruling_refutes_failure_prefix="$ruling_prefix"
-      ruling_refutes_hint='Use a column-0 `refutes: <row prefix>` line; the prefix starts with `P<n> `, ends where the row has a space, a `:`, or a `,`, `.` or `;` followed by a space or the row'"'"'s end, and matches exactly one open row. Put any reason on the next line. Omit `:<line>` from the prefix to avoid line drift.'
+      ruling_refutes_failure_prefix="$full_prefix"
+      ruling_refutes_hint='Use a column-0 `refutes: <row prefix>` line; the prefix starts with `P<n> `, ends where the row has a space, a `:`, or a `,`, `.` or `;` followed by a space or the row'"'"'s end, and matches exactly one open row. Put any reason on the next line, or after `, ` or ` — ` on the same line. Omit `:<line>` from the prefix to avoid line drift.'
       return 1
     fi
     if [ "$ruling_match_count" -ne 1 ]; then

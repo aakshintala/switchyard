@@ -3236,6 +3236,43 @@ grep -Fq 'bad-refutes: line must start with P1, P2 or P3 followed by a space and
   fail "bad-refutes refusal describes the required prefix"
 [ ! -e "$T/state/runs.txt" ] || fail "bad-refutes refusal calls no delegate"
 
+# --- case #2526: a reason may follow the row prefix on the same refutes line
+refsuf_ruling() { # id body-text
+  printf '{"id":%s,"body":"%s","html_url":"https://example.invalid/o/n/issues/7#issuecomment-%s","issue_url":"https://api.github.com/repos/O/N/issues/7","author_association":"OWNER"}\n' \
+    "$1" "$2" "$1" >"$T/state/ruling-comment-$1.json"
+}
+refsuf_run() { # id; sets st and err
+  st=0
+  err="$(bash "$REVIEW" run 7 --repo O/N --cwd "$T/clone" --model M \
+    --verify "$T/findings.txt" --since "$FAKE_SHA" --ruling "$1" 2>&1 >/dev/null)" || st=$?
+}
+for refsuf_case in "92:, settled by X" "93: — settled by X" "94:"; do
+  refsuf_id="${refsuf_case%%:*}"
+  reset_state
+  printf 'ci\tpass\n' >"$T/checks.txt"
+  printf 'P3 src/foo.sh:5 only open row\n' >"$T/findings.txt"
+  refsuf_ruling "$refsuf_id" "refutes: P3 src/foo.sh${refsuf_case#*:}"
+  write_record verify DONE "FIX-OK all repaired
+STATUS: DONE" 0
+  refsuf_run "$refsuf_id"
+  [ "$st" -eq 0 ] || fail "ruling $refsuf_id (reason suffix '${refsuf_case#*:}') is accepted: $err"
+done
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+printf 'P3 dup/a.sh:1 first\nP3 dup/a.sh:9 second\n' >"$T/findings.txt"
+refsuf_ruling 95 'refutes: P3 dup/a.sh, settled by X'
+refsuf_run 95
+[ "$st" -eq 2 ] || fail "cut prefix matching two rows exits 2"
+grep -Fq 'refusing --ruling 95: ambiguous: P3 dup/a.sh' <<<"$err" || fail "ambiguous names the cut prefix: $err"
+! grep -Fq 'settled by X' <<<"$err" || fail "ambiguous omits the reason: $err"
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+printf 'P3 src/foo.sh:5 only open row\n' >"$T/findings.txt"
+refsuf_ruling 96 'refutes: P3 nomatch/x.sh, settled by X'
+refsuf_run 96
+[ "$st" -eq 2 ] || fail "cut prefix matching nothing exits 2"
+grep -Fq 'refusing --ruling 96: no-match: P3 nomatch/x.sh, settled by X' <<<"$err" || fail "no-match names the full prefix: $err"
+
 # --- case #1964: punctuation is a prefix boundary, but token continuations are not
 reset_state
 printf 'ci\tpass\n' >"$T/checks.txt"
