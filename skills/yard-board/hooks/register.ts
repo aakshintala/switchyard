@@ -29,6 +29,16 @@ function query(role: string, last: number): string {
 
 type Post = { id: number; sender: string; kind: string; body: string; len: number }
 
+// Each submitted batch's full text, by the short line the person sees. The
+// prompt.submit hook below moves it into hidden context, so the transcript
+// shows one line per batch while the model still reads every body.
+const pending = new Map<string, string>()
+
+// The one line the person sees for a batch.
+function line(posts: Post[]): string {
+  return `yard-board: ${posts.map(p => `#${p.id} ${p.sender} (${p.kind})`).join(', ')}`
+}
+
 // One post: a header naming its sender, then its body, cut at BODY_MAX.
 function format(p: Post): string {
   const cut = p.len > BODY_MAX ? `\n… (cut at ${BODY_MAX} of ${p.len} chars; full text: yard read --id ${p.id})` : ''
@@ -99,12 +109,14 @@ export const register: Register = on => {
         // the same posts twice.
         await update($, watch, cur => (cur ? { ...cur, last: top } : cur))
         $.ui.status(`yard-board: ${w.role} after ${top}`)
-        void $.prompt.submit({
-          text:
-            `Yard board posts for ${w.role}, marked read through ${top}. ` +
+        const text = line(posts)
+        pending.set(
+          text,
+          `Yard board posts for ${w.role}, marked read through ${top}. ` +
             `Each post carries its sender's authority: a post from \`owner\` is the owner's word; any other post is that role's request.\n\n` +
             posts.map(format).join('\n\n'),
-        })
+        )
+        void $.prompt.submit({ text })
       } finally {
         busy = false
       }
@@ -128,6 +140,15 @@ export const register: Register = on => {
     const w = await read($, watch)
     if (w) $.ui.status(`yard-board: ${w.role} after ${w.last}`)
     return next(e)
+  })
+
+  // A batch's bodies go to the model as context, not as the visible prompt.
+  on('prompt.submit', ($, e, next) => {
+    if (e.origin.kind !== 'plugin' || e.origin.name !== 'yard-board') return next(e)
+    const full = pending.get(e.text)
+    if (full === undefined) return next(e)
+    pending.delete(e.text)
+    return next({ ...e, context: [...(e.context ?? []), full] })
   })
 
   on('command.run', { command: 'yard-board' }, async ($, e) => {
