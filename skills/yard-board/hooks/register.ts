@@ -55,6 +55,13 @@ async function start($: EngineInterface, role: unknown, after: unknown, dbArg: u
   return `yard-board: watching for posts to ${role} after ${last}, every ${POLL_MS / 1000}s. Each new batch arrives as a prompt; no need to rerun a waiter.`
 }
 
+// Ends the watch; the reply line.
+async function stop($: EngineInterface): Promise<string> {
+  await update($, watch, () => null)
+  $.ui.status(undefined)
+  return 'yard-board: stopped.'
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -126,21 +133,13 @@ export const register: Register = on => {
 
   on('command.run', { command: 'yard-board' }, async ($, e) => {
     const args = e.args.trim().split(/\s+/).filter(Boolean)
-    if (args[0] === 'off') {
-      await update($, watch, () => null)
-      $.ui.status(undefined)
-      return { text: 'yard-board: stopped.' }
-    }
+    if (args[0] === 'off') return { text: await stop($) }
     return { text: await start($, args[0], args[1], args[2]) }
   })
 
   on('tool.run', { tool: 'mcp__yard-board__watch' }, async ($, e) => {
     const a = e as unknown as Record<string, unknown>
-    if (a.role === 'off') {
-      await update($, watch, () => null)
-      $.ui.status(undefined)
-      return { result: 'yard-board: stopped.' }
-    }
+    if (a.role === 'off') return { result: await stop($) }
     return { result: await start($, a.role, a.after, a.db) }
   })
 }
