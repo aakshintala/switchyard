@@ -16,10 +16,13 @@ const USAGE = 'Usage: /yard-board <role> [last-post-id] [yard.toml-path] | /yard
 // other names, and keeps those addressed to it or to all. Reading through yardd
 // keeps this mod off yard.db. This adds the rest of coord/postwait.sh's rule:
 // not yardd's "closed" notes, and a post to all only when it is a DECISION
-// naming the role. The JSON carries no tags or cc, so those matches are lost.
+// naming the role, or yardd's "<role> added by <sender>" event, which is how a
+// cc shows up: the JSON carries no cc field. The event's reply_to names the
+// post; `yard read --id <reply_to>` prints it. Tag matches are lost.
 function wanted(role: string, p: Post): boolean {
   if (p.sender === role || (p.sender === 'yardd' && p.kind === 'closed')) return false
   if (p.addressee !== 'all') return true
+  if (p.sender === 'yardd' && p.kind === 'event' && p.body.startsWith(`${role} added by `)) return true
   return p.body.includes('DECISION') && p.body.includes(role)
 }
 
