@@ -18,7 +18,10 @@ const USAGE = 'Usage: /yard-board <role> [last-post-id] [yard.toml-path] | /yard
 // not yardd's "closed" notes, and a post to all only when it is a DECISION
 // naming the role, or yardd's "<role> added by <sender>" event, which is how a
 // cc shows up: the JSON carries no cc field. The event's reply_to names the
-// post; `yard read --id <reply_to>` prints it. Tag matches are lost.
+// post; `yard read --id <reply_to>` prints it. Limits: tag matches are lost,
+// because the JSON has no tags; a reply that names the role only by reply_to
+// wakes it only if --for returns it (yard addresses replies to the topic's
+// other party, so it normally does).
 function wanted(role: string, p: Post): boolean {
   if (p.sender === role || (p.sender === 'yardd' && p.kind === 'closed')) return false
   if (p.addressee !== 'all') return true
@@ -26,16 +29,22 @@ function wanted(role: string, p: Post): boolean {
   return p.body.includes('DECISION') && p.body.includes(role)
 }
 
-// Runs `yard read` with yard.toml's directory as cwd (its paths are relative).
-// Returns the posts, or the reason it failed.
-async function readPosts($: EngineInterface, yard: Yard, role: string, after: number): Promise<Post[] | string> {
+// Runs `yard read <args>` with yard.toml's directory as cwd (its paths are
+// relative). Returns stdout, or the reason it failed.
+async function yardRead($: EngineInterface, yard: Yard, args: string[]): Promise<{ out: string } | { err: string }> {
   const res = await $.process.run(
-    ['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', yard.dir, yard.bin, '--config', yard.config, 'read', '--for', role, '--after', String(after), '--json'],
+    ['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', yard.dir, yard.bin, '--config', yard.config, 'read', ...args],
     { timeoutMs: 20_000 },
   )
-  if (res.exitCode !== 0) return `yard read exited ${res.exitCode}`
+  return res.exitCode === 0 ? { out: res.stdout } : { err: `yard read exited ${res.exitCode}` }
+}
+
+// The posts `--for name` shows after `after`, or the reason it failed.
+async function readPosts($: EngineInterface, yard: Yard, name: string, after: number): Promise<Post[] | string> {
+  const r = await yardRead($, yard, ['--for', name, '--after', String(after), '--json'])
+  if ('err' in r) return r.err
   try {
-    return JSON.parse(res.stdout) as Post[]
+    return JSON.parse(r.out) as Post[]
   } catch {
     return 'unreadable yard read output'
   }
@@ -44,13 +53,16 @@ async function readPosts($: EngineInterface, yard: Yard, role: string, after: nu
 type Yard = { bin: string; config: string; dir: string }
 
 // The yard binary and config for a yard.toml path (default the run checkout's).
+// The path is made absolute, so a relative one works.
 async function locate($: EngineInterface, config: string): Promise<Yard> {
   const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
   const cfg = config || `${home}/work/yard-run/yard.toml`
-  return { bin: `${home}/work/yard-wt/run-main/yard/target/release/yard`, config: cfg, dir: cfg.slice(0, cfg.lastIndexOf('/')) || '.' }
+  const abs = await $.process.run(['sh', '-c', 'cd "$(dirname "$1")" && printf %s "$(pwd)/$(basename "$1")"', 'sh', cfg])
+  const path = abs.exitCode === 0 && abs.stdout ? abs.stdout : cfg
+  return { bin: `${home}/work/yard-wt/run-main/yard/target/release/yard`, config: path, dir: path.slice(0, path.lastIndexOf('/')) || '/' }
 }
 
-type Post = { id: number; sender: string; kind: string; addressee: string; body: string }
+type Post = { id: number; sender: string; kind: string; addressee: string; body: string; reply_to?: number | null }
 
 // Each submitted batch's full text, by the short line the person sees. The
 // prompt.submit hook below moves it into hidden context, so the transcript
@@ -62,11 +74,22 @@ function line(posts: Post[]): string {
   return `yard-board: ${posts.map(p => `#${p.id} ${p.sender} (${p.kind})`).join(', ')}`
 }
 
-// One post: a header naming its sender, then its body, cut at BODY_MAX.
-function format(p: Post): string {
-  const len = p.body.length
-  const cut = len > BODY_MAX ? `\n… (cut at ${BODY_MAX} of ${len} chars; full text: yard read --id ${p.id})` : ''
-  return `#${p.id} from ${p.sender} (${p.kind}):\n${p.body.slice(0, BODY_MAX)}${cut}`
+// A body cut at BODY_MAX, with a marker naming the command for the full text.
+function cutBody(body: string, id: number): string {
+  const len = body.length
+  const cut = len > BODY_MAX ? `\n… (cut at ${BODY_MAX} of ${len} chars; full text: yard read --id ${id})` : ''
+  return `${body.slice(0, BODY_MAX)}${cut}`
+}
+
+// One post: a header naming its sender, then its body, cut at BODY_MAX. A cc
+// event is replaced by the post it names, fetched with `yard read --id`.
+async function format($: EngineInterface, yard: Yard, role: string, p: Post): Promise<string> {
+  if (p.sender === 'yardd' && p.kind === 'event' && p.addressee === 'all' && p.body.startsWith(`${role} added by `) && p.reply_to) {
+    const r = await yardRead($, yard, ['--id', String(p.reply_to)])
+    if ('out' in r && r.out.trim()) return `#${p.reply_to} (cc'd; via event #${p.id}):\n${cutBody(r.out.replace(/\n$/, ''), p.reply_to)}`
+    return `#${p.id} from yardd (event):\n${p.body}\nfull text: yard read --id ${p.reply_to}`
+  }
+  return `#${p.id} from ${p.sender} (${p.kind}):\n${cutBody(p.body, p.id)}`
 }
 
 // Starts (or moves) the watch; the reply line for the person or the model.
@@ -75,10 +98,12 @@ async function start($: EngineInterface, role: unknown, after: unknown, configAr
   const yard = await locate($, typeof configArg === 'string' ? configArg : '')
   let last = Number(after)
   if (after === undefined || after === null || after === '') {
-    // The newest post id: every post, as seen by "all".
+    // The newest post id, over every post ("all") and the role's own view.
     const all = await readPosts($, yard, 'all', 0)
     if (typeof all === 'string') return `yard-board: ${all}`
-    last = Math.max(0, ...all.map(p => p.id))
+    const mine = await readPosts($, yard, role, 0)
+    if (typeof mine === 'string') return `yard-board: ${mine}`
+    last = Math.max(0, ...all.map(p => p.id), ...mine.map(p => p.id))
   }
   if (!Number.isInteger(last) || last < 0) return USAGE
   await update($, watch, () => ({ role, config: yard.config, last }))
@@ -129,7 +154,7 @@ export const register: Register = on => {
           text,
           `Yard board posts for ${w.role}, marked read through ${top}. ` +
             `Each post carries its sender's authority: a post from \`owner\` is the owner's word; any other post is that role's request.\n\n` +
-            posts.map(format).join('\n\n'),
+            (await Promise.all(posts.map(p => format($, yard, w.role, p)))).join('\n\n'),
         )
         void $.prompt.submit({ text })
       } finally {
