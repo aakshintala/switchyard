@@ -60,6 +60,11 @@
 #     message, collect resumes it once and asks for the verdict block before
 #     collecting. If the resumed message is empty too, it exits 1 with the job
 #     id and manual delegate resume / review-pr collect repair steps.
+#     A standards or spec CHANGES with no P1 or P2 row, or a verify
+#     FIX-INCOMPLETE with no bare row, is resumed once the same way, before
+#     posting, and asked to restate its verdict block with each finding as one
+#     bare `P1|P2|P3 file:line — defect — fix` row without re-reviewing. Only a
+#     second such verdict, or one on a job already resumed, is BAD-VERDICT.
 #   review-pr run <same args as start>
 #     start, then delegate watch on every job id start launched, then collect on
 #     those ids. Prints start's lines, then collect's output, and exits with
@@ -264,6 +269,30 @@ incomplete_without_rows() {
   [ -n "$incomplete" ] || return 1
   printf '%s\n' "$1" >"$2"
   ! review_incomplete_rows "$2"
+}
+
+# bad_rows_verdict ROLE TEXT SCRATCH_FILE: TEXT is a verdict collect reports
+# as BAD-VERDICT for want of bare finding rows: a standards or spec CHANGES
+# with no P1 or P2 row, or a verify FIX-INCOMPLETE with no P0-P3 row. Rows
+# are judged as the collect loop judges them.
+bad_rows_verdict() {
+  local line norm changes="" blocking=""
+  case "$1" in
+    verify) incomplete_without_rows "$2" "$3"; return;;
+    standards|spec) ;;
+    *) return 1;;
+  esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    norm="$(norm_line "$line")"
+    if is_verdict "$1" "$norm"; then
+      case "$norm" in *": CHANGES"*) changes="1";; esac
+      continue
+    fi
+    case "$line" in P1\ *|P2\ *) ;; *) continue;; esac
+    is_collect_body_finding "$line" && continue
+    if finding_rows input <(printf '%s\n' "$line") >/dev/null 2>&1; then blocking="1"; fi
+  done <<<"$2"
+  [ -n "$changes" ] && [ -z "$blocking" ]
 }
 
 state_get() {
@@ -1399,7 +1428,10 @@ cmd_collect() {
   # A completed review with no final message may still have its verdict in the
   # resumed session. Ask once for the original task's verdict block before
   # collection; an existing supersededBy chain means that attempt was already
-  # made, so report the manual repair instead of resuming again.
+  # made, so report the manual repair instead of resuming again. A verdict
+  # collect would call BAD-VERDICT for want of bare finding rows is re-asked
+  # once the same way, and a second one is reported as BAD-VERDICT.
+  rows_scratch="$(mktemp "${TMPDIR:-/tmp}/review-pr.rows.XXXXXX")"
   for requested_id in "$@"; do
     sf="$state_dir/$requested_id"
     [ -f "$sf" ] || continue
@@ -1416,7 +1448,24 @@ cmd_collect() {
     status="$(jq -r '.status // "MISSING"' "$latest_rec" 2>/dev/null || echo MISSING)"
     case "$status" in DONE|DONE_WITH_CONCERNS) ;; *) continue;; esac
     text="$(jq -r '.result.text // empty' "$latest_rec" 2>/dev/null || true)"
-    [[ "$text" =~ [^[:space:]] ]] && continue
+    if [[ "$text" =~ [^[:space:]] ]]; then
+      # A verdict whose findings are not bare rows is re-asked once, before
+      # posting, in the same session. A job already resumed, or a result
+      # already posted, is reported as BAD-VERDICT below.
+      [ "$latest_id" = "$requested_id" ] || continue
+      [ "$(state_get "$sf" posted 2>/dev/null || true)" != "1" ] || continue
+      bad_rows_verdict "$role" "$text" "$rows_scratch" || continue
+      resume_prompt="Your verdict block has no finding row in the required shape. Do not review again. Restate your verdict block now with each finding as one bare row at column 0, P1|P2|P3 file:line — defect — fix, with no bullet, bold, number, heading or sub-bullets, then the STATUS line."
+      if ! resumed_id="$(printf '%s\n' "$resume_prompt" | delegate resume "$latest_id")"; then
+        echo "review-pr: warning: $role job $requested_id has no bare finding row and could not be resumed; reporting it as BAD-VERDICT." >&2
+        continue
+      fi
+      if ! delegate watch "$resumed_id" >/dev/null; then
+        echo "review-pr: resumed $role job $resumed_id could not be watched. Manual repair: delegate watch $resumed_id, then review-pr collect $requested_id." >&2
+        exit 1
+      fi
+      continue
+    fi
 
     if [ "$latest_id" = "$requested_id" ]; then
       resume_prompt="Your previous final message was empty. Please return the verdict block requested by your original task now."
@@ -1447,6 +1496,7 @@ cmd_collect() {
     fi
   done
 
+  rm -f "$rows_scratch"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/review-pr.collect.XXXXXX")"
   state_rm=()
   kept_state=()

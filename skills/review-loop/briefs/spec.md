@@ -20,5 +20,7 @@ Max 250 words of findings. End with exactly one verdict line, `VERDICT spec: APP
 
 ```
 VERDICT spec: CHANGES
-...
+P2 path/to/file:41 — defect — fix
 ```
+
+Each finding is one bare row of that shape, with no bullet, bold or sub-bullets.
