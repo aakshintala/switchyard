@@ -16,6 +16,16 @@ tkt_merge_of_main() {
   TKT_MOM_P1="$p1"; TKT_MOM_P2="$p2"
 }
 
+# tkt_conflicted_merge_of_main <worktree> <commit> [<base>]
+# #2562. tkt_merge_of_main, and its parents really conflict: git merge-tree
+# --write-tree exits 1 exactly then. A hand edit to a conflict-free merge fails.
+tkt_conflicted_merge_of_main() {
+  local rc=0
+  tkt_merge_of_main "$@" || return 1
+  git -C "$1" merge-tree --write-tree "$TKT_MOM_P1" "$TKT_MOM_P2" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
 # tkt_clean_merge_of_main <worktree> <commit> [<base>]
 # True when <commit> has exactly two parents, its second parent is an ancestor
 # of origin/main, and its tree equals a conflict-free git merge-tree of the two
@@ -53,16 +63,12 @@ tkt_accept_merge_of_main() {
 # review covers the resolution. On accept it sets head through <state fn>,
 # journals "conflicted-merge-of-main head S -> H" and returns 0; otherwise 1.
 tkt_accept_conflicted_merge_of_main() {
-  local wt="$1" stored="$2" prhead="$3" fn="$4" actual rc
+  local wt="$1" stored="$2" prhead="$3" fn="$4" actual
   [ -n "$stored" ] && [ -n "$prhead" ] && [ "$stored" != "$prhead" ] || return 1
   actual="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
   [ "$actual" = "$prhead" ] || return 1
   git -C "$wt" fetch -q origin main >/dev/null 2>&1 || true
-  tkt_merge_of_main "$wt" "$prhead" "$stored" || return 1
-  # merge-tree exits 1 exactly when the parents conflict; a hand edit to a
-  # conflict-free merge is not accepted here.
-  rc=0; git -C "$wt" merge-tree --write-tree "$TKT_MOM_P1" "$TKT_MOM_P2" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 1 ] || return 1
+  tkt_conflicted_merge_of_main "$wt" "$prhead" "$stored" || return 1
   "$fn" set head "$prhead"
   "$fn" journal "conflicted-merge-of-main head $stored -> $prhead"
 }
