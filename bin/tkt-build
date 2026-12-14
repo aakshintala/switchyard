@@ -166,11 +166,13 @@ stale_recovery() {
 1. git -C $worktree merge origin/main
 2. git -C $worktree push origin $branch
 3. set the Base: line in $plan to Base: $newbase"
-  if [ "${head_was_stored:-0}" -eq 1 ]; then
+  # The rerun adopts an up-to-date or clean merge of main, and a conflicted
+  # one before review (#2563), so only a conflict resolved after review needs
+  # a role to move the stored head.
+  if [ "${head_was_stored:-0}" -eq 1 ] && [ -n "${reviewed:-}" ]; then
     recover="$recover
-$step. stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> ...
-$((step + 1)). tkt-state --repair <ruling URL> $state set head <new-head-sha>"
-    step=$((step + 2))
+$step. Only if step 1 resolved a conflict: stop: report this refusal to flywheel; a role repairs it with tkt-state --repair <ruling URL> $state set head <new-head-sha>. An up-to-date or clean merge needs nothing here; the rerun adopts it."
+    step=$((step + 1))
   fi
   recover="$recover
 $step. tkt-plan $state set $plan, then tkt-plan $state verify when the ticket carries needs-plan"
