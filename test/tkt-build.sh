@@ -2341,6 +2341,10 @@ bash "$TKT_STATE" "$S" set pack "$CDIR/pack.md" || fail "gate-conflict-recover: 
 bash "$TKT_STATE" "$S" set model.verifier vm || fail "gate-conflict-recover: set model.verifier"
 ln -sf "$REAL_BIN/plan-check" "$T/bin/plan-check" || fail "gate-conflict-recover: link plan-check"
 printf 'verify-ok' >"$T/delegate-mode"
+head_before="$(bash "$TKT_STATE" "$S" get head)"
+bash "$SCRIPT_DIR/../bin/tkt-plan" "$S" verify --check >"$CDIR/check-out.txt" 2>"$CDIR/check-stderr.txt" || true
+! grep -q 'head drift' "$CDIR/check-stderr.txt" || fail "gate-conflict-recover: verify --check accepts the merge: $(cat "$CDIR/check-stderr.txt")"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$head_before" ] || fail "gate-conflict-recover: verify --check changed head"
 bash "$SCRIPT_DIR/../bin/tkt-plan" "$S" verify >"$CDIR/verify-out.txt" 2>"$CDIR/verify-stderr.txt" || fail "gate-conflict-recover: step 4 verify: $(cat "$CDIR/verify-stderr.txt")"
 printf 'done' >"$T/delegate-mode"
 grep -q "^TKT tkt-plan PLAN-OK " "$CDIR/verify-out.txt" || fail "gate-conflict-recover: verify records PLAN-OK: $(cat "$CDIR/verify-out.txt")"
