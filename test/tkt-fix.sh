@@ -1932,10 +1932,13 @@ setup_main_merge main-merge-unowned after hand-edit
 run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || run_rc=$?
 AUTO_TREE="$(git -C "$WT" merge-tree --write-tree "$MERGE^1" "$MERGE^2")" || fail "main-merge-unowned could not compute automatic merge tree"
 [ "$(git -C "$WT" rev-parse "$MERGE^{tree}")" != "$AUTO_TREE" ] || fail "main-merge-unowned merge tree has no hand edit"
-[ "$run_rc" = "1" ] || fail "main-merge-unowned exited $run_rc, want 1: $out"
-grep -Fq "FINDINGS-UNACCOUNTED commits=$MERGE" <<<"$out" || fail "main-merge-unowned did not report only the merge: $(head -n 1 <<<"$out")"
+# The run opens round 2 at the hand-edited merge; round 2 has no verify yet,
+# so its start moves back over the merge and the verify covers it (#2562).
+[ "$run_rc" = "0" ] || fail "main-merge-unowned exited $run_rc, want 0: $out"
+grep -Fq FINDINGS-UNACCOUNTED <<<"$out" && fail "main-merge-unowned: merge still unaccounted: $(head -n 1 <<<"$out")"
 grep -Fq "$MAIN_COMMIT" <<<"$out" && fail "main-merge-unowned reported main's commit: $(head -n 1 <<<"$out")"
-grep -q '^review-pr|' "$T/calls.log" && fail "main-merge-unowned ran review-pr on uncovered commits"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.2.start)" = "$ROUND1_FIX" ] || fail "main-merge-unowned: round 2 start not moved over the merge"
+grep -Fq "conflicted-merge-of-main $MERGE round=2 start $MERGE -> $ROUND1_FIX" "${S%.state}.journal" || fail "main-merge-unowned: journal"
 fi
 
 if want main-merge-multi; then
@@ -1959,9 +1962,11 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "main-merge-multi bad
 fi
 
 # A resolve job's conflicted merge of main between rounds belongs to the round
-# before it (#2537, DECISION-2537-1); without a job record it stays unaccounted.
+# before it (#2537, DECISION-2537-1). Without a job record it is a lane's merge:
+# round 2's start moves back over it while round 2 has no verify (#2562), and
+# it stays unaccounted once that verify has run.
 if want job-merge; then
-for jm_mode in job nojob; do
+for jm_mode in job nojob nojob-verified; do
 setup_case "job-merge-$jm_mode"
 printf 'lane\n' >>"$WT/base.txt"
 git -C "$WT" add base.txt
@@ -1993,6 +1998,7 @@ bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
 record_test_round 1 "$ROUND1_FIX"
 record_test_round 2 "$ROUND2_FIX"
 bash "$TKT_STATE" "$S" set fix_round.2.start "$MERGE" >/dev/null
+[ "$jm_mode" != nojob-verified ] || bash "$TKT_STATE" "$S" set fix_round.2.verify_job jobverify2 >/dev/null
 mkdir -p "$T/jm-jobs"; rm -f "$T/jm-jobs"/*
 if [ "$jm_mode" = job ]; then
   jq -n --args '{result:{changeSet:{newCommits:$ARGS.positional}}}' "$MERGE" >"$T/jm-jobs/jobaaaa1.json"
@@ -2007,10 +2013,65 @@ if [ "$jm_mode" = job ]; then
   head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "job-merge bad verdict: $(head -n 1 <<<"$out")"
   [ "$(bash "$TKT_STATE" "$S" get fix_round.1.head)" = "$MERGE" ] || fail "job-merge: round 1 head not advanced to the merge"
   grep -Fq "job-merge-of-main $MERGE round=1 resolved=base.txt" "${S%.state}.journal" || fail "job-merge: journal"
+elif [ "$jm_mode" = nojob ]; then
+  [ "$run_rc" = 0 ] || fail "job-merge-nojob exited $run_rc: $(head -n 3 <<<"$out") $(cat "$T/stderr")"
+  grep -Fq FINDINGS-UNACCOUNTED <<<"$out" && fail "job-merge-nojob: merge still unaccounted: $out"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.2.start)" = "$ROUND1_FIX" ] || fail "job-merge-nojob: round 2 start not moved over the merge"
+  grep -Fq "conflicted-merge-of-main $MERGE round=2 start $MERGE -> $ROUND1_FIX" "${S%.state}.journal" || fail "job-merge-nojob: journal"
 else
-  [ "$run_rc" = 1 ] || fail "job-merge-nojob exited $run_rc, want 1: $out"
-  grep -Fq "FINDINGS-UNACCOUNTED commits=$MERGE" <<<"$out" || fail "job-merge-nojob: want the merge unaccounted: $(head -n 1 <<<"$out")"
-  grep -Fq "job-merge-of-main refused $MERGE: not-a-job-commit" "$T/stderr" || fail "job-merge-nojob: stderr: $(cat "$T/stderr")"
+  [ "$run_rc" = 1 ] || fail "job-merge-nojob-verified exited $run_rc, want 1: $out"
+  grep -Fq "FINDINGS-UNACCOUNTED commits=$MERGE" <<<"$out" || fail "job-merge-nojob-verified: want the merge unaccounted: $(head -n 1 <<<"$out")"
+  grep -Fq "job-merge-of-main refused $MERGE: not-a-job-commit" "$T/stderr" || fail "job-merge-nojob-verified: stderr: $(cat "$T/stderr")"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.2.start)" = "$MERGE" ] || fail "job-merge-nojob-verified: round 2 start moved"
+fi
+done
+fi
+
+# #2562: a lane's conflicted merge of main onto the reviewed head, recorded as
+# round 1's start, joins round 1 while round 1 has no verify; after the verify
+# it stays unaccounted.
+if want lane-merge; then
+for lm_mode in open verified; do
+setup_case "lane-merge-$lm_mode"
+printf 'lane\n' >>"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" commit -qm 'lane: work'
+OLD="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set reviewed "$OLD" >/dev/null
+git -C "$WT" checkout -q main
+printf 'main side\n' >"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" commit -qm 'main: base'
+git -C "$WT" push -q origin main
+git -C "$WT" checkout -q tkt-529
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-edit main >/dev/null 2>&1 && fail "lane-merge: expected conflict"
+printf 'both sides\n' >"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m 'resolve main' || fail "lane-merge: resolve"
+MERGE="$(git -C "$WT" rev-parse HEAD)"
+printf 'round one fix\n' >"$WT/fix.txt"
+git -C "$WT" add fix.txt
+git -C "$WT" commit -qm 'fix: round one'
+ROUND1_FIX="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin tkt-529
+bash "$TKT_STATE" "$S" set head "$ROUND1_FIX" >/dev/null
+bash "$TKT_STATE" "$S" set round 1 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null
+record_test_round 1 "$ROUND1_FIX"
+bash "$TKT_STATE" "$S" set fix_round.1.start "$MERGE" >/dev/null
+[ "$lm_mode" != verified ] || bash "$TKT_STATE" "$S" set fix_round.1.verify_job jobverify1 >/dev/null
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || run_rc=$?
+if [ "$lm_mode" = open ]; then
+  [ "$run_rc" = 0 ] || fail "lane-merge exited $run_rc: $(head -n 3 <<<"$out") $(cat "$T/stderr")"
+  grep -Fq FINDINGS-UNACCOUNTED <<<"$out" && fail "lane-merge: merge still unaccounted: $out"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "lane-merge bad verdict: $(head -n 1 <<<"$out")"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.1.start)" = "$OLD" ] || fail "lane-merge: round 1 start not moved to the reviewed head"
+  grep -Fq "conflicted-merge-of-main $MERGE round=1 start $MERGE -> $OLD" "${S%.state}.journal" || fail "lane-merge: journal"
+else
+  [ "$run_rc" = 1 ] || fail "lane-merge-verified exited $run_rc, want 1: $out"
+  grep -Fq "FINDINGS-UNACCOUNTED commits=$MERGE" <<<"$out" || fail "lane-merge-verified: want the merge unaccounted: $(head -n 1 <<<"$out")"
+  [ "$(bash "$TKT_STATE" "$S" get fix_round.1.start)" = "$MERGE" ] || fail "lane-merge-verified: round 1 start moved"
+  grep -Fq "conflicted-merge-of-main" "${S%.state}.journal" && fail "lane-merge-verified: journaled a move"
 fi
 done
 fi

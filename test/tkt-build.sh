@@ -1753,21 +1753,43 @@ run_build --from review
 case "$(first_line)" in "TKT tkt-build DRIFT"*) fail "cm-clean-review: drifted: $(first_line)";; esac
 expect_state head "$MH" cm-clean-review
 
-setup_case cm-conflict
-bash "$TKT_STATE" "$S" set pr 7 || fail "cm-conflict: set pr"
-bash "$TKT_STATE" "$S" set head "$H" || fail "cm-conflict: set head"
-printf 'ours\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
-git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m ours || fail "cm-conflict: ours"
-H="$(git -C "$WT" rev-parse HEAD)"; bash "$TKT_STATE" "$S" set head "$H" || fail "cm-conflict: set head"
-cm_main_commit clash.txt theirs
-cm_merge "$CM_MAIN" && fail "cm-conflict: expected conflict"
-printf 'resolved\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
-git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m resolved || fail "cm-conflict: commit"
-cm_point_pr_at_worktree
+# cm_conflict_setup <case>: a lane-resolved conflicted merge of main onto the state head.
+cm_conflict_setup() {
+  setup_case "$1"
+  bash "$TKT_STATE" "$S" set pr 7 || fail "$1: set pr"
+  printf 'ours\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m ours || fail "$1: ours"
+  H="$(git -C "$WT" rev-parse HEAD)"; bash "$TKT_STATE" "$S" set head "$H" || fail "$1: set head"
+  cm_main_commit clash.txt theirs
+  cm_merge "$CM_MAIN" && fail "$1: expected conflict"
+  printf 'resolved\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m resolved || fail "$1: commit"
+  MH="$(git -C "$WT" rev-parse HEAD)"; cm_point_pr_at_worktree
+}
+
+# #2562: before any review, a conflicted merge of main is a head move.
+cm_conflict_setup cm-conflict
 run_build --from gate
-[ "$RC" -eq 3 ] || fail "cm-conflict exits 3 (rc=$RC)"
-expect_verdict "TKT tkt-build DRIFT state=$H worktree=*" "cm-conflict"
-expect_state head "$H" cm-conflict
+case "$(first_line)" in "TKT tkt-build DRIFT"*) fail "cm-conflict: drifted: $(first_line)";; esac
+expect_state head "$MH" cm-conflict
+grep -q "conflicted-merge-of-main head $H -> $MH" "${S%.state}.journal" || fail "cm-conflict: journal lacks conflicted-merge-of-main"
+grep -q " merge-of-main head $H" "${S%.state}.journal" && fail "cm-conflict: journaled as a clean merge"
+
+cm_conflict_setup cm-conflict-pre-review
+run_build --from review
+case "$(first_line)" in "TKT tkt-build DRIFT"*) fail "cm-conflict-pre-review: drifted: $(first_line)";; esac
+expect_state head "$MH" cm-conflict-pre-review
+
+# After a review is recorded, the conflicted merge is drift as before.
+cm_conflict_setup cm-conflict-reviewed
+bash "$TKT_STATE" "$S" set reviewed "$H" >/dev/null || fail "cm-conflict-reviewed: seed reviewed"
+bash "$TKT_STATE" "$S" set round 1 >/dev/null || fail "cm-conflict-reviewed: seed round"
+jq -n '{body:"full re-review",issue_url:"https://api.github.com/repos/switchyard/issues/528",author_association:"OWNER"}' >"$T/comment.json"
+run_build --from review --ruling 721505
+[ "$RC" -eq 3 ] || fail "cm-conflict-reviewed exits 3 (rc=$RC): $(first_line)"
+expect_verdict "TKT tkt-build DRIFT state=$H worktree=*" "cm-conflict-reviewed"
+expect_state head "$H" cm-conflict-reviewed
+grep -q "conflicted-merge-of-main" "${S%.state}.journal" && fail "cm-conflict-reviewed: journaled an accept"
 
 setup_case cm-edit
 bash "$TKT_STATE" "$S" set pr 7 || fail "cm-edit: set pr"

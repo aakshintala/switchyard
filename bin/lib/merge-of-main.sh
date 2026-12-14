@@ -1,6 +1,21 @@
 # Shared definition of "a clean merge of origin/main" (DECISION-2506-1, #2523).
 # Sourced by tkt-ship, tkt-build and tkt-fix.
 
+# tkt_merge_of_main <worktree> <commit> [<base>]
+# True when <commit> has exactly two parents and its second parent is an
+# ancestor of origin/main; a conflict resolution is allowed. With <base>, the
+# first parent must also be <base>. Sets TKT_MOM_P1 and TKT_MOM_P2 to the parents.
+tkt_merge_of_main() {
+  local wt="$1" commit="$2" base="${3:-}" parents _c p1 p2 extra
+  TKT_MOM_P1=""; TKT_MOM_P2=""
+  parents="$(git -C "$wt" rev-list --parents -n 1 "$commit" 2>/dev/null)" || return 1
+  read -r _c p1 p2 extra <<<"$parents"
+  [ -n "$p1" ] && [ -n "$p2" ] && [ -z "$extra" ] || return 1
+  [ -z "$base" ] || [ "$p1" = "$base" ] || return 1
+  git -C "$wt" merge-base --is-ancestor "$p2" origin/main 2>/dev/null || return 1
+  TKT_MOM_P1="$p1"; TKT_MOM_P2="$p2"
+}
+
 # tkt_clean_merge_of_main <worktree> <commit> [<base>]
 # True when <commit> has exactly two parents, its second parent is an ancestor
 # of origin/main, and its tree equals a conflict-free git merge-tree of the two
@@ -8,13 +23,9 @@
 # With <base>, the first parent must also be <base>; without it any first parent
 # qualifies (the tkt-fix round-coverage scan).
 tkt_clean_merge_of_main() {
-  local wt="$1" commit="$2" base="${3:-}" parents _c p1 p2 extra auto_tree commit_tree
-  parents="$(git -C "$wt" rev-list --parents -n 1 "$commit" 2>/dev/null)" || return 1
-  read -r _c p1 p2 extra <<<"$parents"
-  [ -n "$p1" ] && [ -n "$p2" ] && [ -z "$extra" ] || return 1
-  [ -z "$base" ] || [ "$p1" = "$base" ] || return 1
-  git -C "$wt" merge-base --is-ancestor "$p2" origin/main 2>/dev/null || return 1
-  auto_tree="$(git -C "$wt" merge-tree --write-tree "$p1" "$p2" 2>/dev/null)" || return 1
+  local wt="$1" commit="$2" base="${3:-}" auto_tree commit_tree
+  tkt_merge_of_main "$wt" "$commit" "$base" || return 1
+  auto_tree="$(git -C "$wt" merge-tree --write-tree "$TKT_MOM_P1" "$TKT_MOM_P2" 2>/dev/null)" || return 1
   commit_tree="$(git -C "$wt" rev-parse --verify "${commit}^{tree}" 2>/dev/null)" || return 1
   [ "$auto_tree" = "$commit_tree" ]
 }
@@ -33,6 +44,27 @@ tkt_accept_merge_of_main() {
   tkt_clean_merge_of_main "$wt" "$prhead" "$stored" || return 1
   "$fn" set head "$prhead"
   "$fn" journal "merge-of-main head $stored -> $prhead"
+}
+
+# tkt_accept_conflicted_merge_of_main <worktree> <stored head> <pr head> <state fn>
+# #2562. For the drift path before any review is recorded (the caller checks
+# that): the same preconditions as tkt_accept_merge_of_main, but the merge of
+# main onto the state head must conflict, and carries the lane's resolution. The first full
+# review covers the resolution. On accept it sets head through <state fn>,
+# journals "conflicted-merge-of-main head S -> H" and returns 0; otherwise 1.
+tkt_accept_conflicted_merge_of_main() {
+  local wt="$1" stored="$2" prhead="$3" fn="$4" actual rc
+  [ -n "$stored" ] && [ -n "$prhead" ] && [ "$stored" != "$prhead" ] || return 1
+  actual="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
+  [ "$actual" = "$prhead" ] || return 1
+  git -C "$wt" fetch -q origin main >/dev/null 2>&1 || true
+  tkt_merge_of_main "$wt" "$prhead" "$stored" || return 1
+  # merge-tree exits 1 exactly when the parents conflict; a hand edit to a
+  # conflict-free merge is not accepted here.
+  rc=0; git -C "$wt" merge-tree --write-tree "$TKT_MOM_P1" "$TKT_MOM_P2" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  "$fn" set head "$prhead"
+  "$fn" journal "conflicted-merge-of-main head $stored -> $prhead"
 }
 
 # tkt_job_commit_lines <worktree> <state file>
@@ -73,13 +105,11 @@ tkt_job_commit_lines() {
 # Sets TKT_JMM_WHY (parents | not-a-job-commit | non-conflict-edit <paths>) on
 # failure and TKT_JMM_PATHS (comma list of resolved paths) on success.
 tkt_job_merge_of_main() {
-  local wt="$1" merge="$2" prev="$3" sf="$4" owned="${5:-}" parents _c p1 p2 extra base d1 d2 p bad="" paths
+  local wt="$1" merge="$2" prev="$3" sf="$4" owned="${5:-}" p1 p2 base d1 d2 p bad="" paths
   TKT_JMM_WHY="parents"; TKT_JMM_PATHS=""
   git -C "$wt" fetch -q origin main >/dev/null 2>&1 || true
-  parents="$(git -C "$wt" rev-list --parents -n 1 "$merge" 2>/dev/null)" || return 1
-  read -r _c p1 p2 extra <<<"$parents"
-  [ -n "$p1" ] && [ -n "$p2" ] && [ -z "$extra" ] && [ "$p1" = "$prev" ] || return 1
-  git -C "$wt" merge-base --is-ancestor "$p2" origin/main 2>/dev/null || return 1
+  [ -n "$prev" ] && tkt_merge_of_main "$wt" "$merge" "$prev" || return 1
+  p1="$TKT_MOM_P1"; p2="$TKT_MOM_P2"
   [ -n "$owned" ] || owned="$(tkt_job_commit_lines "$wt" "$sf" | awk '{print $1}')"
   TKT_JMM_WHY="not-a-job-commit"
   case " $(printf '%s' "$owned" | tr '\n' ' ') " in *" $merge "*) ;; *) return 1 ;; esac
