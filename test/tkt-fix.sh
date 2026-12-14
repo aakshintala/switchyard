@@ -2028,9 +2028,10 @@ fi
 # #2562: a lane's conflicted merge of main onto the reviewed head, recorded as
 # round 1's start, joins round 1 while round 1 has no verify; after the verify
 # it stays unaccounted. In then-clean, a clean merge of main follows it and is
-# the recorded start; the walk passes over the clean merge.
+# the recorded start; in then-commit, an ordinary commit follows it and is the
+# recorded start. Either way the start moves over the conflicted merge.
 if want lane-merge; then
-for lm_mode in open verified then-clean; do
+for lm_mode in open verified then-clean then-commit; do
 setup_case "lane-merge-$lm_mode"
 printf 'lane\n' >>"$WT/base.txt"
 git -C "$WT" add base.txt
@@ -2053,6 +2054,11 @@ if [ "$lm_mode" = then-clean ]; then
   merge_main
   CLEAN_MERGE="$MERGE"; MERGE="$(git -C "$WT" rev-parse "$CLEAN_MERGE^1")"; START="$CLEAN_MERGE"
   [ "$(git -C "$WT" merge-tree --write-tree "$CLEAN_MERGE^1" "$CLEAN_MERGE^2")" = "$(git -C "$WT" rev-parse "$CLEAN_MERGE^{tree}")" ] || fail "lane-merge-then-clean: second merge is not clean"
+elif [ "$lm_mode" = then-commit ]; then
+  printf 'lane after merge\n' >"$WT/after.txt"
+  git -C "$WT" add after.txt
+  git -C "$WT" commit -qm 'lane: after merge'
+  START="$(git -C "$WT" rev-parse HEAD)"
 fi
 printf 'round one fix\n' >"$WT/fix.txt"
 git -C "$WT" add fix.txt
