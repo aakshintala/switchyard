@@ -36,6 +36,18 @@ refuse_unchanged direct-add bash "$REAL_BIN/tkt-state" "$STATE" add job.fix2 sec
 refuse_unchanged direct-unset-head bash "$REAL_BIN/tkt-state" "$STATE" unset head
 refuse_unchanged direct-unset-grants bash "$REAL_BIN/tkt-state" "$STATE" unset grants
 
+# #6182, #6119, #6179: a refused job.* or head write names the pack command
+# that writes it, so the lane runs that before stopping.
+refuse_unchanged hint-job bash "$REAL_BIN/tkt-state" "$STATE" set job.lane hand-job
+grep -Fq "run instead: tkt-job $STATE --slot lane --resume <job id> --prompt <file> --gate-from-plan --expect-commits" "$T/err" \
+  || { echo "tkt-state guard: job.lane refusal omitted the tkt-job resume command: $(cat "$T/err")" >&2; exit 1; }
+refuse_unchanged hint-head bash "$REAL_BIN/tkt-state" "$STATE" set head "$NEW_HEAD"
+grep -Fq "rerun the phase command (tkt-build $STATE or tkt-fix $STATE)" "$T/err" \
+  || { echo "tkt-state guard: head refusal omitted the rerun hint: $(cat "$T/err")" >&2; exit 1; }
+refuse_unchanged no-hint-round bash "$REAL_BIN/tkt-state" "$STATE" set round 3
+! grep -Fq 'if that refuses too' "$T/err" \
+  || { echo "tkt-state guard: round refusal printed a hint: $(cat "$T/err")" >&2; exit 1; }
+
 rc=0
 bash "$REAL_BIN/tkt-state" --repair 'https://github.com/switchyard/switchyard/issues/2474' "$STATE" set round 2 >"$T/out" 2>"$T/err" || rc=$?
 [ "$rc" -eq 2 ] || { echo "tkt-state guard: malformed repair URL returned $rc, want 2" >&2; exit 1; }

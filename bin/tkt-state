@@ -209,7 +209,21 @@ check_write_authority() {
     repair_write=0
     return 0
   fi
+  provenance_hint "$key"
   stop_provenance_refusal
+}
+
+# provenance_hint KEY: name the pack command that writes KEY, so a lane runs
+# it instead of stopping for a repair it does not need.
+provenance_hint() {
+  case "$1" in
+    job.*)
+      echo "tkt-state: ${1} is written by tkt-job. To continue that job, run instead: tkt-job $state --slot ${1#job.} --resume <job id> --prompt <file> --gate-from-plan --expect-commits" >&2
+      echo 'tkt-state: if that refuses too:' >&2 ;;
+    head)
+      echo "tkt-state: head is written by tkt-build and tkt-fix. After a push, rerun the phase command (tkt-build $state or tkt-fix $state). It adopts a clean merge of origin/main, a lane-resolved conflicted merge of main before verify, and an open job's pushed commits. Commits made outside a job are unreviewed and need a role." >&2
+      echo 'tkt-state: if that refuses too:' >&2 ;;
+  esac
 }
 
 # A value is one line, so it holds no newline.
