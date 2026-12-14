@@ -1446,6 +1446,37 @@ adopt_job_merges() {
   done
 }
 
+# rebase_start_over_merges N (#2562): a lane's conflicted merge of main on the
+# first-parent chain from round N's recorded start back to round N-1's head
+# (the reviewed head for N=1; the bound itself excluded) joins round N while
+# round N has no verify. Move fix_round.N.start to the first parent of the
+# earliest such merge, so every commit after it (ordinary or merge) falls
+# inside the round's verify. Each conflicted merge moved over is journaled.
+# A range with no conflicted merge (a hand edit to a conflict-free merge is
+# not one) changes nothing.
+rebase_start_over_merges() {
+  local n="$1" bound start c target="" moved=""
+  if [ "$n" -eq 1 ]; then bound="$verify_since"; else bound="$(t get "fix_round.$((n - 1)).head" 2>/dev/null || true)"; fi
+  start="$(t get "fix_round.$n.start" 2>/dev/null || true)"
+  [ -n "$bound" ] && [ -n "$start" ] || return 0
+  [ -z "$(t get "fix_round.$n.verify_job" 2>/dev/null || true)" ] || return 0
+  ! slot_verified "$n" || return 0
+  bound="$(git -C "$worktree" rev-parse --verify -q "${bound}^{commit}" 2>/dev/null)" || return 0
+  start="$(git -C "$worktree" rev-parse --verify -q "${start}^{commit}" 2>/dev/null)" || return 0
+  git -C "$worktree" merge-base --is-ancestor "$bound" "$start" 2>/dev/null || return 0
+  # Newest first, so the last conflicted merge seen is the earliest.
+  for c in $(git -C "$worktree" rev-list --first-parent "$bound..$start" 2>/dev/null); do
+    tkt_conflicted_merge_of_main "$worktree" "$c" || continue
+    git -C "$worktree" merge-base --is-ancestor "$bound" "$TKT_MOM_P1" 2>/dev/null || continue
+    target="$TKT_MOM_P1"; moved="$c $moved"
+  done
+  [ -n "$target" ] || return 0
+  t set "fix_round.$n.start" "$target"
+  for c in $moved; do
+    t journal "conflicted-merge-of-main $c round=$n start $start -> $target"
+  done
+}
+
 repair_ruling_is_spent_grant() {
   local ruling_id="$1" grant_candidate recorded_grant slot_grant
   for grant_candidate in ${ruling_grant_ids[@]+"${ruling_grant_ids[@]}"}; do
@@ -1484,6 +1515,7 @@ verify_round_coverage() {
   while [ "$n" -le "$limit" ]; do
     next_start="$(t get "fix_round.$((n + 1)).start" 2>/dev/null || true)"
     fill_round_head "$n" "${next_start:-$new_head}" "round $n coverage check"
+    rebase_start_over_merges "$n"
     adopt_job_merges "$n" "$next_start"
     n=$((n + 1))
   done
