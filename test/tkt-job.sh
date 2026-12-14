@@ -924,6 +924,25 @@ for kind in ASK BLOCKED WALL-CAP JOB-ERROR GATE-FAIL CONCERNS NO-COMMITS; do
   [ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "$kind keeps stored slot"
   grep -q '^run|' "$T/stub.log" && fail "$kind rerun dispatches nothing new"
 done
+# A reused BLOCKED job with a session names its resume and keeps its slot,
+# whether the slot was hand-set or tkt-job dispatched and collected the job.
+for kind in hand-set collected; do
+  setup_case "reused-BLOCKED-session-$kind"
+  reset_stub
+  make_record stub-1 BLOCKED none 0 2 0
+  jq --arg h "$H" '.result.changeSet.headAfter = $h | .resume.sessionId = "sess-1"' "$T/records/stub-1.json" >"$T/records/stub-1.json.tmp"
+  mv "$T/records/stub-1.json.tmp" "$T/records/stub-1.json"
+  fixture_set "$S" job.lane stub-1 || fail "seed BLOCKED-session $kind slot"
+  if [ "$kind" = collected ]; then
+    bash "$TKT_STATE" "$S" journal 'tkt-job dispatch slot=lane id=stub-1' >/dev/null
+    bash "$TKT_STATE" "$S" journal 'tkt-job BLOCKED id=stub-1' >/dev/null
+  fi
+  run_job --slot lane --expect-commits
+  [ "$RC" -eq 1 ] || fail "reused BLOCKED with a session ($kind) exits 1"
+  grep -Fq "Continue it with: tkt-job $S --slot lane --resume stub-1 --prompt <file>" <<<"$OUT" || fail "BLOCKED with a session ($kind) names its resume"
+  grep -q 'clear the slot\|was cleared' <<<"$OUT" && fail "BLOCKED with a session ($kind) keeps the slot in its hint"
+  [ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "BLOCKED with a session ($kind) keeps stored slot"
+done
 
 # #2155: a reused finished job that tkt-job dispatched and collected is cleared; a hand-set slot is not.
 for kind in collected hand-set; do
