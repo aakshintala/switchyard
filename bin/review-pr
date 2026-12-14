@@ -60,6 +60,13 @@
 #     message, collect resumes it once and asks for the verdict block before
 #     collecting. If the resumed message is empty too, it exits 1 with the job
 #     id and manual delegate resume / review-pr collect repair steps.
+#     A result collect would report as BAD-VERDICT (a malformed verdict line,
+#     a standards or spec CHANGES with no P1 or P2 row, or a verify
+#     FIX-INCOMPLETE with no bare row) is resumed once, before posting, and
+#     asked to restate its verdict block with each finding as one bare
+#     `P1|P2|P3 file:line — defect — fix` row without re-reviewing. This retry
+#     is counted apart from the empty-message resume, so a job can get one of
+#     each. Only a second BAD-VERDICT is reported.
 #   review-pr run <same args as start>
 #     start, then delegate watch on every job id start launched, then collect on
 #     those ids. Prints start's lines, then collect's output, and exits with
@@ -264,6 +271,30 @@ incomplete_without_rows() {
   [ -n "$incomplete" ] || return 1
   printf '%s\n' "$1" >"$2"
   ! review_incomplete_rows "$2"
+}
+
+# bad_verdict ROLE TEXT SCRATCH_FILE: collect would report TEXT as
+# BAD-VERDICT: a verdict-shaped line ROLE does not accept, a standards or
+# spec CHANGES with no P1 or P2 row, or a verify FIX-INCOMPLETE with no bare
+# P0-P3 row. Lines are judged as the collect loop judges them.
+bad_verdict() {
+  local line norm changes="" blocking=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    norm="$(norm_line "$line")"
+    if is_verdict "$1" "$norm"; then
+      case "$norm" in *": CHANGES"*) changes="1";; esac
+      continue
+    fi
+    looks_like_verdict "$norm" && return 0
+    case "$line" in P1\ *|P2\ *) ;; *) continue;; esac
+    is_collect_body_finding "$line" && continue
+    if finding_rows input <(printf '%s\n' "$line") >/dev/null 2>&1; then blocking="1"; fi
+  done <<<"$2"
+  case "$1" in
+    standards|spec) [ -n "$changes" ] && [ -z "$blocking" ];;
+    verify) incomplete_without_rows "$2" "$3";;
+    *) return 1;;
+  esac
 }
 
 state_get() {
@@ -1399,7 +1430,12 @@ cmd_collect() {
   # A completed review with no final message may still have its verdict in the
   # resumed session. Ask once for the original task's verdict block before
   # collection; an existing supersededBy chain means that attempt was already
-  # made, so report the manual repair instead of resuming again.
+  # made, so report the manual repair instead of resuming again. Then a result
+  # collect would report as BAD-VERDICT is re-asked once, before posting, to
+  # restate its verdict block in the required form; the state file's
+  # format_resumed line records that retry, so it is independent of the
+  # empty-message resume. A second BAD-VERDICT is reported below.
+  rows_scratch="$(mktemp "${TMPDIR:-/tmp}/review-pr.rows.XXXXXX")"
   for requested_id in "$@"; do
     sf="$state_dir/$requested_id"
     [ -f "$sf" ] || continue
@@ -1416,9 +1452,12 @@ cmd_collect() {
     status="$(jq -r '.status // "MISSING"' "$latest_rec" 2>/dev/null || echo MISSING)"
     case "$status" in DONE|DONE_WITH_CONCERNS) ;; *) continue;; esac
     text="$(jq -r '.result.text // empty' "$latest_rec" 2>/dev/null || true)"
-    [[ "$text" =~ [^[:space:]] ]] && continue
 
-    if [ "$latest_id" = "$requested_id" ]; then
+    if ! [[ "$text" =~ [^[:space:]] ]]; then
+      if [ "$latest_id" != "$requested_id" ]; then
+        echo "review-pr: $role job $requested_id (latest job $latest_id) has an empty final message after a resume. Manual repair: delegate resume $latest_id, then review-pr collect $requested_id." >&2
+        exit 1
+      fi
       resume_prompt="Your previous final message was empty. Please return the verdict block requested by your original task now."
       if ! resumed_id="$(printf '%s\n' "$resume_prompt" | delegate resume "$latest_id")"; then
         echo "review-pr: $role job $requested_id has an empty final message and could not be resumed. Manual repair: delegate resume $latest_id, then review-pr collect $requested_id." >&2
@@ -1429,24 +1468,36 @@ cmd_collect() {
         exit 1
       fi
       resumed_rec="$(job_rec "$resumed_id")"
-      resumed_status="MISSING"
-      resumed_text=""
+      status="MISSING"
+      text=""
       if [ -f "$resumed_rec" ]; then
-        resumed_status="$(jq -r '.status // "MISSING"' "$resumed_rec" 2>/dev/null || echo MISSING)"
-        resumed_text="$(jq -r '.result.text // empty' "$resumed_rec" 2>/dev/null || true)"
+        status="$(jq -r '.status // "MISSING"' "$resumed_rec" 2>/dev/null || echo MISSING)"
+        text="$(jq -r '.result.text // empty' "$resumed_rec" 2>/dev/null || true)"
       fi
-      case "$resumed_status" in DONE|DONE_WITH_CONCERNS)
-        if ! [[ "$resumed_text" =~ [^[:space:]] ]]; then
-          echo "review-pr: $role job $requested_id resumed as $resumed_id but its final message is still empty. Manual repair: delegate resume $resumed_id, then review-pr collect $requested_id." >&2
-          exit 1
-        fi;;
-      esac
-    else
-      echo "review-pr: $role job $requested_id (latest job $latest_id) has an empty final message after a resume. Manual repair: delegate resume $latest_id, then review-pr collect $requested_id." >&2
+      case "$status" in DONE|DONE_WITH_CONCERNS) ;; *) continue;; esac
+      if ! [[ "$text" =~ [^[:space:]] ]]; then
+        echo "review-pr: $role job $requested_id resumed as $resumed_id but its final message is still empty. Manual repair: delegate resume $resumed_id, then review-pr collect $requested_id." >&2
+        exit 1
+      fi
+      latest_id="$resumed_id"
+    fi
+
+    [ "$(state_get "$sf" format_resumed 2>/dev/null || true)" != "1" ] || continue
+    [ "$(state_get "$sf" posted 2>/dev/null || true)" != "1" ] || continue
+    bad_verdict "$role" "$text" "$rows_scratch" || continue
+    resume_prompt="Your verdict block is not in the form your original task requires. Do not review again. Restate your verdict block now: the exact verdict line your original task gives, then each finding as one bare row at column 0, P1|P2|P3 file:line — defect — fix, with no bullet, bold, number, heading or sub-bullets, then the STATUS line."
+    if ! resumed_id="$(printf '%s\n' "$resume_prompt" | delegate resume "$latest_id")"; then
+      echo "review-pr: warning: $role job $requested_id has a bad verdict and could not be resumed; reporting it as BAD-VERDICT." >&2
+      continue
+    fi
+    printf 'format_resumed=1\n' >>"$sf"
+    if ! delegate watch "$resumed_id" >/dev/null; then
+      echo "review-pr: resumed $role job $resumed_id could not be watched. Manual repair: delegate watch $resumed_id, then review-pr collect $requested_id." >&2
       exit 1
     fi
   done
 
+  rm -f "$rows_scratch"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/review-pr.collect.XXXXXX")"
   state_rm=()
   kept_state=()

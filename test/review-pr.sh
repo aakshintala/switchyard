@@ -266,7 +266,12 @@ delegate() (
       printf '%s\n' "$old_id" >>"$T/state/resumes.log"
       jq --arg id "$new_id" '. + {supersededBy: $id}' "$old_record" >"$old_record.tmp"
       mv "$old_record.tmp" "$old_record"
-      jq --arg id "$old_id" '. + {resumedFrom: $id}' "$T/canned/resumed.json" >"$jobs_dir/$new_id.json"
+      # resumed-<n>.json, when present, is the reply to the nth resume, else
+      # resumed.json; with neither, the session repeats its previous reply.
+      resumed_canned="$T/canned/resumed-$(wc -l <"$T/state/resumes.log" | tr -d ' ').json"
+      [ -f "$resumed_canned" ] || resumed_canned="$T/canned/resumed.json"
+      [ -f "$resumed_canned" ] || resumed_canned="$old_record"
+      jq --arg id "$old_id" 'del(.supersededBy) + {resumedFrom: $id}' "$resumed_canned" >"$jobs_dir/$new_id.json"
       printf '%s\n' "$new_id"
       ;;
     watch)
@@ -347,7 +352,7 @@ reset_state() {
   rm -f "$HOME/.cache/agents/review-pr-reap.log" 2>/dev/null || true
   rm -rf "$TMPDIR/review-pr/posted"
   rm -f "$T/state"/prompt-*.md "$TMPDIR"/delegate-jobs/*.json "$T/override"/*.json "$TMPDIR"/review-pr/* 2>/dev/null || true
-  rm -f "$T/state/resumes.log" "$T/state/resume-prompt.txt" "$T/state/capture-resume-prompt"
+  rm -f "$T/state/resumes.log" "$T/state/resume-prompt.txt" "$T/state/capture-resume-prompt" "$T/canned"/resumed*.json
 }
 
 plant_comment() {
@@ -1498,8 +1503,10 @@ P3 x.ts:1 — yagni — cut foo — replace with bar
 STATUS: DONE" 0
 start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --spec 2 \
   --model M --overbuild-model M2 >/dev/null 2>&1 || fail "start exits 0"
+cp "$T/canned/overbuild.json" "$T/canned/resumed.json"
 out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>/dev/null)" && fail "bad verdict collect exits 1"
 grep -q "^BAD-VERDICT overbuild VERDICT: REQUEST_CHANGES$" <<<"$out" || fail "bad verdict names role and line"
+[ "$(cat "$T/state/resumes.log")" = "job-overbuild" ] || fail "bad overbuild verdict is resumed exactly once"
 grep -q UNFINISHED <<<"$out" && fail "bad verdict is never UNFINISHED"
 
 # --- case: CHANGES requires a P1/P2 finding; P3-only output is malformed
@@ -1514,9 +1521,11 @@ write_record overbuild DONE "VERDICT: APPROVE
 STATUS: DONE" 0
 start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --spec 2 \
   --model M --overbuild-model M2 >/dev/null 2>&1 || fail "P3-only CHANGES start exits 0"
+cp "$T/canned/standards.json" "$T/canned/resumed.json"
 out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>/dev/null)" && fail "P3-only CHANGES collect refuses"
 grep -q '^BAD-VERDICT standards CHANGES without a P1 or P2 finding row$' <<<"$out" || fail "P3-only CHANGES is malformed"
 grep -q 'resume: delegate resume job-standards.*review-pr collect job-standards' <<<"$out" || fail "P3-only CHANGES prints rerun hint"
+[ "$(cat "$T/state/resumes.log")" = "job-standards" ] || fail "P3-only CHANGES is resumed exactly once"
 
 # --- case: CHANGES with a P2 remains a recorded CHANGES verdict
 reset_state
@@ -1839,6 +1848,116 @@ grep -q 'delegate resume job-verify-resumed' <<<"$out" || fail "empty-resume mes
 grep -q 'review-pr collect job-verify\.' <<<"$out" || fail "empty-resume message prints manual collect on the original id"
 [ "$(wc -l <"$T/state/resumes.log" | tr -d ' ')" = "1" ] || fail "empty resumed result is not automatically resumed again"
 
+# --- case: a spec CHANGES written as markdown bullets is resumed once and posts the bare row
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+write_record standards DONE "VERDICT standards: APPROVE
+STATUS: DONE" 0
+write_record spec DONE "VERDICT spec: CHANGES
+- **P2: \`src/a.ts:175-199\`**
+  - the ticket asks for a ledger entry
+  - write it before returning
+STATUS: DONE" 0
+write_record overbuild DONE "VERDICT: APPROVE
+STATUS: DONE" 0
+start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --spec 2 \
+  --model M --overbuild-model M2 >/dev/null 2>&1 || fail "bulleted spec start exits 0"
+write_record spec DONE "VERDICT spec: CHANGES
+P2 src/a.ts:175 — skips the ledger entry the ticket asks for — write it before returning
+STATUS: DONE" 0
+cp "$T/canned/spec.json" "$T/canned/resumed.json"
+touch "$T/state/capture-resume-prompt"
+collect_rc=0; out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>/dev/null)" || collect_rc=$?
+[ "$collect_rc" = 0 ] || fail "bulleted spec collect exits 0 after the resume: [$out]"
+grep -Fxq 'VERDICT spec: CHANGES' <<<"$out" || fail "bulleted spec collect prints CHANGES"
+grep -Fxq 'P2 src/a.ts:175 — skips the ledger entry the ticket asks for — write it before returning' <<<"$out" || \
+  fail "bulleted spec collect prints the resumed row"
+! grep -q BAD-VERDICT <<<"$out" || fail "bulleted spec resumed with bare rows is not BAD-VERDICT"
+[ "$(cat "$T/state/resumes.log")" = "job-spec" ] || fail "bulleted spec is resumed exactly once"
+grep -Fxq 'watch job-spec-resumed' "$T/state/watch.txt" || fail "collect waits for the resumed spec"
+grep -q 'P1|P2|P3 file:line — defect — fix' "$T/state/resume-prompt.txt" || fail "resume prompt names the bare row shape"
+grep -qi 'do not review again' "$T/state/resume-prompt.txt" || fail "resume prompt asks for no re-review"
+grep -Fxq 'P2 src/a.ts:175 — skips the ledger entry the ticket asks for — write it before returning' "$T/state/comment.md" || \
+  fail "collect posts the resumed spec row"
+! grep -q '^- \*\*P2' "$T/state/comment.md" || fail "collect does not post the bulleted reply"
+[ "$(grep -c '^review-pr: patch-id ' "$T/state/comments.log")" = "1" ] || fail "bulleted spec posts one PR comment"
+
+# --- case: a spec CHANGES still bulleted after its resume is BAD-VERDICT after one resume
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+write_record standards DONE "VERDICT standards: APPROVE
+STATUS: DONE" 0
+write_record spec DONE "VERDICT spec: CHANGES
+- **P2: \`src/a.ts:175-199\`**
+  - write the ledger entry
+STATUS: DONE" 0
+write_record overbuild DONE "VERDICT: APPROVE
+STATUS: DONE" 0
+start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --spec 2 \
+  --model M --overbuild-model M2 >/dev/null 2>&1 || fail "twice-bulleted spec start exits 0"
+cp "$T/canned/spec.json" "$T/canned/resumed.json"
+collect_rc=0; out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>/dev/null)" || collect_rc=$?
+[ "$collect_rc" = 1 ] || fail "twice-bulleted spec collect exits 1: [$out]"
+grep -Fxq 'BAD-VERDICT spec CHANGES without a P1 or P2 finding row' <<<"$out" || fail "twice-bulleted spec is BAD-VERDICT"
+grep -q 'resume: delegate resume job-spec.*review-pr collect job-spec' <<<"$out" || fail "twice-bulleted spec prints the repair step"
+[ "$(cat "$T/state/resumes.log")" = "job-spec" ] || fail "twice-bulleted spec is resumed exactly once"
+collect_rc=0; out="$(bash "$REVIEW" collect job-spec 2>/dev/null)" || collect_rc=$?
+[ "$collect_rc" = 1 ] || fail "twice-bulleted spec re-collect exits 1"
+[ "$(wc -l <"$T/state/resumes.log" | tr -d ' ')" = "1" ] || fail "twice-bulleted spec re-collect does not resume again"
+
+# --- case: an empty spec, then a bulleted reply, then bare rows: one resume of each kind
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+write_record standards DONE "VERDICT standards: APPROVE
+STATUS: DONE" 0
+write_record spec DONE "" 0
+write_record overbuild DONE "VERDICT: APPROVE
+STATUS: DONE" 0
+start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --spec 2 \
+  --model M --overbuild-model M2 >/dev/null 2>&1 || fail "empty-then-bulleted spec start exits 0"
+write_record spec DONE "VERDICT spec: CHANGES
+- **P2: \`src/a.ts:175-199\`**
+  - write the ledger entry
+STATUS: DONE" 0
+cp "$T/canned/spec.json" "$T/canned/resumed-1.json"
+write_record spec DONE "VERDICT spec: CHANGES
+P2 src/a.ts:175 — skips the ledger entry — write it before returning
+STATUS: DONE" 0
+cp "$T/canned/spec.json" "$T/canned/resumed-2.json"
+collect_rc=0; out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>/dev/null)" || collect_rc=$?
+[ "$collect_rc" = 0 ] || fail "empty-then-bulleted spec collect exits 0: [$out]"
+grep -Fxq 'VERDICT spec: CHANGES' <<<"$out" || fail "empty-then-bulleted spec prints CHANGES"
+grep -Fxq 'P2 src/a.ts:175 — skips the ledger entry — write it before returning' <<<"$out" || \
+  fail "empty-then-bulleted spec prints the bare row"
+! grep -q BAD-VERDICT <<<"$out" || fail "empty-then-bulleted spec is not BAD-VERDICT"
+[ "$(tr '\n' ' ' <"$T/state/resumes.log")" = "job-spec job-spec-resumed " ] || \
+  fail "empty-then-bulleted spec gets one empty-message and one formatting resume"
+grep -Fxq 'P2 src/a.ts:175 — skips the ledger entry — write it before returning' "$T/state/comment.md" || \
+  fail "empty-then-bulleted spec posts the bare row"
+
+# --- case: a malformed verdict line is resumed once and the restated verdict is collected
+reset_state
+printf 'ci\tpass\n' >"$T/checks.txt"
+write_record standards DONE "VERDICT standards: APPROVE
+STATUS: DONE" 0
+write_record spec DONE "VERDICT spec: CHANGES:
+P2 src/a.ts:175 — skips the ledger entry — write it before returning
+STATUS: DONE" 0
+write_record overbuild DONE "VERDICT: APPROVE
+STATUS: DONE" 0
+start_review 7 --repo O/N --cwd "$T/clone" --issue 1 --spec 2 \
+  --model M --overbuild-model M2 >/dev/null 2>&1 || fail "malformed verdict spec start exits 0"
+write_record spec DONE "VERDICT spec: CHANGES
+P2 src/a.ts:175 — skips the ledger entry — write it before returning
+STATUS: DONE" 0
+cp "$T/canned/spec.json" "$T/canned/resumed.json"
+collect_rc=0; out="$(bash "$REVIEW" collect job-standards job-spec job-overbuild 2>/dev/null)" || collect_rc=$?
+[ "$collect_rc" = 0 ] || fail "malformed verdict spec collect exits 0 after the resume: [$out]"
+grep -Fxq 'VERDICT spec: CHANGES' <<<"$out" || fail "malformed verdict spec prints the restated verdict"
+! grep -q BAD-VERDICT <<<"$out" || fail "restated malformed verdict is not BAD-VERDICT"
+[ "$(cat "$T/state/resumes.log")" = "job-spec" ] || fail "malformed verdict spec is resumed exactly once"
+! grep -q 'VERDICT spec: CHANGES:' "$T/state/comment.md" || fail "malformed verdict line is not posted"
+
 # --- case: run starts, waits on the started ids, collects; exits 0 on all APPROVE
 reset_state
 printf 'ci\tpass\n' >"$T/checks.txt"
@@ -2013,6 +2132,7 @@ write_record verify DONE "FIX-INCOMPLETE
 STATUS: DONE" 0
 start_review 7 --repo O/N --cwd "$T/clone" --model M \
   --verify "$T/findings.txt" --since "$FAKE_SHA" >/dev/null 2>&1 || fail "rowless incomplete verify start exits 0"
+cp "$T/canned/verify.json" "$T/canned/resumed.json"
 collect_rc=0; out="$(bash "$REVIEW" collect job-verify 2>/dev/null)" || collect_rc=$?
 [ "$collect_rc" = 1 ] || fail "rowless FIX-INCOMPLETE collect exits 1: [$out]"
 grep -Fxq 'BAD-VERDICT verify FIX-INCOMPLETE without a bare P0-P3 finding row' <<<"$out" || \
@@ -2021,6 +2141,7 @@ grep -q 'resume: delegate resume job-verify.*review-pr collect job-verify' <<<"$
   fail "rowless FIX-INCOMPLETE prints the resume line"
 [ ! -e "$T/state/comments.log" ] || fail "rowless FIX-INCOMPLETE posts no PR comment"
 [ -f "$TMPDIR/review-pr/job-verify" ] || fail "rowless FIX-INCOMPLETE keeps state for re-collection"
+[ "$(cat "$T/state/resumes.log")" = "job-verify" ] || fail "rowless FIX-INCOMPLETE is resumed exactly once"
 
 # --- case: a well-formed FIX-INCOMPLETE still posts and collects as before
 reset_state
