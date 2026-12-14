@@ -10,24 +10,44 @@ const watch = atom({ plugin: 'yard-board', key: 'watch' } as const, null as Watc
 const POLL_MS = 30_000
 // Longer bodies are cut, with a marker naming the command for the full text.
 const BODY_MAX = 4000
-const USAGE = 'Usage: /yard-board <role> [last-post-id] [db-path] | /yard-board off'
+const USAGE = 'Usage: /yard-board <role> [last-post-id] [yard.toml-path] | /yard-board off'
 
-// Posts for `role` after `last`: addressed to it, tagging or cc'ing it,
-// replying to one of its posts, or a DECISION to all naming it. Not its own
-// posts, nor yardd's "closed" notes. The same rule as coord/postwait.sh.
-function query(role: string, last: number): string {
-  const r = `'${role}'`
-  return (
-    `select id, sender, kind, substr(body, 1, ${BODY_MAX}) as body, length(body) as len from posts where id > ${last}` +
-    ` and sender != ${r} and not (sender = 'yardd' and kind = 'closed')` +
-    ` and (addressee = ${r} or tags like '%${role}%' or cc like '%${role}%'` +
-    ` or reply_to in (select id from posts where sender = ${r})` +
-    ` or (addressee = 'all' and body like '%DECISION%' and body like '%${role}%'))` +
-    ` order by id`
-  )
+// `yard read --for <role>` already drops the role's own posts and posts for
+// other names, and keeps those addressed to it or to all. Reading through yardd
+// keeps this mod off yard.db. This adds the rest of coord/postwait.sh's rule:
+// not yardd's "closed" notes, and a post to all only when it is a DECISION
+// naming the role. The JSON carries no tags or cc, so those matches are lost.
+function wanted(role: string, p: Post): boolean {
+  if (p.sender === role || (p.sender === 'yardd' && p.kind === 'closed')) return false
+  if (p.addressee !== 'all') return true
+  return p.body.includes('DECISION') && p.body.includes(role)
 }
 
-type Post = { id: number; sender: string; kind: string; body: string; len: number }
+// Runs `yard read` with yard.toml's directory as cwd (its paths are relative).
+// Returns the posts, or the reason it failed.
+async function readPosts($: EngineInterface, yard: Yard, role: string, after: number): Promise<Post[] | string> {
+  const res = await $.process.run(
+    ['sh', '-c', 'cd "$1" && shift && exec "$@"', 'sh', yard.dir, yard.bin, '--config', yard.config, 'read', '--for', role, '--after', String(after), '--json'],
+    { timeoutMs: 20_000 },
+  )
+  if (res.exitCode !== 0) return `yard read exited ${res.exitCode}`
+  try {
+    return JSON.parse(res.stdout) as Post[]
+  } catch {
+    return 'unreadable yard read output'
+  }
+}
+
+type Yard = { bin: string; config: string; dir: string }
+
+// The yard binary and config for a yard.toml path (default the run checkout's).
+async function locate($: EngineInterface, config: string): Promise<Yard> {
+  const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
+  const cfg = config || `${home}/work/yard-run/yard.toml`
+  return { bin: `${home}/work/yard-wt/run-main/yard/target/release/yard`, config: cfg, dir: cfg.slice(0, cfg.lastIndexOf('/')) || '.' }
+}
+
+type Post = { id: number; sender: string; kind: string; addressee: string; body: string }
 
 // Each submitted batch's full text, by the short line the person sees. The
 // prompt.submit hook below moves it into hidden context, so the transcript
@@ -41,26 +61,24 @@ function line(posts: Post[]): string {
 
 // One post: a header naming its sender, then its body, cut at BODY_MAX.
 function format(p: Post): string {
-  const cut = p.len > BODY_MAX ? `\n… (cut at ${BODY_MAX} of ${p.len} chars; full text: yard read --id ${p.id})` : ''
-  return `#${p.id} from ${p.sender} (${p.kind}):\n${p.body}${cut}`
+  const len = p.body.length
+  const cut = len > BODY_MAX ? `\n… (cut at ${BODY_MAX} of ${len} chars; full text: yard read --id ${p.id})` : ''
+  return `#${p.id} from ${p.sender} (${p.kind}):\n${p.body.slice(0, BODY_MAX)}${cut}`
 }
 
 // Starts (or moves) the watch; the reply line for the person or the model.
-async function start($: EngineInterface, role: unknown, after: unknown, dbArg: unknown): Promise<string> {
+async function start($: EngineInterface, role: unknown, after: unknown, configArg: unknown): Promise<string> {
   if (typeof role !== 'string' || !/^[a-z][a-z0-9-]*$/.test(role)) return USAGE
-  let db = typeof dbArg === 'string' && dbArg ? dbArg : ''
-  if (!db) {
-    const home = await $.process.run(['printenv', 'HOME'])
-    db = `${home.stdout.trim()}/work/yard-run/yard.db`
-  }
+  const yard = await locate($, typeof configArg === 'string' ? configArg : '')
   let last = Number(after)
   if (after === undefined || after === null || after === '') {
-    const top = await $.process.run(['sqlite3', db, 'select coalesce(max(id), 0) from posts'])
-    if (top.exitCode !== 0) return `yard-board: cannot read ${db}`
-    last = Number(top.stdout.trim())
+    // The newest post id: every post, as seen by "all".
+    const all = await readPosts($, yard, 'all', 0)
+    if (typeof all === 'string') return `yard-board: ${all}`
+    last = Math.max(0, ...all.map(p => p.id))
   }
   if (!Number.isInteger(last) || last < 0) return USAGE
-  await update($, watch, () => ({ role, db, last }))
+  await update($, watch, () => ({ role, config: yard.config, last }))
   $.ui.status(`yard-board: ${role} after ${last}`)
   return `yard-board: watching for posts to ${role} after ${last}, every ${POLL_MS / 1000}s. Each new batch arrives as a prompt; no need to rerun a waiter.`
 }
@@ -86,25 +104,19 @@ export const register: Register = on => {
       if (!w) return
       busy = true
       try {
-        const res = await $.process.run(['sqlite3', '-json', w.db, query(w.role, w.last)], {
-          timeoutMs: 20_000,
-        })
-        if (res.exitCode !== 0) {
-          $.ui.status(`yard-board: sqlite3 exited ${res.exitCode}`)
+        const yard = await locate($, w.config)
+        const got = await readPosts($, yard, w.role, w.last)
+        if (typeof got === 'string') {
+          $.ui.status(`yard-board: ${got}`)
           return
         }
-        // sqlite3 -json prints nothing for no rows, else one JSON array.
-        const out = res.stdout.trim()
-        if (!out) return
-        let posts: Post[]
-        try {
-          posts = JSON.parse(out) as Post[]
-        } catch {
-          $.ui.status('yard-board: unreadable sqlite3 output')
+        const posts = got.filter(p => wanted(w.role, p))
+        // Filtered-out posts still move the mark, so they are not read again.
+        const top = Math.max(w.last, ...got.map(p => p.id))
+        if (posts.length === 0) {
+          if (top > w.last) await update($, watch, cur => (cur ? { ...cur, last: top } : cur))
           return
         }
-        if (posts.length === 0) return
-        const top = Math.max(w.last, ...posts.map(p => p.id))
         // Move the mark before submitting, so a busy session never queues
         // the same posts twice.
         await update($, watch, cur => (cur ? { ...cur, last: top } : cur))
@@ -131,7 +143,7 @@ export const register: Register = on => {
         properties: {
           role: { type: 'string', description: 'Board name of this session\'s role, e.g. coordinator, design; or "off"' },
           after: { type: 'integer', description: 'Last post id already read' },
-          db: { type: 'string', description: 'Path to yard.db; default ~/work/yard-run/yard.db' },
+          config: { type: 'string', description: 'Path to yard.toml; default ~/work/yard-run/yard.toml' },
         },
         required: ['role'],
       },
@@ -160,6 +172,6 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__yard-board__watch' }, async ($, e) => {
     const a = e as unknown as Record<string, unknown>
     if (a.role === 'off') return { result: await stop($) }
-    return { result: await start($, a.role, a.after, a.db) }
+    return { result: await start($, a.role, a.after, a.config) }
   })
 }
