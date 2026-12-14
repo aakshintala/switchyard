@@ -3029,9 +3029,9 @@ fi
 DELEGATE_BOX_STUB
 chmod +x "$HOST_BIN"/* "$DEFAULT_HOME/.local/bin/delegate"
 (
-  export HOME="$DEFAULT_HOME" PATH="$HOST_BIN:$PATH" FW_BOX_HOST=roundhouse-7010-plus-1.local
+  export HOME="$DEFAULT_HOME" PATH="$HOST_BIN:$PATH" FW_BOX_HOST=roundhouse-1.local
   unset FW_RUN FW_SSH
-  export TEST_HOSTNAME=roundhouse-7010-plus-1.other TEST_HOSTNAME_SHORT=roundhouse-7010-plus-1
+  export TEST_HOSTNAME=roundhouse-1.other TEST_HOSTNAME_SHORT=roundhouse-1
   run_fg 88 --paths docs/tui.md --dry --host box
   assert_rc 0 'box host probe succeeds locally'
   [ -s "$T/local-probe.log" ] || fail 'box host executes the one-round-trip probe locally'
@@ -3039,17 +3039,17 @@ chmod +x "$HOST_BIN"/* "$DEFAULT_HOME/.local/bin/delegate"
   [ ! -s "$T/host-ssh.log" ] || fail 'box host does not call ssh'
 ) || exit 1
 (
-  export HOME="$DEFAULT_HOME" PATH="$HOST_BIN:$PATH" FW_BOX_HOST=roundhouse-7010-plus-1.local
+  export HOME="$DEFAULT_HOME" PATH="$HOST_BIN:$PATH" FW_BOX_HOST=roundhouse-1.local
   unset FW_RUN FW_SSH
   export TEST_HOSTNAME=elsewhere.local
   rm -f "$T/local-delegate-count" "$T/local-probe.log" "$T/host-ssh.log"
   run_fg 88 --paths docs/tui.md --dry
   assert_rc 0 'off-box probe succeeds over ssh'
   [ ! -s "$T/local-probe.log" ] || fail 'off-box does not execute the probe locally'
-  [ "$(head -n 1 "$T/host-ssh.log")" = roundhouse-7010-plus-1.local ] || fail 'off-box ssh targets FW_BOX_HOST'
+  [ "$(head -n 1 "$T/host-ssh.log")" = roundhouse-1.local ] || fail 'off-box ssh targets FW_BOX_HOST'
 ) || exit 1
 (
-  export HOME="$DEFAULT_HOME" PATH="$HOST_BIN:$PATH" FW_BOX_HOST=roundhouse-7010-plus-1.local
+  export HOME="$DEFAULT_HOME" PATH="$HOST_BIN:$PATH" FW_BOX_HOST=roundhouse-1.local
   unset FW_RUN FW_SSH
   export TEST_HOSTNAME=elsewhere.local
   bash "$FG" --require 9876 --phase plan >"$T/default-run.out" 2>"$T/default-run.err"

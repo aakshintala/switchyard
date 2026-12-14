@@ -25,7 +25,7 @@ quota_cmd=${LANE_MODEL_QUOTA:-$script_dir/quota}
 delegate_cmd=${LANE_MODEL_DELEGATE:-${FW_DELEGATE:-$HOME/.local/bin/delegate}}
 claude_cmd=${LANE_MODEL_CLAUDE:-${FW_CLAUDE:-claude}}
 run_dir=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
-host=${FW_BOX_HOST:-roundhouse-7010-plus-1.local}
+host=${FW_BOX_HOST:-roundhouse-1.local}
 FW_LOCAL_BOX=${FW_LOCAL_BOX:-}
 if [ -z "$FW_LOCAL_BOX" ]; then
   FW_LOCAL_BOX=0

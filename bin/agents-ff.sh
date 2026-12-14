@@ -43,7 +43,7 @@ if [ -z "${BOX_SSH:-}" ] && [ "$(uname -s)" != Darwin ]; then
 fi
 
 agents=${FW_AGENTS_DIR:-$HOME/.agents}
-host=${FW_BOX_HOST:-roundhouse-7010-plus-1.local}
+host=${FW_BOX_HOST:-roundhouse-1.local}
 ssh=${BOX_SSH:-ssh}
 
 warn() {

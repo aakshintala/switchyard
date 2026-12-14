@@ -301,7 +301,7 @@ new_box_run() {
 box_line() { # ticket session
   printf '2026-01-01T00:00:00Z\t%s\tbox\t%s\t-\n' "$1" "$2" >>"$box_run/roster"
 }
-host=roundhouse-7010-plus-1.local
+host=roundhouse-1.local
 
 # A ticket with no split keeps its one delivery to lane-inbox/<n>, with the
 # same output as before: no per-lane header, and the ticket's report stamped.

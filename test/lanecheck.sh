@@ -2068,7 +2068,7 @@ held docs/4271-needs-plan-label docs/agents/triage-labels.md
 out=$(FW_RUN=$r FW_LOCAL_BOX=1 FW_FILE_CLAIM=$T/stub/file-claim \
   FC_LOG=$T/fclog FC_HELD=$T/fcheld bash "$BIN/lanecheck" done 4271 2>&1)
 if printf '%s' "$out" | grep -Fq "PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane docs/4271-needs-plan-label" \
-   && ! printf '%s' "$out" | grep -q 'ssh roundhouse-7010-plus-1.local' \
+   && ! printf '%s' "$out" | grep -q 'ssh roundhouse-1.local' \
    && ! grep -qx 'docs/4271-needs-plan-label' "$T/fclog"; then
   ok local-box-claim-remedy-does-not-ssh-to-itself
 else

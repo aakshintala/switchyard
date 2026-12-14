@@ -35,7 +35,7 @@ boxssh=${BOX_SSH:-}
 if [ -z "$boxssh" ]; then
   if [ "$(uname -s)" = Darwin ]; then boxssh=ssh; else boxssh=$script_dir/box-local.sh; fi
 fi
-host=${FW_BOX_HOST:-roundhouse-7010-plus-1.local}
+host=${FW_BOX_HOST:-roundhouse-1.local}
 mac=${FW_MAC_HOME:-$HOME}
 box=$(fw_box_home)
 if fw_box_is_local; then box=$HOME; fi
