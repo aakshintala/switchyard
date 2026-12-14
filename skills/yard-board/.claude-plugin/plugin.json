@@ -1,1 +1,0 @@
-{ "name": "yard-board", "version": "0.1.0", "description": "Wakes the session when a yard board post for this session's role arrives", "types": "./types/index.d.ts" }
