@@ -1,4 +1,4 @@
-export type Watch = { role: string; db: string; last: number } | null
+export type Watch = { role: string; config: string; last: number } | null
 
 declare module 'claude-code' {
   interface PluginState {
