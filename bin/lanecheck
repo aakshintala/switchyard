@@ -1409,10 +1409,9 @@ while IFS=$'\t' read -r t h s; do
   k=$(fw_session_split "$t" "$h" "$s")
   [ -z "$k" ] || printf '%s\t%s\t%s\n' "$t" "$s" "$t-$k" >>"$tmp/lane-keys.tsv"
 done < <(awk -F'\t' '$3 == "box" && $2 != "" { print $2 "\t" $3 "\t" $4 }' "$roster")
-inbox_dirs=()
-while IFS= read -r t; do
-  if [ "$FW_LOCAL_BOX" = 1 ]; then inbox_dirs+=("$HOME/lane-inbox/$t"); else inbox_dirs+=("~/lane-inbox/$t"); fi
-done < <(python3 -I - "$roster" "$retired" "$tmp/lane-keys.tsv" "$tmp/roster-retirement.py" <<'PY' | sort -u
+# The program goes to a file first: bash 5.3 fails to reparse a heredoc inside
+# <(...) here at run time ("bad substitution: no closing `)'"), skipping the check.
+cat >"$tmp/live-lanes.py" <<'PY'
 import sys
 roster, retired, keys, helper = sys.argv[1:]
 exec(compile(open(helper).read(), helper, "exec"), globals())
@@ -1437,7 +1436,10 @@ for (n, sess), (ts, host, jid) in entries.items():
     if (n, sess) in split:
         print(split[(n, sess)])
 PY
-)
+inbox_dirs=()
+while IFS= read -r t; do
+  if [ "$FW_LOCAL_BOX" = 1 ]; then inbox_dirs+=("$HOME/lane-inbox/$t"); else inbox_dirs+=("~/lane-inbox/$t"); fi
+done < <(python3 -I "$tmp/live-lanes.py" "$roster" "$retired" "$tmp/lane-keys.tsv" "$tmp/roster-retirement.py" | sort -u)
 if [ "${#inbox_dirs[@]}" -gt 0 ]; then
   if [ "$FW_LOCAL_BOX" = 1 ]; then
     "${FW_INBOX_WATCHERS:-$HOME/.agents/bin/inbox-watchers}" "${inbox_dirs[@]}" >"$tmp/inbox.txt" 2>/dev/null
