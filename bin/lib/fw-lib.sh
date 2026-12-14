@@ -23,7 +23,7 @@ _fw_fence_grant() { printf '%s' "${FW_FENCE_GRANT:-$_FW_BIN_DIR/fence-grant}"; }
 _fw_box_local() { printf '%s' "${FW_BOX_LOCAL:-$_FW_BIN_DIR/box-local.sh}"; }
 
 _fw_run() { ticket_states_shared_run_dir "${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}"; }
-_fw_box_host() { printf '%s' "${FW_BOX_HOST:-roundhouse-7010-plus-1.local}"; }
+_fw_box_host() { printf '%s' "${FW_BOX_HOST:-roundhouse-1.local}"; }
 
 # Use SSH from the Mac, and the local shim when the flywheel itself runs on
 # the Linux box. Explicit overrides keep tests and alternate hosts hermetic.

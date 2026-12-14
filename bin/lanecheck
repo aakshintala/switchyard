@@ -54,7 +54,7 @@ run_claude_agents() {
   return "$status"
 }
 R=${FW_RUN:-${RUN_DIR:-$HOME/work/fiber-worktrees/flywheel/run}}
-BOX=${FW_BOX_HOST:-roundhouse-7010-plus-1.local}
+BOX=${FW_BOX_HOST:-roundhouse-1.local}
 FW_LOCAL_BOX=${FW_LOCAL_BOX:-}
 if [ -z "$FW_LOCAL_BOX" ]; then
   FW_LOCAL_BOX=0
@@ -1200,7 +1200,7 @@ PY
       if [ "$FW_LOCAL_BOX" = 1 ]; then
         echo "  PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}"
       else
-        echo "  ssh roundhouse-7010-plus-1.local 'PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}'"
+        echo "  ssh roundhouse-1.local 'PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}'"
       fi
     done
     for h in $(printf '%s\n' "$claims" |
@@ -1241,7 +1241,7 @@ except (OSError, subprocess.TimeoutExpired, ValueError):
       if [ "$FW_LOCAL_BOX" = 1 ]; then
         echo "  PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}"
       else
-        echo "  ssh roundhouse-7010-plus-1.local 'PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}'"
+        echo "  ssh roundhouse-1.local 'PATH=\$HOME/.agents/bin:\$PATH file-claim release --lane $h --repo ${FW_REPO:-aakshintala/fiber}'"
       fi
     done
     # The live-session guard above skips this path until the ticket's final

@@ -67,7 +67,7 @@ fi
 # shellcheck disable=SC1091
 . "$self_dir/lib/gh-rate.sh"
 _fw_run() { ticket_states_run_dir; }
-_fw_box_host() { printf '%s' "${FW_BOX_HOST:-roundhouse-7010-plus-1.local}"; }
+_fw_box_host() { printf '%s' "${FW_BOX_HOST:-roundhouse-1.local}"; }
 _fw_is_box() {
   local box_host box_short host_full host_short
   box_host=$(_fw_box_host)

@@ -478,7 +478,7 @@ deliver_lane() {
             return 3
             ;;
         ''|box|muse)
-            host=roundhouse-7010-plus-1.local
+            host=roundhouse-1.local
             ;;
         *)
             host="${INBOX_HOST:-$lanehost}"

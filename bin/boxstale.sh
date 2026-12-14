@@ -33,7 +33,7 @@ ssh=${BOX_SSH:-}
 if [ -z "$ssh" ]; then
   if [ "$(uname -s)" = Darwin ]; then ssh=ssh; else ssh=$script_dir/box-local.sh; fi
 fi
-host=${BOX_HOST:-roundhouse-7010-plus-1.local}
+host=${BOX_HOST:-roundhouse-1.local}
 # On the Linux box the local checkout is the only ~/.agents; there is no remote
 # copy to compare. An explicit BOX_SSH still enables the remote check in tests.
 if [ -z "${BOX_SSH:-}" ] && [ "$(uname -s)" != Darwin ]; then

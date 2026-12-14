@@ -31,7 +31,7 @@ if [ -z "${BOX_SSH:-}" ] && [ "$(uname -s)" != Darwin ]; then
   exit 0
 fi
 ssh=${BOX_SSH:-ssh}
-host=${FW_BOX_HOST:-roundhouse-7010-plus-1.local}
+host=${FW_BOX_HOST:-roundhouse-1.local}
 mac=${FW_MAC_HOME:-$HOME}; box=$(fw_box_home)
 run=${FW_RUN:-${RUN_DIR:-$mac/work/fiber-worktrees/flywheel/run}}
 run=$(ticket_states_shared_run_dir "$run")
