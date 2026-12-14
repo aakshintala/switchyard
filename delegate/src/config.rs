@@ -473,10 +473,9 @@ mod tests {
             "claude-haiku-5-5",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
-            "opencode-go/muse-spark-1.3-contributor",
-            "fiber/opencode-go/muse-spark-1.3-contributor",
-            // #2441: prepaid until 2026-12-22, then removed.
-            "muse/muse-spark-1.3-contributor",
+            // DECISION-2365-5: the review default and its fallback.
+            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/glm-5.3-flash",
         ]
         .into_iter()
         .collect();
@@ -496,8 +495,11 @@ mod tests {
             "composer-2.5",
             "grok-4.7-high",
             "grok-4.7-xhigh",
-            "opencode-go/glm-5.3-flash",
-            "opencode-go/deepseek-v4.1-flash",
+            // Muse Spark is deprecated on 2026-12-16; the rows stay for the
+            // muse backend code, outside the pool.
+            "opencode-go/muse-spark-1.3-contributor",
+            "fiber/opencode-go/muse-spark-1.3-contributor",
+            "muse/muse-spark-1.3-contributor",
             "codex/gpt-6.1-terra",
             "fiber/codex/gpt-6.1-sol",
             "openai/gpt-6.1-terra",
@@ -690,13 +692,13 @@ mod tests {
             assert_eq!(models[id].tiers, tiers, "{id}");
         }
         assert!(models["claude-fable-5-1"].tiers.is_empty());
-        // #2441: the prepaid Muse subscription is back in the pool through the
-        // muse CLI until 2026-12-22; this row and its pin go away after that.
+        // DECISION-2365-5: Muse Spark is deprecated on 2026-12-16, so the muse
+        // row stays for the backend code but is out of the allowed pool.
         let muse_rows: Vec<_> = models.keys().filter(|id| id.starts_with("muse/")).collect();
         assert_eq!(muse_rows, vec!["muse/muse-spark-1.3-contributor"]);
         let muse = &models["muse/muse-spark-1.3-contributor"];
         assert_eq!(muse.backend, "muse");
-        assert!(muse.allowed);
+        assert!(!muse.allowed);
         assert_eq!(muse.tiers, vec!["standard", "strong"]);
         assert_eq!(
             (

@@ -72,8 +72,6 @@ export DELEGATE_JSON="$T/delegate.json" CLAUDE_JSON="$T/claude.json"
 export BOX_DELEGATE_JSON="$T/box-delegate.json" BOX_CLAUDE_JSON="$T/box-claude.json"
 export DELEGATE_FAIL=0 CLAUDE_FAIL=0 QUOTA_FAIL=0
 export BOX_DELEGATE_FAIL=0 BOX_CLAUDE_FAIL=0
-# Cases before the Muse block run on the cutoff day, when fiber/muse is out.
-export LANE_MODEL_TODAY=2026-12-22
 : >"$T/run/roster"
 : >"$T/run/roster-done"
 printf '{"ok":true,"sessions":[]}\n' >"$T/delegate.json"
@@ -92,7 +90,8 @@ run_pick() {
 }
 
 # Highest score wins, with the haiku candidate held back by the >20% floor.
-# Muse has the most headroom but, from the 2026-12-22 cutoff, no muse/* model is a candidate.
+# OpenCode Go and Muse have the most headroom, but Muse Spark is deprecated
+# (DECISION-2365-5), so neither yields a candidate.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
@@ -103,52 +102,60 @@ cat >"$T/quota.json" <<'JSON'
 JSON
 run_pick
 [ "$RC" -eq 0 ] || fail "highest score exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "highest score chose [$OUT]"
-case "$OUT" in muse/*) fail "muse provider yielded a muse model: $OUT";; esac
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "highest score chose [$OUT]"
+case "$OUT" in *muse-spark*|muse/*|*opencode-go*) fail "deprecated model emitted: $OUT";; esac
 [ -z "$ERR" ] || fail "normal pick wrote stderr: $ERR"
 
-# Load counts only live delegate sessions represented in the roster. Two
-# OpenCode Go sessions divide its score by three; an unrostered session is ignored.
+# Load counts only live delegate sessions represented in the roster.
+# Unrostered and dead sessions add nothing, so Luna (20) beats Haiku (8).
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":90}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":8}]}
 ]}
 JSON
-printf '2026-11-13T00:00:00Z\t172\tmuse\tfiber-172-build\topencode-session-1\n2026-11-13T00:00:01Z\t173\tmuse\tfiber-173-build\topencode-session-2\n' >"$T/run/roster"
+printf '2026-11-13T00:00:00Z\t172\tmuse\tfiber-172-build\tcodex-session-1\n2026-11-13T00:00:01Z\t173\tmuse\tfiber-173-build\tcodex-session-2\n' >"$T/run/roster"
 cat >"$T/delegate.json" <<'JSON'
 {"ok":true,"sessions":[
-  {"id":"opencode-session-1","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"},
-  {"id":"opencode-session-2","status":"idle","model":"fiber/opencode-go/muse-spark-1.3-contributor"},
   {"id":"unrostered-codex","status":"running","model":"fiber/codex/gpt-6-luna:medium"},
-  {"id":"dead-opencode","status":"dead","model":"fiber/opencode-go/muse-spark-1.3-contributor"}
+  {"id":"dead-codex","status":"dead","model":"fiber/codex/gpt-6-luna:medium"}
+]}
+JSON
+run_pick
+[ "$RC" -eq 0 ] || fail "unrostered load exit $RC: $ERR"
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "unrostered or dead session counted: [$OUT]"
+# Two rostered live sessions, one on the pi route, divide Luna's score by three.
+cat >"$T/delegate.json" <<'JSON'
+{"ok":true,"sessions":[
+  {"id":"codex-session-1","status":"running","model":"fiber/codex/gpt-6-luna:medium"},
+  {"id":"codex-session-2","status":"idle","model":"openai/gpt-6-luna:medium"},
+  {"id":"unrostered-codex","status":"running","model":"fiber/codex/gpt-6-luna:medium"},
+  {"id":"dead-codex","status":"dead","model":"fiber/codex/gpt-6-luna:medium"}
 ]}
 JSON
 run_pick
 [ "$RC" -eq 0 ] || fail "load pick exit $RC: $ERR"
-[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "load did not pull OpenCode Go down: [$OUT]"
+[ "$OUT" = 'claude-haiku-5-5 boxlaunch' ] || fail "load did not pull Luna down: [$OUT]"
 
 # Box-only delegate sessions contribute load and can pull that model down.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":60}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":90}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":15}]}
 ]}
 JSON
-printf '2026-11-13T00:00:00Z\t176\tmuse\tfiber-176-build\tbox-opencode-1\n' >"$T/run/roster"
+printf '2026-11-13T00:00:00Z\t176\tmuse\tfiber-176-build\tbox-codex-1\n' >"$T/run/roster"
 printf '{"sessions":[]}\n' >"$T/delegate.json"
-printf '{"sessions":[{"id":"box-opencode-1","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"}]}\n' >"$T/box-delegate.json"
+printf '{"sessions":[{"id":"box-codex-1","status":"running","model":"fiber/codex/gpt-6-luna:medium"}]}\n' >"$T/box-delegate.json"
 run_pick
 [ "$RC" -eq 0 ] || fail "box-only load exit $RC: $ERR"
-[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "box-only load did not pull model down: [$OUT]"
+[ "$OUT" = 'claude-haiku-5-5 boxlaunch' ] || fail "box-only load did not pull model down: [$OUT]"
+printf '{"sessions":[]}\n' >"$T/box-delegate.json"
 
 # Box Claude agents are roster-matched and lower the Haiku score.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"healthy","quotas":[{"percentRemaining":19}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":15}]},
   {"id":"claude","status":"healthy","quotas":[{"percentRemaining":20}]}
 ]}
 JSON
@@ -158,40 +165,42 @@ printf '{"agents":[{"id":"box-claude-1","name":"fiber-179-build","status":"busy"
 run_pick
 [ "$RC" -eq 0 ] || fail "box Claude load exit $RC: $ERR"
 [ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "box Claude load did not lower Haiku score: [$OUT]"
+printf '[]\n' >"$T/box-claude.json"
 
-# A session visible on both hosts is counted once, not twice.
+# A session visible on both hosts is counted once, not twice: Luna scores
+# 20/2 = 10 against Haiku's 8, where a double count would give 6.7.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":40}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":90}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":8}]}
 ]}
 JSON
 printf '2026-11-13T00:00:00Z\t177\tmuse\tfiber-177-build\tshared-session\n' >"$T/run/roster"
-printf '{"sessions":[{"id":"shared-session","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"}]}\n' >"$T/delegate.json"
-printf '{"sessions":[{"id":"shared-session","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"}]}\n' >"$T/box-delegate.json"
+printf '{"sessions":[{"id":"shared-session","status":"running","model":"fiber/codex/gpt-6-luna:medium"}]}\n' >"$T/delegate.json"
+printf '{"sessions":[{"id":"shared-session","status":"running","model":"fiber/codex/gpt-6-luna:medium"}]}\n' >"$T/box-delegate.json"
 run_pick
 [ "$RC" -eq 0 ] || fail "deduplicated load exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "duplicate session counted twice: [$OUT]"
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "duplicate session counted twice: [$OUT]"
+printf '{"sessions":[]}\n' >"$T/box-delegate.json"
 
 # A roster lane retired by a ticket-scoped roster-done entry no longer adds load.
-printf '2026-11-13T00:00:00Z\t174\tmuse\tfiber-174-build\topencode-retired-id\n' >"$T/run/roster"
+printf '2026-11-13T00:00:00Z\t174\tmuse\tfiber-174-build\tcodex-retired-id\n' >"$T/run/roster"
 printf '2026-11-13T00:00:01Z\t174\n' >"$T/run/roster-done"
-printf '{"sessions":[{"id":"opencode-retired-id","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"}]}\n' >"$T/delegate.json"
+printf '{"sessions":[{"id":"codex-retired-id","status":"running","model":"fiber/codex/gpt-6-luna:medium"}]}\n' >"$T/delegate.json"
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":60}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":90}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":15}]}
 ]}
 JSON
 run_pick
 [ "$RC" -eq 0 ] || fail "retired roster exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "retired session still counted: [$OUT]"
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "retired session still counted: [$OUT]"
 
 # Critical and depleted providers are skipped even with abundant percentage.
 : >"$T/run/roster"
 : >"$T/run/roster-done"
+printf '{"ok":true,"sessions":[]}\n' >"$T/delegate.json"
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"critical","quotas":[{"percentRemaining":100}]},
@@ -207,15 +216,13 @@ run_pick
 # Haiku is excluded when any usable non-Claude provider has more than 20%.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":21}]},
-  {"id":"muse","status":"healthy","quotas":[{"percentRemaining":100}]},
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":21}]},
   {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
 ]}
 JSON
 run_pick
 [ "$RC" -eq 0 ] || fail "haiku-above-floor exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "haiku was not excluded above floor: [$OUT]"
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "haiku was not excluded above floor: [$OUT]"
 
 # If no other usable provider exceeds 20%, haiku competes on score and wins
 # with the highest one.
@@ -235,8 +242,6 @@ run_pick
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":15}]},
-  {"id":"muse","status":"healthy","quotas":[{"percentRemaining":18}]},
   {"id":"claude","status":"healthy","quotas":[{"percentRemaining":10}]}
 ]}
 JSON
@@ -249,8 +254,6 @@ cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"healthy","quotas":[{"percentRemaining":99}]},
   {"id":"cursor","status":"healthy","quotas":[{"percentRemaining":100}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":35}]},
-  {"id":"muse","status":"healthy","quotas":[{"percentRemaining":45}]},
   {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
 ]}
 JSON
@@ -263,8 +266,8 @@ case "$OUT" in codex/*|cursor/*) fail "forbidden model emitted: $OUT";; esac
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
   {"id":"codex","status":"critical","quotas":[{"percentRemaining":90}]},
-  {"id":"opencode-go","status":"healthy","unavailable":"feed unavailable","quotas":[{"percentRemaining":90}]},
-  {"id":"muse","status":"depleted","quotas":[{"percentRemaining":90}]}
+  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":90}]},
+  {"id":"muse","status":"healthy","quotas":[{"percentRemaining":90}]}
 ]}
 JSON
 run_pick
@@ -275,17 +278,16 @@ case "$ERR" in *'lane-model: no usable candidates'*) ;; *) fail "no-usable error
 # A failed box delegate probe warns on stderr, keeps the Mac load, and still picks.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":60}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":90}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":15}]}
 ]}
 JSON
-printf '2026-11-13T00:00:00Z\t178\tmuse\tfiber-178-build\tmac-opencode-id\n' >"$T/run/roster"
-printf '{"sessions":[{"id":"mac-opencode-id","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"}]}\n' >"$T/delegate.json"
+printf '2026-11-13T00:00:00Z\t178\tmuse\tfiber-178-build\tmac-codex-id\n' >"$T/run/roster"
+printf '{"sessions":[{"id":"mac-codex-id","status":"running","model":"fiber/codex/gpt-6-luna:medium"}]}\n' >"$T/delegate.json"
 printf '{"sessions":[]}\n' >"$T/box-delegate.json"
 BOX_DELEGATE_FAIL=1 run_pick
 [ "$RC" -eq 0 ] || fail "box probe failure exit $RC: $ERR"
-[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "box failure discarded Mac load: [$OUT]"
+[ "$OUT" = 'claude-haiku-5-5 boxlaunch' ] || fail "box failure discarded Mac load: [$OUT]"
 grep -q 'warning: box delegate probe failed; using Mac-only load' "$T/err" || fail "box failure warning missing: $ERR"
 
 # A box probe that exits 0 but prints non-JSON (an ssh banner) also warns
@@ -293,7 +295,7 @@ grep -q 'warning: box delegate probe failed; using Mac-only load' "$T/err" || fa
 printf 'Welcome banner\n{"sessions":[]}\n' >"$T/box-delegate.json"
 run_pick
 [ "$RC" -eq 0 ] || fail "box non-JSON exit $RC: $ERR"
-[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "box non-JSON discarded Mac load: [$OUT]"
+[ "$OUT" = 'claude-haiku-5-5 boxlaunch' ] || fail "box non-JSON discarded Mac load: [$OUT]"
 grep -q 'warning: box delegate JSON unavailable; using Mac-only load' "$T/err" || fail "box non-JSON warning missing: $ERR"
 printf '{"sessions":[]}\n' >"$T/box-delegate.json"
 
@@ -301,20 +303,21 @@ printf '{"sessions":[]}\n' >"$T/box-delegate.json"
 # load and score to stderr. Failed local probes mean zero local load and are called out.
 cat >"$T/quota.json" <<'JSON'
 {"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":65}]},
+  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":20}]},
   {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":80}]},
   {"id":"muse","status":"healthy","quotas":[{"percentRemaining":100}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
+  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":15}]}
 ]}
 JSON
 printf '2026-11-13T00:00:00Z\t175\tmuse\tfiber-175-build\tprobe-failed-id\n' >"$T/run/roster"
-printf '{"sessions":[{"id":"probe-failed-id","status":"running","model":"fiber/opencode-go/muse-spark-1.3-contributor"}]}\n' >"$T/delegate.json"
+printf '{"sessions":[{"id":"probe-failed-id","status":"running","model":"fiber/codex/gpt-6-luna:medium"}]}\n' >"$T/delegate.json"
 DELEGATE_FAIL=1 CLAUDE_FAIL=1 run_pick --explain
 [ "$RC" -eq 0 ] || fail "explain exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "failed probe was not zero load: [$OUT]"
+[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "failed probe was not zero load: [$OUT]"
 [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "explain stdout was not one line"
-[ "$(grep -c '^lane-model: candidate ' "$T/err")" -eq 3 ] || fail "explain did not report all candidates: $ERR"
-grep -q 'provider=opencode-go headroom=80% live lanes=0 score=80' "$T/err" || fail "explain lacks quota/load/score: $ERR"
+[ "$(grep -c '^lane-model: candidate ' "$T/err")" -eq 2 ] || fail "explain did not report all candidates: $ERR"
+grep -q 'provider=codex headroom=20% live lanes=0 score=20' "$T/err" || fail "explain lacks quota/load/score: $ERR"
+if grep -q 'muse-spark\|provider=opencode-go\|provider=muse' "$T/err"; then fail "explain lists a deprecated candidate: $ERR"; fi
 grep -q 'delegate probe failed; load treated as 0' "$T/err" || fail "explain omitted delegate probe failure: $ERR"
 grep -q 'claude probe failed; load treated as 0' "$T/err" || fail "explain omitted Claude probe failure: $ERR"
 
@@ -330,56 +333,5 @@ QUOTA_FAIL=1 run_pick --explain
 [ "$RC" -eq 2 ] || fail "failed quota exit $RC, want 2"
 [ -z "$OUT" ] || fail "failed quota printed stdout: [$OUT]"
 case "$ERR" in *'quota command failed'*) ;; *) fail "failed quota message unclear: $ERR";; esac
-
-# muse/muse-spark-1.3-contributor is a candidate only before 2026-12-22 (UTC), and
-# needs no quota reading: bin/quota has no Muse line.
-mkdir -p "$T/run"
-: >"$T/run/roster"
-printf '{"ok":true,"sessions":[]}\n' >"$T/delegate.json"
-cat >"$T/quota.json" <<'JSON'
-{"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
-  {"id":"opencode-go","status":"healthy","quotas":[{"percentRemaining":80}]},
-  {"id":"claude","status":"healthy","quotas":[{"percentRemaining":100}]}
-]}
-JSON
-LANE_MODEL_TODAY=2026-12-21 run_pick --explain
-[ "$RC" -eq 0 ] || fail "muse before cutoff exit $RC: $ERR"
-[ "$OUT" = 'muse/muse-spark-1.3-contributor muselaunch' ] || fail "muse not picked before cutoff: [$OUT]"
-grep -q 'model=muse/muse-spark-1.3-contributor provider=muse headroom=100% live lanes=0 score=100' "$T/err" \
-  || fail "muse explain line missing before cutoff: $ERR"
-
-LANE_MODEL_TODAY=2026-12-22 run_pick --explain
-[ "$RC" -eq 0 ] || fail "muse on cutoff exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "cutoff pick: [$OUT]"
-if grep -q 'model=muse/' "$T/err"; then fail "muse still a candidate on cutoff: $ERR"; fi
-
-# Live Muse lanes divide its assumed headroom like any other candidate.
-printf '2026-12-06T00:00:00Z\t180\tmuse\tfiber-180-build\tmuse-1\n' >"$T/run/roster"
-printf '{"sessions":[{"id":"muse-1","status":"running","model":"muse/muse-spark-1.3-contributor"}]}\n' >"$T/delegate.json"
-LANE_MODEL_TODAY=2026-12-21 run_pick
-[ "$RC" -eq 0 ] || fail "muse load exit $RC: $ERR"
-[ "$OUT" = 'fiber/opencode-go/muse-spark-1.3-contributor muselaunch' ] || fail "muse load ignored: [$OUT]"
-
-# A failed quota command leaves Muse usable before the cutoff only.
-: >"$T/run/roster"
-QUOTA_FAIL=1 LANE_MODEL_TODAY=2026-12-21 run_pick
-[ "$RC" -eq 0 ] || fail "muse with failed quota exit $RC: $ERR"
-[ "$OUT" = 'muse/muse-spark-1.3-contributor muselaunch' ] || fail "muse with failed quota: [$OUT]"
-QUOTA_FAIL=1 LANE_MODEL_TODAY=2026-12-22 run_pick
-[ "$RC" -eq 2 ] || fail "failed quota on cutoff exit $RC, want 2"
-
-# A Muse row that reports depleted still excludes it.
-cat >"$T/quota.json" <<'JSON'
-{"providers":[
-  {"id":"codex","status":"healthy","quotas":[{"percentRemaining":70}]},
-  {"id":"muse","status":"depleted","quotas":[]}
-]}
-JSON
-LANE_MODEL_TODAY=2026-12-21 run_pick
-[ "$OUT" = 'fiber/codex/gpt-6-luna:medium muselaunch' ] || fail "depleted muse picked: [$OUT]"
-
-LANE_MODEL_TODAY=not-a-date run_pick
-[ "$RC" -eq 2 ] || fail "bad LANE_MODEL_TODAY exit $RC, want 2"
 
 echo 'lane-model: ok'
