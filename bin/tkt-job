@@ -1009,13 +1009,13 @@ $digest"
           # #2190: tkt-fix's chain_owned walk needs this slot to recover the unpushed commits.
           digest="hint: this job has finished with commits not on the PR head; keep job.$slot. Recover them with: tkt-fix $state --verify.
 $digest"
+        elif [ -n "$(jq -r '.resume.sessionId // ""' "$record" 2>/dev/null || true)" ]; then
+          # A finished job with a session continues by resume; clearing its
+          # slot, by hand or as collected, would throw that session away.
+          digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve. Continue it with: $(resume_hint "$jobid"); start a fresh job only when the session is not worth keeping.
+$digest"
         elif job_slot_clear_if_collected "$tkt_state" "$state" "$slot" "$jobid" "$worktree" tkt-job; then
           digest="hint: this job has finished and its result was collected; job.$slot was cleared, so the next run dispatches fresh.
-$digest"
-        elif [ -n "$(jq -r '.resume.sessionId // ""' "$record" 2>/dev/null || true)" ]; then
-          # A finished job with a session continues by resume; clearing the
-          # slot by hand would throw that session away.
-          digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve. Continue it with: $(resume_hint "$jobid"); start a fresh job only when the session is not worth keeping.
 $digest"
         else
           digest="hint: this job has finished; a rerun only re-watches it. This verdict is about ${head_after:-unknown}, you are on $twelve.
