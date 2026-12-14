@@ -18,11 +18,15 @@ const USAGE = 'Usage: /yard-board <role> [last-post-id] [yard.toml-path] | /yard
 function query(role: string, last: number): string {
   const r = `'${role}'`
   return (
-    `select id, sender, kind, substr(body, 1, ${BODY_MAX}) as body, length(body) as len from posts where id > ${last}` +
+    `select id, sender, kind, substr(body, 1, ${BODY_MAX}) as body, length(body) as len, reply_to,` +
+    ` (select sender || char(10) || substr(o.body, 1, ${BODY_MAX}) from posts o where o.id = posts.reply_to) as cc_of` +
+    ` from posts where id > ${last}` +
     ` and sender != ${r} and not (sender = 'yardd' and kind = 'closed')` +
     ` and (addressee = ${r} or tags like '%${role}%' or cc like '%${role}%'` +
     ` or reply_to in (select id from posts where sender = ${r})` +
-    ` or (addressee = 'all' and body like '%DECISION%' and body like '%${role}%'))` +
+    ` or (addressee = 'all' and body like '%DECISION%' and body like '%${role}%')` +
+    // A cc added to an older post arrives only as yardd's "<role> added by" event.
+    ` or (sender = 'yardd' and kind = 'event' and body like '${role} added by %'))` +
     ` order by id`
   )
 }
@@ -57,7 +61,7 @@ async function locate($: EngineInterface, config: string): Promise<Yard> {
   return { bin: `${home}/work/yard-wt/run-main/yard/target/release/yard`, config: path, dir: path.slice(0, path.lastIndexOf('/')) || '/' }
 }
 
-type Post = { id: number; sender: string; kind: string; body: string; len: number }
+type Post = { id: number; sender: string; kind: string; body: string; len: number; reply_to: number | null; cc_of: string | null }
 
 // Each submitted batch's full text, by the short line the person sees. The
 // prompt.submit hook below moves it into hidden context, so the transcript
@@ -71,6 +75,11 @@ function line(posts: Post[]): string {
 
 // One post: a header naming its sender, then its body, cut at BODY_MAX.
 function format(p: Post): string {
+  // A cc event carries the post it adds the role to: deliver that post.
+  if (p.sender === 'yardd' && p.kind === 'event' && p.reply_to && p.cc_of && / added by /.test(p.body)) {
+    const nl = p.cc_of.indexOf('\n')
+    return `#${p.reply_to} from ${p.cc_of.slice(0, nl)} (cc'd; ${p.body}, event #${p.id}; full text: yard read --id ${p.reply_to}):\n${p.cc_of.slice(nl + 1)}`
+  }
   const cut = p.len > BODY_MAX ? `\n… (cut at ${BODY_MAX} of ${p.len} chars; full text: yard read --id ${p.id})` : ''
   return `#${p.id} from ${p.sender} (${p.kind}):\n${p.body}${cut}`
 }
