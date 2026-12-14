@@ -22,7 +22,8 @@ n=$1; model=${2:-haiku}; ph=${3:-}
 # successfully and then the session prints "There's an issue with the selected
 # model" and does nothing, so the launch looks clean and the lane never runs:
 # #4201 and #4258 sat idle for hours on 2026-11-05 at 0 tokens each, launched
-# with muse/muse-spark-1.3-contributor as the session model. The session model
+# with muse/muse-spark-1.3-contributor as the session model (Muse Spark is
+# deprecated from 2026-12-16; the guard below is unchanged). The session model
 # is the orchestrator's; the planner and lane models are what it passes to
 # `delegate` through --model ROLE=ID.
 case "$model" in

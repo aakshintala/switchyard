@@ -80,8 +80,18 @@ impl Env {
         fiber_bin: bool,
         extra_env: &[(&str, &str)],
     ) -> Command {
+        // MODEL's row left the allowed pool when Muse Spark was deprecated
+        // (DECISION-2365-5), so `session start` gets the test ruling too.
+        let args = match args.split_first() {
+            Some((&"session", rest)) => [
+                &["session"][..],
+                &model_ruling::args_with_model_ruling(rest),
+            ]
+            .concat(),
+            _ => model_ruling::args_with_model_ruling(args),
+        };
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_delegate"));
-        cmd.args(model_ruling::args_with_model_ruling(args))
+        cmd.args(args)
             .current_dir(&self.dir)
             .env("TMPDIR", &self.dir)
             .env("HOME", &self.dir)
@@ -1723,58 +1733,51 @@ fn fiber_session_start_refuses_a_harness_model_without_the_fiber_prefix() {
 }
 
 #[test]
-fn fiber_session_start_accepts_both_lane_model_fiber_rows() {
-    for (model, reference) in [
-        ("fiber/codex/gpt-6-luna:medium", "codex/gpt-6-luna:medium"),
-        (
-            "fiber/opencode-go/muse-spark-1.3-contributor",
-            "opencode-go/muse-spark-1.3-contributor",
-        ),
-    ] {
-        let (e, brief, inbox) = session_env();
-        let fake = e.fake_hub(1, move |_, session_id, conn| {
-            let start = conn.recv();
-            assert_eq!(start["command"], "start", "{start}");
-            assert_eq!(start["args"]["model"], reference, "{start}");
-            conn.accept(&start, json!({"session_id": session_id}));
-            subscribe_fresh(conn, session_id);
-            let prompt = conn.recv();
-            assert_eq!(prompt["command"], "prompt");
-            conn.accept(&prompt, json!({}));
-            conn.send(turn_event(
-                "turn_started",
-                session_id,
-                1,
-                "t1",
-                json!({"input":[{"command_id":prompt["id"],"type":"message"}]}),
-            ));
-            conn.send(turn_event(
-                "turn_completed",
-                session_id,
-                2,
-                "t1",
-                json!({"outcome":"completed"}),
-            ));
-            let close = conn.recv();
-            assert_eq!(close["command"], "close");
-            conn.accept(&close, json!({}));
-            conn.send(event("fiber_exited", session_id, 3, json!({"exit_code":0})));
-        });
-        let id = started_session_id(&start_fiber_session(&e, model, &brief, &inbox, &[]));
-        assert_eq!(session_state(&e, &id)["model"], model);
-        watch_until(&e, &id, "idle");
-        let stopped = e.delegate(&["session", "stop", &id, "--json"], None);
-        assert!(
-            stopped.status.success(),
-            "{}",
-            String::from_utf8_lossy(&stopped.stderr)
-        );
-        let commands = fake.finish();
-        assert_eq!(
-            command_names(&commands[0]),
-            ["start", "subscribe", "prompt", "close"]
-        );
-    }
+fn fiber_session_start_accepts_the_lane_model_fiber_row() {
+    let (model, reference) = ("fiber/codex/gpt-6-luna:medium", "codex/gpt-6-luna:medium");
+    let (e, brief, inbox) = session_env();
+    let fake = e.fake_hub(1, move |_, session_id, conn| {
+        let start = conn.recv();
+        assert_eq!(start["command"], "start", "{start}");
+        assert_eq!(start["args"]["model"], reference, "{start}");
+        conn.accept(&start, json!({"session_id": session_id}));
+        subscribe_fresh(conn, session_id);
+        let prompt = conn.recv();
+        assert_eq!(prompt["command"], "prompt");
+        conn.accept(&prompt, json!({}));
+        conn.send(turn_event(
+            "turn_started",
+            session_id,
+            1,
+            "t1",
+            json!({"input":[{"command_id":prompt["id"],"type":"message"}]}),
+        ));
+        conn.send(turn_event(
+            "turn_completed",
+            session_id,
+            2,
+            "t1",
+            json!({"outcome":"completed"}),
+        ));
+        let close = conn.recv();
+        assert_eq!(close["command"], "close");
+        conn.accept(&close, json!({}));
+        conn.send(event("fiber_exited", session_id, 3, json!({"exit_code":0})));
+    });
+    let id = started_session_id(&start_fiber_session(&e, model, &brief, &inbox, &[]));
+    assert_eq!(session_state(&e, &id)["model"], model);
+    watch_until(&e, &id, "idle");
+    let stopped = e.delegate(&["session", "stop", &id, "--json"], None);
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let commands = fake.finish();
+    assert_eq!(
+        command_names(&commands[0]),
+        ["start", "subscribe", "prompt", "close"]
+    );
 }
 
 #[test]
