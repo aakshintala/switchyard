@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# detach: start a command that outlives the shell call that started it.
+# Usage: detach <log> <cmd> [args...]
+# Starts <cmd> in a new session (so a new process group), stdin from
+# /dev/null, stdout and stderr to <log>. When the command ends, `exit=<code>`
+# is appended as the log's last line, always on a line of its own: if the
+# command's output does not end in a newline byte (checked in hex, so a
+# trailing NUL counts as not a newline), one is written first. Prints the
+# pid of the session leader, which lives until that line is written, so
+# `tail --pid=<pid>` and `kill -0 <pid>` wait on the command itself. It prints
+# the pid only once that process has left the caller's group (setsid done), and
+# then returns at once; if setsid fails it prints one stderr line and exits 1.
+# Why (#2590): Fiber's shell tool stops a command at 600 s with SIGTERM to the
+# command's whole process group. A `nohup <cmd> &` child stays in that group
+# (nohup ignores only SIGHUP), so it died with the shell call. setsid(1) is
+# Linux-only; perl's POSIX::setsid works on macOS and Linux.
+set -euo pipefail
+[ $# -ge 2 ] && [ -n "$1" ] || { echo "usage: detach <log> <cmd> [args...]" >&2; exit 2; }
+
+# The parent opens the log, so a bad path fails here rather than after the fork.
+# The child calls setsid, then reports over a pipe: "ok", or the error. The
+# parent prints the pid only after "ok", so a group SIGTERM after detach
+# returns cannot reach the child. The child then execs sh in place: sh keeps
+# the printed pid, runs the command, and writes the exit line once it ends.
+exec perl -MPOSIX -e '
+  my $log = shift @ARGV;
+  open(my $fh, ">", $log) or do { print STDERR "detach: cannot write $log: $!\n"; exit 2 };
+  pipe(my $r, my $w) or do { print STDERR "detach: pipe: $!\n"; exit 1 };
+  defined(my $pid = fork) or do { print STDERR "detach: fork: $!\n"; exit 1 };
+  if ($pid) {
+    close $w;
+    my $said = do { local $/; <$r> } // "";
+    if ($said eq "ok") { print "$pid\n"; exit 0 }
+    waitpid($pid, 0);
+    print STDERR "detach: setsid: ", ($said eq "" ? "child exited before reporting" : $said), "\n";
+    exit 1;
+  }
+  close $r;
+  if (POSIX::setsid() < 0) {  # -1 on failure, which perl reads as true
+    print $w "$!"; exit 1 }
+  print $w "ok"; close $w;
+  open(STDIN, "<", "/dev/null") or die;
+  open(STDOUT, ">>&", $fh) or die;
+  open(STDERR, ">>&", $fh) or die;
+  close $fh;
+  exec "/bin/sh", "-c",
+    q{l=$1; shift; "$@"; rc=$?; b=$(tail -c 1 "$l" | od -An -tx1 | tr -d " \n"); [ -z "$b" ] || [ "$b" = 0a ] || echo; echo "exit=$rc"},
+    "detach", $log, @ARGV;
+  die "detach: exec sh: $!\n";
+' "$@"
