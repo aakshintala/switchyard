@@ -3953,6 +3953,72 @@ head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "cm-offmain bad verdic
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "cm-offmain: head moved"
 fi
 
+# --- an unpushed head that recorded jobs or a clean main merge account for is
+# not drift (DECISION-2575-1, #2575) ---
+if want owned-head; then
+oh_counters() { grep -E '^(round|fixslot|grant\.[0-9]+|fix_round\.[0-9]+\.(head|findings|grant))=' "$S" | sort; }
+oh_unpushed() { printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"; }
+# oh_rerun <name> <want head> [args...]: re-run with dispatch refused, so only
+# the drift check can change the round counters (round, slots, grants and the
+# round records the two-failure stop reads); they must not change.
+oh_rerun() {
+  local name="$1" want_head="$2" before
+  shift 2
+  before="$(oh_counters)"
+  printf precondition >"$T/jobmode"
+  run_rc=0; out="$(bash "$TKT" "$S" --verify "$@" 2>"$T/stderr")" || run_rc=$?
+  ! head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "$name drifted: $out"
+  [ "$run_rc" = 2 ] && grep -Fq 'PRECONDITION' <<<"$out" || fail "$name did not reach dispatch (rc=$run_rc): $out $(cat "$T/stderr")"
+  [ "$(bash "$TKT_STATE" "$S" get head)" = "$want_head" ] || fail "$name: head not moved to $want_head"
+  [ "$(oh_counters)" = "$before" ] || fail "$name: accepting the head changed round counters: $(diff <(printf '%s\n' "$before") <(oh_counters))"
+  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$OLD" ] || fail "$name: drift check pushed"
+}
+
+# fiber #6149: a granted round's gate failed; its commit was never pushed or recorded.
+setup_case owned-gatefail-grant
+bash "$TKT_STATE" "$S" set round 2 >/dev/null
+bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
+bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+write_ruling_comment 954 'grants: round 3'
+printf gate-fail >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 954 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-grant: first run: $out"
+NEW="$(git -C "$WT" rev-parse HEAD)"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "owned-gatefail-grant: gate-failed round recorded its head"
+write_job_record j1 "$OLD" "$NEW" "" DONE
+oh_unpushed
+oh_rerun owned-gatefail-grant "$NEW" --ruling 954
+grep -Fq "job-commits head $OLD -> $NEW jobs=j1" "${S%.state}.journal" || fail "owned-gatefail-grant: journal: $(cat "${S%.state}.journal")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-gatefail-grant: round changed"
+
+# fiber #6103: an unpushed clean merge of origin/main onto the state head.
+setup_case owned-main-merge
+git -C "$WT" checkout -q --detach origin/main || fail "owned-main-merge: checkout main"
+printf 'one\n' >"$WT/docs-one.md"; git -C "$WT" add docs-one.md
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "main docs-one" || fail "owned-main-merge: main commit"
+git -C "$WT" push -q origin HEAD:main || fail "owned-main-merge: push main"
+OH_MAIN="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" checkout -q tkt-529 || fail "owned-main-merge: branch"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m "merge main" "$OH_MAIN" >/dev/null 2>&1 || fail "owned-main-merge: merge"
+MH="$(git -C "$WT" rev-parse HEAD)"
+oh_unpushed
+oh_rerun owned-main-merge "$MH"
+grep -Fq "merge-of-main head $OLD -> $MH" "${S%.state}.journal" || fail "owned-main-merge: journal: $(cat "${S%.state}.journal")"
+
+# Negative: an unpushed child commit no job record names still drifts.
+setup_case owned-unowned
+fixture_commit stray.txt stray "stray commit"
+STRAY="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+write_job_record j1 "$OLD" "$OLD" "" DONE
+oh_unpushed
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 3 ] || fail "owned-unowned exited $run_rc, want 3: $out"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "owned-unowned bad verdict: $out"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "owned-unowned: head moved"
+! grep -q '^job|' "$T/calls.log" || fail "owned-unowned dispatched a fix job"
+fi
+
 # 8. DRIFT A: forward worktree commit with no job recorded exits 3.
 setup_case drifta
 printf 'outside\n' >"$WT/evil.txt"

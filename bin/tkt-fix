@@ -1162,6 +1162,16 @@ if stored="$(t get head 2>/dev/null || true)" && [ -n "$stored" ]; then
       fi
     fi
     if [ "$keep" -eq 0 ] && [ "$limited" -eq 1 ]; then round_limit; fi
+    # DECISION-2575-1: an unpushed head that recorded jobs (a gate-failed round
+    # included) and clean merges of origin/main account for is not drift. The
+    # head moves; round, slots and grants stay as they are, and the next
+    # round's push publishes the commits. An open slot keeps its stricter
+    # chain proof above.
+    if [ "$keep" -eq 0 ] && [ "$openk" -eq 0 ] && tkt_accept_owned_worktree "$worktree" "$stored" "$prhead" t "$tkt_state_file"; then
+      echo "tkt-fix: accepted worktree HEAD $actual: its commits since the state or PR head are recorded job work or clean merges of origin/main" >&2
+      stored="$actual"
+      keep=1
+    fi
     if [ "$keep" -eq 0 ]; then
       # A pushed rebase or main merge leaves PR head == worktree HEAD on a
       # clean tree, descended from the state head. If an unpushed main merge

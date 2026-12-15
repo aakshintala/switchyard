@@ -2052,4 +2052,35 @@ grep -Fq 'tkt-start: --model review=anthropic/claude-haiku-5-5: unknown model id
 [ ! -e "$RUN/widget-42.state" ] || fail "model-unknown: state was written"
 fi
 
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = owned-head ]; then
+# DECISION-2575-1 (fiber #6149): the PR head is behind an unpushed head that
+# a recorded fix job owns (a gate-failed round), so tkt-start runs on.
+start_owned_case() { # name: state head = worktree HEAD = OWNED, PR head = BASE
+  setup "$1" ONE AGAINST; run_start
+  [ "$RC" -eq 0 ] || fail "$1 setup: exit $RC"
+  S="$RUN/widget-42.state"
+  BASE="$(git -C "$WT" rev-parse HEAD)"
+  printf 'gate-failed fix\n' >"$WT/owned.txt"; git -C "$WT" add owned.txt
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -qm "fix: owned" || fail "$1: commit"
+  OWNED="$(git -C "$WT" rev-parse HEAD)"
+  export DELEGATE_JOBS_DIR="$CDIR/jobs"; mkdir -p "$DELEGATE_JOBS_DIR"
+  bash "$STATE_FIXTURE" "$S" set head "$OWNED"
+  bash "$SCRIPT_DIR/../bin/tkt-state" "$S" set pr 7
+  bash "$STATE_FIXTURE" "$S" set round 2
+  printf '%s\n' "$BASE" >"$T/prhead"; : >"$T/prstate"
+}
+start_owned_case start-owned
+jq -n --arg hb "$BASE" --arg ha "$OWNED" '{id:"jobfix4", result:{changeSet:{headBefore:$hb, headAfter:$ha, newCommits:[$ha]}}}' >"$DELEGATE_JOBS_DIR/jobfix4.json"
+bash "$STATE_FIXTURE" "$S" set job.fix4 jobfix4 || fail "start-owned: job key"
+run_start
+case "$OUT" in *"DRIFT"*) fail "start-owned: drifted: $OUT" ;; esac
+[ "$RC" -eq 0 ] || fail "start-owned: exit $RC: $OUT"
+[ "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$S" get head)" = "$OWNED" ] || fail "start-owned: head changed"
+[ "$(bash "$SCRIPT_DIR/../bin/tkt-state" "$S" get round)" = 2 ] || fail "start-owned: round changed"
+start_owned_case start-unowned
+run_start
+want "DRIFT state=$OWNED" 3 start-unowned
+unset DELEGATE_JOBS_DIR
+fi
+
 echo "tkt-start: all cases passed"

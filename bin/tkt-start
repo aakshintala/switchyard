@@ -202,6 +202,10 @@ case "$merge_gate" in
 esac
 # Issue text remains available as a spec; its shape does not gate the closing value.
 tkt_state="$script_dir/tkt-state"
+merge_of_main_lib="$script_dir/lib/merge-of-main.sh"
+if [ ! -r "$merge_of_main_lib" ]; then echo "tkt-start: cannot read shared lib: $merge_of_main_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$merge_of_main_lib"
 namebase_lib="$script_dir/lib/namebase.sh"
 if [ ! -r "$namebase_lib" ]; then echo "tkt-start: cannot read shared lib: $namebase_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -526,7 +530,15 @@ if stored_head="$(tkt get head 2>/dev/null)"; then
     pr_head="$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
     [ -n "$pr_head" ] || deny "PRECONDITION pr=unreadable" 2 "tkt-start: cannot read PR head: pr=$pr repo=$repo"
   fi
+  # DECISION-2575-1: recorded job work or clean merges of origin/main since the
+  # state head (or the PR head) are not drift, pushed or not.
   if [ "$stored_head" != "$actual" ] || { [ -n "$pr_head" ] && [ "$stored_head" != "$pr_head" ]; }; then
+    if { [ -z "${pr:-}" ] || [ "$(pr_state "$pr" || true)" != MERGED ]; } \
+      && tkt_accept_owned_worktree "$worktree" "$stored_head" "$pr_head" tkt "$state"; then
+      owned_head=1
+    fi
+  fi
+  if [ "${owned_head:-0}" -eq 0 ] && { [ "$stored_head" != "$actual" ] || { [ -n "$pr_head" ] && [ "$stored_head" != "$pr_head" ]; }; }; then
     drift_message="tkt-start: head drift: state head=$stored_head worktree $worktree HEAD=$actual pr ${pr:-none} head=${pr_head:-none}; reconcile the state, worktree, and PR heads before rerunning tkt-start"
     if [ -n "${pr:-}" ]; then
       pr_state="$(pr_state "$pr")" || pr_state=""
