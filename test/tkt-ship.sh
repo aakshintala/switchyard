@@ -804,6 +804,24 @@ expect_line1 "MERGED sha=" cm-clean
 grep -q "merge-of-main head $H -> $MH1" "${S%.state}.journal" || fail "cm-clean: journal lacks merge-of-main"
 grep -Fq -- "--reviewed rev123" "$T/calls.log" || fail "cm-clean: ship-pr reviewed arg changed"
 
+# State as tkt-verify's carry-forward leaves it (#2577): reviewed = a clean merge of
+# main onto the reviewed head with an unchanged patch-id; head still the pre-merge head.
+reset_stub; setup_case cm-carried-reviewed
+printf '0' >"$T/exitcodes"
+M1="$(cm_advance_main docs-carry.md carry)"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m m1 "$M1" >/dev/null || fail "cm-carried: merge"
+MH1="$(git -C "$WT" rev-parse HEAD)"
+grep -v '^reviewed=' "$S" >"$S.tmp" && mv "$S.tmp" "$S"
+printf 'reviewed=%s\n' "$MH1" >>"$S"
+printf '2026-12-15T00:00:00Z tkt-verify carry-reviewed %s -> %s merge-of-main patch-id %s\n' \
+  "$H" "$MH1" "$(printf '%040d' 1)" >"${S%.state}.journal"
+printf '%s' "$MH1" >"$T/incomplete-p3-expected"
+cm_ship
+[ "$RC" -eq 0 ] || fail "cm-carried: exit $RC: $OUT $(cat "$CDIR/stderr")"
+expect_line1 "MERGED sha=" cm-carried
+reviewed_arg="$(grep -A1 -x -F 'arg|--reviewed' "$T/calls.log" | sed -n '2s/^arg|//p')"
+[ "$reviewed_arg" = "$MH1" ] || fail "cm-carried: ship-pr reviewed arg [$reviewed_arg] wants [$MH1]"
+
 # second clean merge on top of the first
 reset_stub; setup_case cm-twice
 printf '0' >"$T/exitcodes"

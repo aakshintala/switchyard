@@ -1924,6 +1924,35 @@ grep -Fq 'FINDINGS-UNACCOUNTED' <<<"$out" && fail "main-merge-before-round repor
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "main-merge-before-round bad verdict: $(head -n 1 <<<"$out")"
 fi
 
+if want carried-reviewed; then
+# State as tkt-verify's carry-forward leaves it (#2577): reviewed = a clean merge of
+# main onto the reviewed head R, journaled. The next fix round starts at the merge.
+setup_case carried-reviewed
+printf 'lane\n' >>"$WT/base.txt"
+git -C "$WT" add base.txt
+git -C "$WT" commit -qm 'lane: work'
+CARRY_R="$(git -C "$WT" rev-parse HEAD)"
+merge_main
+bash "$TKT_STATE" "$S" set reviewed "$MERGE" >/dev/null
+bash "$TKT_STATE" "$S" set head "$MERGE" >/dev/null
+bash "$TKT_STATE" "$S" journal "tkt-verify carry-reviewed $CARRY_R -> $MERGE merge-of-main patch-id $(printf '%040d' 1)" >/dev/null
+run_rc=0; out="$(bash "$TKT" "$S" --verify --since "$CARRY_R" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "carried-reviewed --since R exited $run_rc, want 2: $out"
+grep -Fq "tkt-fix: --since $CARRY_R conflicts with reviewed $MERGE" "$T/stderr" \
+  || fail "carried-reviewed --since R refusal missing: $(cat "$T/stderr")"
+grep -q '^job|' "$T/calls.log" && fail "carried-reviewed --since R dispatched a job"
+out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "carried-reviewed exited $?: $(head -n 3 <<<"$out") $(cat "$T/stderr")"
+NEW="$(git -C "$WT" rev-parse HEAD)"
+[ "$NEW" != "$MERGE" ] || fail "carried-reviewed fix round made no commit"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "carried-reviewed bad verdict: $(head -n 1 <<<"$out")"
+grep -Fq 'FINDINGS-UNACCOUNTED' <<<"$out" && fail "carried-reviewed left the round's commit unaccounted: $out"
+[ "$(bash "$TKT_STATE" "$S" get fix_round.1.start)" = "$MERGE" ] \
+  || fail "carried-reviewed round start is not the merge: $(bash "$TKT_STATE" "$S" get fix_round.1.start)"
+grep -Fq -- "--head $NEW " "$T/calls.log" || fail "carried-reviewed verify did not review head $NEW: $(cat "$T/calls.log")"
+grep -Fq -- "--since $MERGE" "$T/calls.log" \
+  || fail "carried-reviewed verify did not run $MERGE..$NEW: $(cat "$T/calls.log")"
+fi
+
 if want main-merge; then
 setup_main_merge main-merge in
 out="$(bash "$TKT" "$S" --verify --since "$OLD" 2>"$T/stderr")" || fail "main-merge exited $?: $(head -n 3 <<<"$out") $(cat "$T/stderr")"
