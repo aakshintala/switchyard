@@ -1461,6 +1461,32 @@ expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "stale verify"
 [ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" != "j-stale" ] || fail "stale verify retires the stale job id"
 [ "$(bash "$TKT_STATE" "$S" get verifier_round)" = "1" ] || fail "stale verify counts the round"
 
+# --- a rerun keeps a running Verifier: no second dispatch (#2585) ---
+setup_case verifier-running
+rebase_plan
+printf 'ok' >"$T/pcmode"
+mkdir -p "$TMPDIR/delegate-jobs"
+printf '{"status":"RUNNING"}\n' >"$TMPDIR/delegate-jobs/j-vrunning.json"
+bash "$TKT_STATE" "$S" set job.verifier-r1 j-vrunning || fail "verifier-running seed job"
+runs_before="$(grep -c '^run|' "$T/stub.log")"
+TKT_BIN="$T/realbin" run_plan verify
+[ "$(grep -c '^run|' "$T/stub.log")" = "$runs_before" ] || fail "verifier-running dispatches no second Verifier"
+[ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "j-vrunning" ] || fail "verifier-running keeps the stored job id"
+grep -q 'tkt-plan slot verifier-r1 keeps running job=j-vrunning' "$CDIR/tkt.journal" || fail "verifier-running journals the keep"
+
+# --- a finished (failed) round's job is cleared and a fresh one dispatched ---
+setup_case verifier-finished
+rebase_plan
+printf 'ok' >"$T/pcmode"
+printf '{"status":"ERROR"}\n' >"$TMPDIR/delegate-jobs/j-verror.json"
+bash "$TKT_STATE" "$S" set job.verifier-r1 j-verror || fail "verifier-finished seed job"
+runs_before="$(grep -c '^run|' "$T/stub.log")"
+TKT_BIN="$T/realbin" run_plan verify
+[ "$RC" -eq 0 ] || fail "verifier-finished exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$(grep -c '^run|' "$T/stub.log")" = "$((runs_before + 1))" ] || fail "verifier-finished dispatches a fresh job"
+[ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "rmodel1" ] || fail "verifier-finished stores the fresh job id"
+! grep -q 'keeps running job=j-verror' "$CDIR/tkt.journal" || fail "verifier-finished journals no keep"
+
 # --- DONE_WITH_CONCERNS: the report is the product, so the round stands ---
 setup_case concerns
 rebase_plan

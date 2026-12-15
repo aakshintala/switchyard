@@ -46,6 +46,14 @@ verdict_lib="$script_dir/lib/plan-verdict.sh"
 if [ ! -r "$verdict_lib" ]; then echo "tkt-plan: cannot read shared lib: $verdict_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$verdict_lib"
+job_walk_lib="$script_dir/lib/job-walk.sh"
+if [ ! -r "$job_walk_lib" ]; then echo "tkt-plan: cannot read shared lib: $job_walk_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_walk_lib"
+job_slot_lib="$script_dir/lib/job-slot.sh"
+if [ ! -r "$job_slot_lib" ]; then echo "tkt-plan: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_slot_lib"
 tktjob="$bin_dir/tkt-job"; plancheck="$bin_dir/plan-check"; plangate="$bin_dir/plan-gate"
 postplan="$bin_dir/post-plan"; plansweep="$bin_dir/plan-sweep"
 vbrief="$HOME/.agents/skills/planning/briefs/verifier.md"; cbrief="$HOME/.agents/skills/planning/briefs/confirm.md"
@@ -759,7 +767,15 @@ do_verify() {
   args+=(EXTRA="@$xfile")
   # A failed round leaves its job id behind while the round counter stays
   # put; without this reset the next verify would only re-watch the old job.
-  t set "job.$slot" ""
+  # A job still running stays: a rerun after a killed caller must watch it,
+  # not dispatch a second Verifier (#2585). A missing or unreadable record
+  # has nothing running to adopt, so it is cleared as before.
+  stored_job="$(t get "job.$slot" 2>/dev/null || true)"
+  if [ -n "$stored_job" ] && job_slot_running "$stored_job"; then
+    t journal "tkt-plan slot $slot keeps running job=$stored_job: rerun watches it"
+  else
+    t set "job.$slot" ""
+  fi
   runjob "$slot" "$vbrief" "$rep" "${args[@]}"
   if [ "$REC" -eq 0 ]; then verdict=ok; else verdict=lines; fi
   plan_verdict_write "$tkt_state" "$state" "$verdict" "$base" "$plan" "$worktree"
