@@ -1338,7 +1338,7 @@ bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-ff: job key"
 run_plan verify
 jc_ok jc-ff
 [ "$(state_get head)" = "$JC_2" ] || fail "jc-ff: head not advanced"
-grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobaaaa1 commits=$JC_1,$JC_2" "$CDIR/tkt.journal" || fail "jc-ff: journal: $(cat "$CDIR/tkt.journal")"
+grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobaaaa1 commits=$JC_1:jobaaaa1,$JC_2:jobaaaa1" "$CDIR/tkt.journal" || fail "jc-ff: journal: $(cat "$CDIR/tkt.journal")"
 
 jc_setup jc-hand
 jc_fake_record jobaaaa1 "$JC_1"
@@ -1361,12 +1361,37 @@ bash "$TKT_STATE" "$S" set job.planner jobmissing1 || fail "jc-missing: job key"
 run_plan verify
 jc_drift jc-missing
 
+# An unpushed head the job owns is not drift either (DECISION-2575-1).
 jc_setup jc-origin
 jc_fake_record jobaaaa1 "$JC_1" "$JC_2"
 bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-origin: job key"
 git -C "$WT" update-ref refs/remotes/origin/tkt-plan "$JC_1"
 run_plan verify
-jc_drift jc-origin
+jc_ok jc-origin
+[ "$(state_get head)" = "$JC_2" ] || fail "jc-origin: head not advanced"
+
+# fiber #6197: a fix round's gate failed, so its commits were never pushed or
+# recorded; the job record names them by headBefore and headAfter only.
+jc_setup jc-gatefail
+mkdir -p "$T/jobs"
+jq -n --arg hb "$JC_S" --arg ha "$JC_2" '{id:"jobfix1", result:{changeSet:{headBefore:$hb, headAfter:$ha, newCommits:[]}}}' >"$T/jobs/jobfix1.json"
+bash "$TKT_STATE" "$S" set job.fix1 jobfix1 || fail "jc-gatefail: job key"
+bash "$TKT_STATE" "$S" set round 1 || fail "jc-gatefail: round"
+git -C "$WT" update-ref refs/remotes/origin/tkt-plan "$JC_S"
+run_plan verify
+jc_ok jc-gatefail
+[ "$(state_get head)" = "$JC_2" ] || fail "jc-gatefail: head not advanced"
+[ "$(state_get round)" = 1 ] || fail "jc-gatefail: round changed"
+grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobfix1 commits=$JC_1:jobfix1,$JC_2:jobfix1" "$CDIR/tkt.journal" || fail "jc-gatefail: journal: $(cat "$CDIR/tkt.journal")"
+
+# An unpushed child commit no record names still drifts.
+jc_setup jc-gatefail-unowned
+mkdir -p "$T/jobs"
+jq -n --arg hb "$JC_S" --arg ha "$JC_1" '{id:"jobfix1", result:{changeSet:{headBefore:$hb, headAfter:$ha, newCommits:[]}}}' >"$T/jobs/jobfix1.json"
+bash "$TKT_STATE" "$S" set job.fix1 jobfix1 || fail "jc-gatefail-unowned: job key"
+git -C "$WT" update-ref refs/remotes/origin/tkt-plan "$JC_S"
+run_plan verify
+jc_drift jc-gatefail-unowned
 unset DELEGATE_JOBS_DIR
 
 # --- verify with no --model resolves model.verifier through the real tkt-job ---

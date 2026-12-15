@@ -142,6 +142,13 @@ if [ ! -r "$ruling_comment_lib" ]; then
 fi
 # shellcheck disable=SC1090
 . "$ruling_comment_lib"
+merge_of_main_lib="$script_dir/lib/merge-of-main.sh"
+if [ ! -r "$merge_of_main_lib" ]; then
+  echo "tkt-gate: cannot read shared lib: $merge_of_main_lib" >&2
+  exit 2
+fi
+# shellcheck disable=SC1090
+. "$merge_of_main_lib"
 bin_dir="${TKT_BIN:-$HOME/.agents/bin}"
 plangate="$bin_dir/plan-gate"
 
@@ -464,6 +471,10 @@ if stored_head="$(tkt get head 2>/dev/null)"; then
       if [ "$actual" = "$pr_head" ] && git -C "$worktree" merge-base --is-ancestor "$stored_head" "$actual" >/dev/null 2>&1; then
         echo "tkt-gate: accepted pushed head drift: state head=$stored_head worktree $worktree HEAD=$actual PR head=$pr_head" >&2
         tkt set head "$pr_head"
+      elif tkt_accept_owned_worktree "$worktree" "$stored_head" "$pr_head" tkt "$state"; then
+        # DECISION-2575-1: recorded job work or a clean merge of origin/main on
+        # the state head (or on the PR head, after a repair) is not drift.
+        echo "tkt-gate: accepted owned head: state head=$stored_head worktree $worktree HEAD=$actual PR head=$pr_head" >&2
       else
         echo "tkt-gate: head drift: state $state head=$stored_head worktree $worktree HEAD=$actual pr $pr head=$pr_head" >&2
         exit 3

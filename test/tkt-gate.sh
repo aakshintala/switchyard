@@ -982,6 +982,90 @@ grep -q "$(git -C "$WT" rev-parse HEAD)" "$CDIR/stderr.txt" || fail "worktree-ah
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD_HEAD" ] || fail "worktree-ahead drift leaves state head unchanged"
 [ ! -f "$T/gate-ran" ] || fail "worktree-ahead drift runs no gate"
 
+# --- DECISION-2575-1: an unpushed clean merge of origin/main on the state and
+# PR head is not drift (fiber #6101), nor is the same merge once a repair has
+# set the state head to it while the PR still has its first parent ---
+mom_setup() {
+  setup_case "$1"
+  write_plan
+  commit_file base.txt "PR head"
+  push_branch
+  MOM_A="$(git -C "$WT" rev-parse HEAD)"
+  printf 'main side\n' >"$CDIR/seed/other.txt"
+  git -C "$CDIR/seed" add other.txt
+  git -C "$CDIR/seed" commit -qm "main side"
+  git -C "$CDIR/seed" push -q origin main
+  git -C "$WT" fetch -q origin
+  git -C "$WT" merge -q --no-edit origin/main || fail "$1: merge main"
+  MOM_M="$(git -C "$WT" rev-parse HEAD)"
+  bash "$TKT_STATE" "$S" set pr 518 || fail "$1: set pr"
+  printf '%s\n' "$MOM_A" >"$T/pr-head"
+}
+mom_check() {
+  [ "$RC" -eq 0 ] || fail "$1 exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  expect_verdict "TKT tkt-gate PASS head=$MOM_M log=*" "$1"
+  [ -f "$T/gate-ran" ] || fail "$1 runs the gate"
+  [ "$(bash "$TKT_STATE" "$S" get head)" = "$MOM_M" ] || fail "$1: state head is the merge"
+  grep -q "merge-of-main head $MOM_A -> $MOM_M" "$CDIR/tkt.journal" || fail "$1: journal lacks merge-of-main"
+  grep -q "accepted owned head" "$CDIR/stderr.txt" || fail "$1: no acceptance line"
+}
+mom_setup pr-main-merge-unpushed
+fixture_set "$S" head "$MOM_A" || fail "set state head"
+run_gate
+mom_check pr-main-merge-unpushed
+
+mom_setup pr-main-merge-repaired
+fixture_set "$S" head "$MOM_M" || fail "set repaired state head"
+run_gate
+mom_check pr-main-merge-repaired
+
+# --- an unowned commit on top of that merge still drifts ---
+mom_setup pr-main-merge-unowned
+fixture_set "$S" head "$MOM_A" || fail "set state head"
+commit_file base.txt "unowned"
+run_gate
+[ "$RC" -eq 3 ] || fail "unowned commit after a main merge exits 3 (rc=$RC)"
+grep -q "head drift" "$CDIR/stderr.txt" || fail "unowned commit after a main merge names head drift"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$MOM_A" ] || fail "unowned commit leaves state head unchanged"
+[ ! -f "$T/gate-ran" ] || fail "unowned commit runs no gate"
+
+# --- fiber #6182: a recorded resolve job's conflicted merge of origin/main,
+# resolved and committed, unpushed; the state head was set to it while the PR
+# head is its first parent. The job's headBefore..headAfter owns it, so the
+# head check accepts it and the gate runs (red, as on the lane) ---
+setup_case pr-conflict-merge-owned
+write_plan
+commit_file clash.txt "ours"
+push_branch
+CMO_PR="$(git -C "$WT" rev-parse HEAD)"
+printf 'theirs\n' >"$CDIR/seed/clash.txt"
+git -C "$CDIR/seed" add clash.txt
+git -C "$CDIR/seed" commit -qm "main clash"
+git -C "$CDIR/seed" push -q origin main
+git -C "$WT" fetch -q origin
+git -C "$WT" merge -q --no-edit origin/main >/dev/null 2>&1 && fail "pr-conflict-merge-owned: expected a conflict"
+printf 'resolved\n' >"$WT/clash.txt"
+git -C "$WT" add clash.txt
+git -C "$WT" commit -q --no-edit || fail "pr-conflict-merge-owned: commit resolution"
+CMO_M="$(git -C "$WT" rev-parse HEAD)"
+mkdir -p "$DELEGATE_JOBS_DIR"
+jq -n --arg hb "$CMO_PR" --arg ha "$CMO_M" --arg main "$(git -C "$WT" rev-parse origin/main)" \
+  '{status:"DONE",result:{status:"DONE",gateResult:{command:"gate-bad",exitCode:1,passed:false},
+    changeSet:{headBefore:$hb,headAfter:$ha,newCommits:[$main,$ha],dirtyAfter:false}}}' \
+  >"$DELEGATE_JOBS_DIR/jr1.json" || fail "pr-conflict-merge-owned: job record"
+fixture_set "$S" job.resolve1 jr1 || fail "pr-conflict-merge-owned: set job"
+bash "$TKT_STATE" "$S" set pr 518 || fail "pr-conflict-merge-owned: set pr"
+fixture_set "$S" head "$CMO_M" || fail "pr-conflict-merge-owned: set state head"
+printf '%s\n' "$CMO_PR" >"$T/pr-head"
+printf 'gate-bad\n' >"$T/gate-cmd"
+run_gate
+[ "$RC" -ne 3 ] || fail "pr-conflict-merge-owned drifted: $(cat "$CDIR/stderr.txt")"
+grep -q "accepted owned head" "$CDIR/stderr.txt" || fail "pr-conflict-merge-owned: no acceptance line: $(cat "$CDIR/stderr.txt")"
+[ "$RC" -eq 1 ] || fail "pr-conflict-merge-owned: red gate exits 1 (rc=$RC)"
+expect_verdict "TKT tkt-gate FAIL rc=3 log=*" "pr-conflict-merge-owned"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$CMO_M" ] || fail "pr-conflict-merge-owned: state head is the merge"
+grep -Fq "job-commits head $CMO_PR -> $CMO_M jobs=jr1 commits=$CMO_M:jr1" "$CDIR/tkt.journal" || fail "pr-conflict-merge-owned: journal: $(cat "$CDIR/tkt.journal")"
+
 # --- the PR lookup names the worktree's repo even from another directory ---
 setup_case pr-repo
 write_plan
