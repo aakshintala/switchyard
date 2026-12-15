@@ -2754,6 +2754,27 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "wrapper-death findin
   || fail "wrapper-death findings recovery did not record the proven dispatch findings"
 fi
 
+# #2587: round 1 was rebuilt. The earlier attempt's findings write and file
+# predate this job's dispatch, so they do not block adopting its snapshot.
+if want wrapper-death-rebuilt-round; then
+setup_case wrapper-death-rebuilt-round
+run_wrapper_death wrapper-death-rebuilt-round
+journal="${S%.state}.journal"
+old_findings="$CDIR/run/switchyard-529-fix-round-1-findings.md"
+printf 'P1 pre-rebuild finding\n' >"$old_findings"
+touch -t 202001010000 "$old_findings"
+{ printf '2020-01-01T00:00:00Z fix round findings write %s\n' "$old_findings"
+  printf '2020-01-01T00:00:01Z tkt-job dispatch slot=rebuild id=r0\n'
+  cat "$journal"; } >"$journal.tmp" && mv "$journal.tmp" "$journal"
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 --no-body 2>"$T/stderr")" \
+  || fail "rebuilt-round collect exited $?: $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "rebuilt-round collect did not collect FIX-OK: $out"
+recorded="$(bash "$TKT_STATE" "$S" get fix_round.1.findings)"
+grep -Fq 'P1 heading from review' "$recorded" || fail "rebuilt-round collect did not record this dispatch's snapshot"
+! grep -Fq 'P1 pre-rebuild finding' "$recorded" || fail "rebuilt-round collect kept the pre-rebuild findings"
+grep -Fq "P1 pre-rebuild finding" "$old_findings.before-dispatch" || fail "rebuilt-round collect lost the pre-rebuild findings"
+fi
+
 if want wrapper-death-findings-snapshot; then
 setup_case wrapper-death-findings-snapshot
 run_wrapper_death wrapper-death-findings-snapshot
@@ -2807,7 +2828,7 @@ expect_slot fix5
 fi
 
 mkdir -p "$TMPDIR/review-pr"
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-replaced|wrapper-death-findings-recovery|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-replaced|wrapper-death-findings-recovery|wrapper-death-rebuilt-round|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
