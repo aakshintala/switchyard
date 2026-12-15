@@ -49,7 +49,7 @@ has "\`nohup <cmd> > $R/fiber-6200-<what>.log 2>&1 & echo \$!\`" fiber
 has "\`nohup sh -c '<cmd>; echo exit=\$?' > <log> 2>&1 & echo \$!\`" fiber
 has '`timeout 540 tail --pid=<pid> -f /dev/null`' fiber
 has '`delegate watch <id> --timeout 540`' fiber
-has '`gh-ci wait <pr> --timeout 420`' fiber
+has 'start `gh-ci wait <pr>` under nohup' fiber
 has '**Every wait ends inside the turn that started it**' fiber
 lacks 'pi backgrounds' fiber
 lacks 'timeout 3600' fiber

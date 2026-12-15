@@ -97,13 +97,17 @@ if [ "${TKT:-}" = 1 ]; then
       '') echo "PI=1 needs LANE_MODEL: the model the lane runs on, as bin/lane-model prints it first (e.g. fiber/codex/gpt-6-luna:medium); it picks the brief's wait guidance." >&2; exit 2 ;;
       fiber/*)
         wait_long='Long commands: this shell kills any command still running at 600 s (SIGTERM, exit 143), and there is no `jobs` tool. Start every command that can outlast that in the background with its own log: tkt-start, tkt-plan, tkt-build, tkt-fix, tkt-ship, tkt-drive, file-claim, gates, tests and cargo builds, as `nohup <cmd> > __RUN__/fiber-__N__-<what>.log 2>&1 & echo $!`; a gate or test, judged by its exit code, as `nohup sh -c '"'"'<cmd>; echo exit=$?'"'"' > <log> 2>&1 & echo $!`. Record the pid, then run `timeout 540 tail --pid=<pid> -f /dev/null` and read the log. A timed-out wait (exit 124) leaves the command running: repeat the wait, each in its own shell call, until the pid has exited. CI takes 30+ min, so tkt-ship needs several waits; never kill or restart it. Put bash `timeout` only on a wait, never on the command itself: it kills the command on expiry (exit 143).'
-        wait_loop='Loop (`delegate watch <id> --timeout 540`, `gh-ci wait <pr> --timeout 420` (it sleeps a 120 s poll past its timeout) or the pid wait above, each a new shell call inside the 600 s kill; a timeout there leaves the work running; export the same TMPDIR as the job, and check `ps` for the supervisor if it says unknown job) until DONE/FAILED' ;;
+        wait_loop='Loop (`delegate watch <id> --timeout 540`, or the pid wait above (start `gh-ci wait <pr>` under nohup like any long command: its own --timeout does not bound it), each a new shell call inside the 600 s kill; a timeout there leaves the work running; export the same TMPDIR as the job, and check `ps` for the supervisor if it says unknown job) until DONE/FAILED' ;;
       *)
         wait_long='Long commands: after 30 s, pi backgrounds any still-running bash command and gives a job ID and log path; it is still running, not failed. Wait with the `jobs` tool (`wait`, timeout 3600) and read its log. A timed-out `wait` leaves the job running; wait until it exits. CI takes 30+ min, so tkt-ship outlasts a 30-min wait. Never kill or restart it. Run tkt-start, tkt-plan, tkt-build, tkt-fix, tkt-ship, tkt-drive, file-claim, gh-ci wait, delegate watch, gates and tests without bash `timeout`: it kills on expiry (exit 143), even after the command became a job; `timeout: 30` kills tkt-start mid-run.'
         wait_loop='Loop (`delegate watch <id> --timeout 1700`; export the same TMPDIR as the job, and check `ps` for the supervisor if it says unknown job) until DONE/FAILED' ;;
     esac
     # First in the sed script, so the __RUN__ and __N__ they carry are filled after.
-    wait_fill="s|__WAIT_LONG__|$(printf '%s' "$wait_long" | sed 's/[\\&|]/\\&/g')|; s|__WAIT_LOOP__|$(printf '%s' "$wait_loop" | sed 's/[\\&|]/\\&/g')|; "
+    # Each on its own script line: macOS sed misparses a script line that crosses
+    # 2048 bytes (#2578: "unterminated substitute pattern" once the fill line grew).
+    nl='
+'
+    wait_fill="s|__WAIT_LONG__|$(printf '%s' "$wait_long" | sed 's/[\\&|]/\\&/g')|$nl""s|__WAIT_LOOP__|$(printf '%s' "$wait_loop" | sed 's/[\\&|]/\\&/g')|$nl"
   fi
   closing=${CLOSING:-Resolves #$n}; closing_esc=$(printf '%s' "$closing" | sed 's/[\\&|]/\\&/g')
   # The extra file is an input, not an output: it holds the one project rule
