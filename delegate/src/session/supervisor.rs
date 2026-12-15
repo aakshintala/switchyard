@@ -409,6 +409,21 @@ fn run_inner(config: SupervisorConfig, id: &str) -> i32 {
                     &error.to_string(),
                 );
             }
+            // pi's bash spills go to a TMPDIR of this session's own (#2569).
+            let tmpdir = match crate::backends::pi::private_tmpdir(id) {
+                Ok(dir) => dir,
+                Err(error) => {
+                    let _ = fs::remove_file(&socket);
+                    return finish_pre_spawn_failure(
+                        &store,
+                        &config.paths,
+                        id,
+                        DeadReason::StartFailed,
+                        &format!("pi private TMPDIR: {error}"),
+                    );
+                }
+            };
+            command.env("TMPDIR", tmpdir);
             command.args(pi::host_argv(
                 &initial.model,
                 id,
@@ -1993,6 +2008,13 @@ fn cleanup_after_host(
         let _ = thread.join();
     }
     remove_socket(&shared.paths, &shared.id, socket);
+    // A stopped pi session drops its private TMPDIR; any other end keeps it
+    // for evidence until box-tmp-reap finds it stale (#2569).
+    if shared.kind == HostKind::Pi
+        && shared.store.snapshot().dead.map(|dead| dead.reason) == Some(DeadReason::Stopped)
+    {
+        let _ = fs::remove_dir_all(crate::backends::pi::private_tmpdir_path(&shared.id));
+    }
     guard.disarm();
     if shared.fatal_write.load(Ordering::SeqCst) {
         1

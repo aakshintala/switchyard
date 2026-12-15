@@ -20,6 +20,8 @@ d="$(dirname "$0")"
 n=$(cat "$d/count" 2>/dev/null || echo 0)
 n=$((n + 1)); printf '%s' "$n" > "$d/count"
 env > "$d/env-$n.txt"
+# Stand in for pi spilling a long bash result to its TMPDIR.
+printf spill > "$TMPDIR/pi-bash-fake.log"
 {
   printf '%s\n' "$@"
   printf '%s\n' '---'
@@ -249,6 +251,51 @@ fn pi_run_finishes_with_pi_reported_cost() {
     assert!(argv.windows(2).any(|w| w == ["--model", MODEL]), "{argv:?}");
     let stdin = std::fs::read_to_string(e.dir.join("stdin.1")).unwrap();
     assert!(stdin.contains("What is 17 * 23?"), "{stdin}");
+}
+
+/// The `TMPDIR` the fake pi saw on run `n`.
+fn agent_tmpdir(e: &Env, n: u32) -> String {
+    let env = std::fs::read_to_string(e.dir.join(format!("env-{n}.txt"))).unwrap();
+    env.lines()
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .unwrap_or_else(|| panic!("no TMPDIR in {env}"))
+        .to_string()
+}
+
+#[test]
+fn pi_job_spills_into_a_private_tmpdir_removed_on_success() {
+    // #2569: pi spills long bash output to `$TMPDIR/pi-bash-*.log`. A pi job
+    // gets a TMPDIR of its own, so the spill never lands in the caller's.
+    let e = Env::new("private-tmp");
+    let id = e.run_write("What is 17 * 23?");
+    let done = e.wait_terminal(&id);
+    assert_eq!(done["status"], "DONE");
+    let sid = done["resume"]["sessionId"].as_str().unwrap();
+    let private = e.dir.join(format!(".delegate-pi-{sid}"));
+    assert_eq!(agent_tmpdir(&e, 1), private.to_str().unwrap());
+    assert!(!e.dir.join("pi-bash-fake.log").exists());
+    assert!(!private.exists(), "a DONE job kept {private:?}");
+}
+
+#[test]
+fn pi_job_that_fails_keeps_its_private_tmpdir() {
+    let e = Env::new("private-tmp-failed");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/contract/pi/error-bad-model.stdout");
+    let out = e.delegate_with_fixture(&["run", "--model", MODEL], Some("hi"), &fixture);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let id = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    let done = e.wait_terminal(&id);
+    assert_eq!(done["status"], "ERROR", "{done}");
+    let sid = argv_flag(&e.last_argv(), "--session-id");
+    let private = e.dir.join(format!(".delegate-pi-{sid}"));
+    assert_eq!(agent_tmpdir(&e, 1), private.to_str().unwrap());
+    assert!(private.join("pi-bash-fake.log").exists(), "{private:?}");
+    assert!(!e.dir.join("pi-bash-fake.log").exists());
 }
 
 #[test]
