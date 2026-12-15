@@ -94,6 +94,12 @@ started+=("$pid")
 gone "$pid" || fail "nl: printf still running"
 [ "$(cat "$T/nl.log")" = "x
 exit=0" ] || fail "nl: log is '$(cat "$T/nl.log")', want no blank line before exit=0"
+# A trailing NUL is not a newline either (command substitution would drop it).
+pid=$("$DETACH" "$T/nul.log" printf 'x\0')
+started+=("$pid")
+gone "$pid" || fail "nul: printf still running"
+tail8=$(tail -c 8 "$T/nul.log" | od -An -tx1 | tr -d ' \n')
+[ "$tail8" = 0a657869743d300a ] || fail "nul: log ends in bytes $tail8, want 0a then exit=0 on its own line"
 echo "PASS: exit line starts its own line"
 
 # The printed pid lives as long as the command: a waiter on it sees the end.

@@ -4,7 +4,8 @@
 # Starts <cmd> in a new session (so a new process group), stdin from
 # /dev/null, stdout and stderr to <log>. When the command ends, `exit=<code>`
 # is appended as the log's last line, always on a line of its own: if the
-# command's output does not end in a newline, one is written first. Prints the
+# command's output does not end in a newline byte (checked in hex, so a
+# trailing NUL counts as not a newline), one is written first. Prints the
 # pid of the session leader, which lives until that line is written, so
 # `tail --pid=<pid>` and `kill -0 <pid>` wait on the command itself. It prints
 # the pid only once that process has left the caller's group (setsid done), and
@@ -43,7 +44,7 @@ exec perl -MPOSIX -e '
   open(STDERR, ">>&", $fh) or die;
   close $fh;
   exec "/bin/sh", "-c",
-    q{l=$1; shift; "$@"; rc=$?; [ -z "$(tail -c 1 "$l")" ] || echo; echo "exit=$rc"},
+    q{l=$1; shift; "$@"; rc=$?; b=$(tail -c 1 "$l" | od -An -tx1 | tr -d " \n"); [ -z "$b" ] || [ "$b" = 0a ] || echo; echo "exit=$rc"},
     "detach", $log, @ARGV;
   die "detach: exec sh: $!\n";
 ' "$@"
