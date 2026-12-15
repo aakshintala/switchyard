@@ -38,6 +38,46 @@ pub(crate) fn resolve_bin(r#override: Option<&str>) -> String {
         .into_owned()
 }
 
+/// The private `TMPDIR` for one pi session: `<TMPDIR>/.delegate-pi-<session>`,
+/// made mode 0700 if absent and passed to the pi child only (#2569).
+///
+/// pi spills a long bash result to `$TMPDIR/pi-bash-<id>.log`. In a shared
+/// lane TMPDIR, a lane that searched that dir read its own live spill while
+/// pi wrote the search's output into it, without bound. Here the spill no
+/// longer matches `<TMPDIR>/pi-bash-*`, and the hidden name keeps it out of a
+/// default recursive `rg` or `fd`. It stays on the TMPDIR's disk, and it is a
+/// top-level entry there, so `bin/box-tmp-reap` sweeps a stale one. A retry or
+/// resume of the same session reuses the directory.
+/// Where [`private_tmpdir`] puts the directory for `session_id`.
+pub(crate) fn private_tmpdir_path(session_id: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(".delegate-pi-{session_id}"))
+}
+
+pub(crate) fn private_tmpdir(session_id: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if session_id.is_empty() || session_id.contains('/') || session_id.contains('\0') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid pi session id {session_id:?}"),
+        ));
+    }
+    let dir = private_tmpdir_path(session_id);
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => return Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // Reuse only our own real directory: never a symlink planted in a shared TMPDIR.
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if !meta.file_type().is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::other(format!(
+            "{} exists and is not this user's directory",
+            dir.display()
+        )));
+    }
+    Ok(dir)
+}
+
 pub(crate) fn argv(model: &str, session: Option<&str>, prompt: &str) -> Vec<String> {
     // The session id is chosen before launch: resume passes the stored id, a fresh
     // run mints one (pi creates the session if absent, continues it if present).
@@ -76,7 +116,17 @@ pub(crate) fn spawn(spec: &JobSpec) -> Spawned {
     let (child_argv, prompt) = lower(&spec.argv);
     let mut wired = spec.clone();
     wired.argv = child_argv;
-    let started = match super::start_child_with_stdin(&wired, Stdio::piped()) {
+    let tmpdir = match launched_session.as_deref().map(private_tmpdir) {
+        Some(Ok(dir)) => dir,
+        Some(Err(e)) => return super::spawn_failed(&format!("pi private TMPDIR: {e}")),
+        None => return super::spawn_failed("pi argv has no --session-id"),
+    };
+    let tmp_env = tmpdir.to_string_lossy().into_owned();
+    let started = match super::start_child_with_stdin_and_env(
+        &wired,
+        Stdio::piped(),
+        &[("TMPDIR", tmp_env.as_str())],
+    ) {
         Ok(s) => s,
         Err(msg) => return super::spawn_failed(&msg),
     };
@@ -117,13 +167,19 @@ pub(crate) fn spawn(spec: &JobSpec) -> Spawned {
             let stdin_err = writer
                 .join()
                 .unwrap_or_else(|_| Some("pi stdin writer panicked".to_string()));
-            finish(
+            let res = finish(
                 state,
                 pumped.clean_exit,
                 &pumped.stderr,
                 launched_session.as_deref(),
                 stdin_err,
-            )
+            );
+            // A failed run keeps its spill files for evidence; box-tmp-reap
+            // removes them once stale.
+            if res.is_error == Some(false) {
+                let _ = std::fs::remove_dir_all(&tmpdir);
+            }
+            res
         }),
     }
 }

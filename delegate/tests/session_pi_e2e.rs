@@ -474,6 +474,52 @@ fn start_launches_pi_with_the_brief_as_a_system_prompt() {
 }
 
 #[test]
+fn pi_host_gets_a_private_tmpdir_that_a_stop_removes() {
+    // #2569: pi spills long bash output to `$TMPDIR/pi-bash-*.log`. The host
+    // gets a TMPDIR of its own, so the spill never lands in the caller's.
+    let h = Harness::new();
+    let caller_tmp = h.base.join("lanes-tmp");
+    std::fs::create_dir_all(&caller_tmp).unwrap();
+    let started = h.start_pi(
+        "openai/gpt-6-luna:xhigh",
+        b"BRIEF",
+        true,
+        "",
+        None,
+        &[("TMPDIR", caller_tmp.to_str().unwrap())],
+    );
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let value: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let id = value["session"]["id"].as_str().unwrap().to_string();
+    h.wait_file("tmpdir.txt", "the host's TMPDIR");
+    let host_tmp = std::fs::read_to_string(h.fake_dir.join("tmpdir.txt")).unwrap();
+    let private = caller_tmp.join(format!(".delegate-pi-{id}"));
+    assert_eq!(host_tmp, private.to_str().unwrap());
+    let mode = std::fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+
+    let stopped = h.invoke_with(
+        &["stop", &id, "--json"],
+        None,
+        "",
+        None,
+        &[("TMPDIR", caller_tmp.to_str().unwrap())],
+    );
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    // The supervisor drops the dir before it records the stop.
+    assert_eq!(h.state(&id)["dead"]["reason"], "stopped");
+    assert!(!private.exists(), "stop kept {private:?}");
+}
+
+#[test]
 fn bad_model_fails_start_before_any_prompt() {
     let h = Harness::new();
     let started = h.start_pi("openai/gpt-6.1-terra", b"B", true, "BADMODEL", None, &[]);

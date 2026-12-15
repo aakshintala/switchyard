@@ -125,6 +125,21 @@ out=$(BOX_TMP_REAP_LSOF="$T/lsof-socket" bash "$BIN/box-tmp-reap" "$sockdir" 2>&
 [ ! -e "$sockdir/old" ] || fail "socket-dir-still-reaps-old ($out)"
 ok top-level-socket-kept
 
+# switchyard #2569: pi's bash spills and delegate's private pi TMPDIRs are
+# top-level entries, so a stale one goes like any other; a live one stays.
+pi=$T/pi
+mkdir -p "$pi/.delegate-pi-old" "$pi/.delegate-pi-live"
+printf x >"$pi/pi-bash-old.log"; printf x >"$pi/.delegate-pi-old/pi-bash-1.log"
+printf x >"$pi/.delegate-pi-live/pi-bash-2.log"
+touch -t "$old_stamp" "$pi/pi-bash-old.log" "$pi/.delegate-pi-old/pi-bash-1.log" \
+  "$pi/.delegate-pi-old" "$pi/.delegate-pi-live"
+out=$(BOX_TMP_REAP_LSOF="$T/lsof" bash "$BIN/box-tmp-reap" "$pi" 2>&1) \
+  || fail "pi-spill-exits-zero ($out)"
+[ ! -e "$pi/pi-bash-old.log" ] || fail "stale-pi-bash-log-reaped ($out)"
+[ ! -e "$pi/.delegate-pi-old" ] || fail "stale-private-pi-tmpdir-reaped ($out)"
+[ -e "$pi/.delegate-pi-live/pi-bash-2.log" ] || fail "live-private-pi-tmpdir-kept ($out)"
+ok pi-spills-reaped
+
 # No writable TMPDIR means no lsof stderr to inspect: delete nothing.
 # root writes through mode 555, so the case only runs for an ordinary user.
 [ "$(id -u)" -ne 0 ] || { echo 'skip mktemp-failure-fails-closed (root)'; exit 0; }
