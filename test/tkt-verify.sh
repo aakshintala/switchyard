@@ -1223,6 +1223,55 @@ assert_first_verdict ROUND-LIMIT 'ROUND-LIMIT'
 assert_no_review ROUND-LIMIT
 assert_no_slot ROUND-LIMIT
 assert_no_grant ROUND-LIMIT
+# The round-limit case above is a non-merge commit on top of reviewed: it keeps ROUND-LIMIT (#2577).
+
+# merge_main_onto_reviewed <main file> <main content>: reviewed=HEAD at round 2, then
+# origin/main (from OLD) adds <main file> and the branch merges it cleanly and pushes.
+merge_main_onto_reviewed() {
+  set_state reviewed "$HEAD"
+  set_state round 2
+  git -C "$WT" checkout --quiet -b fixture-main "$OLD"
+  printf '%s\n' "$2" >"$WT/$1"
+  git -C "$WT" add "$1"
+  git -C "$WT" commit --quiet -m 'test: main moves'
+  git -C "$WT" push --quiet origin fixture-main:main || fail "push fixture main"
+  git -C "$WT" update-ref refs/remotes/origin/main "$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" checkout --quiet "$BRANCH"
+  git -C "$WT" merge --quiet --no-edit origin/main || fail "fixture main merge"
+  MERGED="$(git -C "$WT" rev-parse HEAD)"
+  git -C "$WT" push --quiet origin "$BRANCH" || fail "push fixture merge"
+  printf '%s\n' "$MERGED" >"$PR_HEAD"
+}
+
+# A clean merge of main on reviewed with an unchanged review patch-id carries
+# reviewed forward and is NOTHING-TO-VERIFY, not ROUND-LIMIT (#2577).
+setup_case clean-merge-carries-reviewed
+merge_main_onto_reviewed main-only.txt 'main change'
+run_verify
+[ "$RC" = 1 ] || fail "clean-merge-carry exited $RC, want 1: $OUT $(cat "$T/stderr")"
+assert_first_verdict NOTHING-TO-VERIFY 'clean-merge-carry'
+! grep -q 'ROUND-LIMIT' <<<"$OUT" || fail "clean-merge-carry hit ROUND-LIMIT: $OUT"
+assert_no_review 'clean-merge-carry'
+assert_no_slot 'clean-merge-carry'
+[ "$(read_state reviewed)" = "$MERGED" ] || fail "clean-merge-carry did not carry reviewed to $MERGED"
+[ "$(read_state round)" = 2 ] || fail "clean-merge-carry changed round"
+grep -Eq " tkt-verify carry-reviewed $HEAD -> $MERGED merge-of-main patch-id [0-9a-f]{40}$" "${S%.state}.journal" \
+  || fail "clean-merge-carry journal line missing: $(cat "${S%.state}.journal" 2>/dev/null)"
+
+# A clean merge whose main side adds the PR's own file changes the review patch-id:
+# today's ROUND-LIMIT stands and reviewed stays put.
+setup_case clean-merge-patch-id-changes
+printf 'second change\n' >"$WT/second.txt"
+git -C "$WT" add second.txt
+git -C "$WT" commit --quiet -m 'test: second reviewed change'
+HEAD="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push --quiet origin "$BRANCH" || fail "push second change"
+merge_main_onto_reviewed change.txt 'reviewed change'
+run_verify
+[ "$RC" = 1 ] || fail "clean-merge-pid-change exited $RC, want 1: $OUT $(cat "$T/stderr")"
+assert_first_verdict ROUND-LIMIT 'clean-merge-pid-change'
+[ "$(read_state reviewed)" = "$HEAD" ] || fail "clean-merge-pid-change moved reviewed"
+! grep -q 'carry-reviewed' "${S%.state}.journal" 2>/dev/null || fail "clean-merge-pid-change journaled a carry"
 
 # Reverify cannot bypass the round cap when the recorded findings still have open P-lines.
 setup_case reverify-round-limit
