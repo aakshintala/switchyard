@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# detach: start a command that outlives the shell call that started it.
+# Usage: detach <log> <cmd> [args...]
+# Starts <cmd> in a new session (so a new process group), stdin from
+# /dev/null, stdout and stderr to <log>. When the command ends, `exit=<code>`
+# is appended as the log's last line. Prints the pid of the session leader,
+# which lives until that line is written, so `tail --pid=<pid>` and
+# `kill -0 <pid>` wait on the command itself; returns at once.
+# Why (#2590): Fiber's shell tool stops a command at 600 s with SIGTERM to the
+# command's whole process group. A `nohup <cmd> &` child stays in that group
+# (nohup ignores only SIGHUP), so it died with the shell call. setsid(1) is
+# Linux-only; perl's POSIX::setsid works on macOS and Linux.
+set -euo pipefail
+[ $# -ge 2 ] && [ -n "$1" ] || { echo "usage: detach <log> <cmd> [args...]" >&2; exit 2; }
+
+# The parent opens the log, so a bad path fails here rather than after the fork.
+# The child calls setsid (it is never a group leader, so that cannot fail), and
+# execs sh in place: sh keeps the printed pid, runs the command, and writes
+# the exit line once it ends.
+exec perl -MPOSIX -e '
+  my $log = shift @ARGV;
+  open(my $fh, ">", $log) or do { print STDERR "detach: cannot write $log: $!\n"; exit 2 };
+  defined(my $pid = fork) or do { print STDERR "detach: fork: $!\n"; exit 1 };
+  if ($pid) { print "$pid\n"; exit 0 }
+  POSIX::setsid() or die "detach: setsid: $!\n";
+  open(STDIN, "<", "/dev/null") or die;
+  open(STDOUT, ">>&", $fh) or die;
+  open(STDERR, ">>&", $fh) or die;
+  close $fh;
+  exec "/bin/sh", "-c", q{"$@"; echo "exit=$?"}, "detach", @ARGV;
+  die "detach: exec sh: $!\n";
+' "$@"

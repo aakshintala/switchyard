@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PI=1 mkbrief writes wait guidance for the lane's harness (#2578): pi's jobs-tool
-# text for a pi model, nohup plus waits under the 600 s shell kill for fiber/*,
+# text for a pi model, detach plus waits under the 600 s shell kill for fiber/*,
 # and a refusal when LANE_MODEL is unset rather than a guess.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -39,17 +39,19 @@ pi_loop='Loop (`delegate watch <id> --timeout 1700`; export the same TMPDIR as t
 mk PI=1 LANE_MODEL=muse/test >/dev/null 2>"$T/pi.err" || fail "pi brief builds: $(cat "$T/pi.err")"
 has "$pi_long" pi
 has "$pi_loop" pi
+lacks '`detach ' pi
 lacks 'nohup' pi
 lacks '__WAIT' pi
 
 # fiber/codex: no jobs tool, no foreground long command, every wait under 600 s.
 mk PI=1 LANE_MODEL=fiber/codex/gpt-6-luna:medium >/dev/null 2>"$T/fiber.err" || fail "fiber brief builds: $(cat "$T/fiber.err")"
 has 'this shell kills any command still running at 600 s' fiber
-has "\`nohup <cmd> > $R/fiber-6200-<what>.log 2>&1 & echo \$!\`" fiber
-has "\`nohup sh -c '<cmd>; echo exit=\$?' > <log> 2>&1 & echo \$!\`" fiber
+has "\`detach $R/fiber-6200-<what>.log <cmd>\`" fiber
+has 'ends the log with `exit=<code>`; judge the command by that last line' fiber
+lacks 'nohup <cmd> >' fiber
 has '`timeout 540 tail --pid=<pid> -f /dev/null`' fiber
 has '`delegate watch <id> --timeout 540`' fiber
-has 'start `gh-ci wait <pr>` under nohup' fiber
+has 'start `gh-ci wait <pr>` with detach' fiber
 has '**Every wait ends inside the turn that started it**' fiber
 lacks 'pi backgrounds' fiber
 lacks 'timeout 3600' fiber
