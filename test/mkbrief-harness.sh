@@ -51,7 +51,7 @@ has 'ends the log with `exit=<code>`; judge the command by that last line' fiber
 lacks 'nohup <cmd> >' fiber
 has '`timeout 540 tail --pid=<pid> -f /dev/null`' fiber
 has '`delegate watch <id> --timeout 540`' fiber
-has 'start `gh-ci wait <pr>` with detach' fiber
+has '`timeout 540 gh-ci wait <pr>` in the foreground' fiber
 has '**Every wait ends inside the turn that started it**' fiber
 lacks 'pi backgrounds' fiber
 lacks 'timeout 3600' fiber
