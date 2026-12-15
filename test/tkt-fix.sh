@@ -2772,7 +2772,40 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "rebuilt-round collec
 recorded="$(bash "$TKT_STATE" "$S" get fix_round.1.findings)"
 grep -Fq 'P1 heading from review' "$recorded" || fail "rebuilt-round collect did not record this dispatch's snapshot"
 ! grep -Fq 'P1 pre-rebuild finding' "$recorded" || fail "rebuilt-round collect kept the pre-rebuild findings"
-grep -Fq "P1 pre-rebuild finding" "$old_findings.before-dispatch" || fail "rebuilt-round collect lost the pre-rebuild findings"
+dispatch_at="$(grep ' tkt-job dispatch slot=fix1 id=j1$' "$journal" | tail -n 1 | cut -d' ' -f1)"
+aside="$old_findings.before-${dispatch_at//:/}"
+grep -Fq "P1 pre-rebuild finding" "$aside" || fail "rebuilt-round collect lost the pre-rebuild findings"
+grep -Fq "fix round findings set aside $old_findings -> $aside" "$journal" || fail "rebuilt-round collect did not journal the set-aside path"
+fi
+
+# An existing set-aside file for the same dispatch is never overwritten.
+if want wrapper-death-rebuilt-aside-exists; then
+setup_case wrapper-death-rebuilt-aside-exists
+run_wrapper_death wrapper-death-rebuilt-aside-exists
+journal="${S%.state}.journal"
+old_findings="$CDIR/run/switchyard-529-fix-round-1-findings.md"
+printf 'P1 pre-rebuild finding\n' >"$old_findings"
+touch -t 202001010000 "$old_findings"
+dispatch_at="$(grep ' tkt-job dispatch slot=fix1 id=j1$' "$journal" | tail -n 1 | cut -d' ' -f1)"
+aside="$old_findings.before-${dispatch_at//:/}"
+printf 'P1 earlier aside\n' >"$aside"
+run_rc=0; bash "$TKT" "$S" --verify --collect-fix j1 --no-body >"$T/aside-exists.out" 2>"$T/stderr" || run_rc=$?
+[ "$run_rc" = 2 ] || fail "collect over an existing set-aside file exited $run_rc, want 2"
+grep -Fq "tkt-fix: refusing to overwrite set-aside round findings: $aside" "$T/stderr" || fail "aside collision did not explain the refusal: $(cat "$T/stderr")"
+grep -Fq 'P1 earlier aside' "$aside" || fail "aside collision overwrote the earlier set-aside findings"
+grep -Fq 'P1 pre-rebuild finding' "$old_findings" || fail "aside collision moved the pre-rebuild findings"
+fi
+
+# A resumed dispatch journals " resume=<id>" after the job id; it still adopts.
+if want wrapper-death-resumed-dispatch; then
+setup_case wrapper-death-resumed-dispatch
+run_wrapper_death wrapper-death-resumed-dispatch
+journal="${S%.state}.journal"
+grep -q ' tkt-job dispatch slot=fix1 id=j1$' "$journal" || fail "resumed-dispatch fixture has no plain dispatch line: $(cat "$journal")"
+perl -pi -e 's/( tkt-job dispatch slot=fix1 id=j1)$/$1 resume=j0/' "$journal"
+out="$(bash "$TKT" "$S" --verify --collect-fix j1 --no-body 2>"$T/stderr")" \
+  || fail "resumed-dispatch collect exited $?: $(cat "$T/stderr")"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "resumed-dispatch collect did not collect FIX-OK: $out"
 fi
 
 if want wrapper-death-findings-snapshot; then
@@ -2828,7 +2861,7 @@ expect_slot fix5
 fi
 
 mkdir -p "$TMPDIR/review-pr"
-case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-replaced|wrapper-death-findings-recovery|wrapper-death-rebuilt-round|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
+case "${CASE:-}" in punct-verify|collect-verify|collect-verify-round-findings|model-fiber-verify|verify-model-unknown|verify-only|verify-only-already-collected|collect-verify-recorded-since|fix-prefix-resume|fix-prefix-collect-fix|fix-prefix-collect-verify|recover-gate-fail-grant-refused|collect-verify-round-advance|round-open-stale-grant-replaced|wrapper-death-findings-recovery|wrapper-death-rebuilt-round|wrapper-death-resumed-dispatch|wrapper-death-rebuilt-aside-exists|wrapper-death-findings-snapshot|wrapper-death-grant-refusal) exit 0;; esac
 
 # 1. Verify OK on an already-pushed head: no CI wait, slot fix1, reviewed set.
 setup_case ok
