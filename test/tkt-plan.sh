@@ -1421,7 +1421,14 @@ case "\$cmd" in
     printf '%s' '{"result":{"status":"DONE","text":"PLAN OK\\nholds: every check ran\\n","changeSet":{}}}' >"\$TMPDIR/delegate-jobs/rmodel1.json"
     printf 'rmodel1\n'
     ;;
-  watch) exit 0 ;;
+  watch)
+    # A case that leaves \$T/watch-finish/<id> gets that record written as the
+    # job's end before watch returns; other cases see no change.
+    if [ -f "$T/watch-finish/\$1" ]; then
+      mkdir -p "\$TMPDIR/delegate-jobs"
+      cp "$T/watch-finish/\$1" "\$TMPDIR/delegate-jobs/\$1.json"
+    fi
+    exit 0 ;;
   *) echo "stub delegate: unknown command \$cmd" >&2; exit 2 ;;
 esac
 EOF
@@ -1467,9 +1474,16 @@ rebase_plan
 printf 'ok' >"$T/pcmode"
 mkdir -p "$TMPDIR/delegate-jobs"
 printf '{"status":"RUNNING"}\n' >"$TMPDIR/delegate-jobs/j-vrunning.json"
+# The fake watch ends the job as DONE before it returns, so tkt-job collects it.
+mkdir -p "$T/watch-finish"
+printf '%s' '{"status":"DONE","result":{"status":"DONE","text":"PLAN OK\nholds: collected from j-vrunning\n","changeSet":{}}}' >"$T/watch-finish/j-vrunning"
 bash "$TKT_STATE" "$S" set job.verifier-r1 j-vrunning || fail "verifier-running seed job"
 runs_before="$(grep -c '^run|' "$T/stub.log")"
 TKT_BIN="$T/realbin" run_plan verify
+rm -f "$T/watch-finish/j-vrunning"
+[ "$RC" -eq 0 ] || fail "verifier-running collects a PLAN OK (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "verifier-running"
+grep -q 'holds: collected from j-vrunning' "$(state_get last_report)" || fail "verifier-running reports the adopted job's text"
 [ "$(grep -c '^run|' "$T/stub.log")" = "$runs_before" ] || fail "verifier-running dispatches no second Verifier"
 [ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "j-vrunning" ] || fail "verifier-running keeps the stored job id"
 grep -q 'tkt-plan slot verifier-r1 keeps running job=j-vrunning' "$CDIR/tkt.journal" || fail "verifier-running journals the keep"
