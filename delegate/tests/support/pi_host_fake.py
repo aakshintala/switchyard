@@ -441,7 +441,9 @@ def main():
     os.makedirs(FAKE_DIR, exist_ok=True)
     write_file("argv.txt", "\n".join(sys.argv[1:]) + ("\n" if sys.argv[1:] else ""))
     write_file("host.pid", str(os.getpid()) + "\n")
-    write_file("tmpdir.txt", os.environ.get("TMPDIR", ""))
+    # Rename into place, so a reader that sees the file sees all of it.
+    write_file("tmpdir.txt.tmp", os.environ.get("TMPDIR", ""))
+    os.replace(path("tmpdir.txt.tmp"), path("tmpdir.txt"))
     try:
         append_index = sys.argv.index("--append-system-prompt")
         append_path = sys.argv[append_index + 1]

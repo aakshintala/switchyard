@@ -1706,6 +1706,12 @@ fn stop_session(shared: &Arc<Shared>, interrupt: bool) -> Value {
             .ok()
             .flatten()
             .and_then(|status| status.code());
+        // A stopped pi session drops its private TMPDIR before it is recorded
+        // dead, so a caller that sees the stop sees the dir gone. Any other end
+        // keeps the dir for evidence until box-tmp-reap finds it stale (#2569).
+        if shared.kind == HostKind::Pi {
+            let _ = fs::remove_dir_all(crate::backends::pi::private_tmpdir_path(&shared.id));
+        }
         mark_dead(
             &shared.store,
             &shared.paths,
@@ -2008,13 +2014,6 @@ fn cleanup_after_host(
         let _ = thread.join();
     }
     remove_socket(&shared.paths, &shared.id, socket);
-    // A stopped pi session drops its private TMPDIR; any other end keeps it
-    // for evidence until box-tmp-reap finds it stale (#2569).
-    if shared.kind == HostKind::Pi
-        && shared.store.snapshot().dead.map(|dead| dead.reason) == Some(DeadReason::Stopped)
-    {
-        let _ = fs::remove_dir_all(crate::backends::pi::private_tmpdir_path(&shared.id));
-    }
     guard.disarm();
     if shared.fatal_write.load(Ordering::SeqCst) {
         1

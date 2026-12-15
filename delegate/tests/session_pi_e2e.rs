@@ -509,12 +509,14 @@ fn pi_host_gets_a_private_tmpdir_that_a_stop_removes() {
         None,
         &[("TMPDIR", caller_tmp.to_str().unwrap())],
     );
-    assert!(stopped.status.success());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while private.exists() {
-        assert!(Instant::now() < deadline, "stop kept {private:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    // The supervisor drops the dir before it records the stop.
+    assert_eq!(h.state(&id)["dead"]["reason"], "stopped");
+    assert!(!private.exists(), "stop kept {private:?}");
 }
 
 #[test]
