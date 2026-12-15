@@ -4030,6 +4030,45 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=2' || fail "owned-t
 ! grep -q '^job|' "$T/calls.log" || fail "owned-two-gatefail: dispatched past the stop"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-two-gatefail: the stop changed the round"
 
+# DECISION-2575-1: a granted round that fails its gate counts too. Two gate
+# failures stop at two; a grant for round 3 dispatches a third, which fails its
+# gate and spends the grant; the next run stops at three, not before.
+setup_case owned-gatefail-third
+printf gate-fail >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-third: first run: $out"
+GT1="$(git -C "$WT" rev-parse HEAD)"
+write_job_record j1 "$OLD" "$GT1" "" DONE
+oh_unpushed
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-third: second run: $out $(cat "$T/stderr")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-gatefail-third: two gate failures did not reach round 2"
+GT2="$(git -C "$WT" rev-parse HEAD)"
+# The stub names every job j1; give each round its own record, as delegate does.
+bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+write_job_record j2 "$GT1" "$GT2" "" DONE
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=2' || fail "owned-gatefail-third: no stop at two without a grant (rc=$run_rc): $out"
+! grep -q '^job|' "$T/calls.log" || fail "owned-gatefail-third: dispatched at two without a grant"
+# A real grant is posted after the two failures' verdict stamps.
+write_ruling_comment 956 'grants: round 3' '' OWNER 2099-01-01T00:00:00Z
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 956 2>"$T/stderr")" || run_rc=$?
+! head -n 1 <<<"$out" | grep -q 'ROUND-LIMIT' || fail "owned-gatefail-third: the granted third round stopped before dispatch: $out"
+grep -q '^job|' "$T/calls.log" || fail "owned-gatefail-third: the granted third round did not dispatch"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-third: third run (rc=$run_rc): $out $(cat "$T/stderr")"
+[ "$(git -C "$WT" rev-parse HEAD^)" = "$GT2" ] || fail "owned-gatefail-third: third round did not start from the accepted head"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "owned-gatefail-third: the granted gate-failed round did not count"
+GT3="$(git -C "$WT" rev-parse HEAD)"
+bash "$TKT_STATE" "$S" set job.fix3 j3 >/dev/null
+write_job_record j3 "$GT2" "$GT3" "" DONE
+printf done >"$T/jobmode"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=3' || fail "owned-gatefail-third: did not stop at three (rc=$run_rc): $out"
+! grep -q '^job|' "$T/calls.log" || fail "owned-gatefail-third: dispatched past the third failure"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "owned-gatefail-third: the stop changed the round"
+
 # The PR head is a pushed round between the state head and HEAD, on its
 # first-parent path; every commit from the state head is a recorded job's.
 setup_case owned-pr-mid
