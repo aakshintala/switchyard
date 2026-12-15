@@ -82,14 +82,44 @@ done
 { grep -qx out "$T/exit3.log" && grep -qx err "$T/exit3.log"; } || fail "exit3: log lacks the command's stdout and stderr"
 echo "PASS: log ends with exit=<code>"
 
+# The command's output need not end in a newline: the exit line still
+# starts its own line, and output that does end in one gets no blank line.
+pid=$("$DETACH" "$T/nonl.log" printf x)
+started+=("$pid")
+gone "$pid" || fail "nonl: printf still running"
+[ "$(cat "$T/nonl.log")" = "x
+exit=0" ] || fail "nonl: log is '$(cat "$T/nonl.log")', want x then exit=0 on its own line"
+pid=$("$DETACH" "$T/nl.log" printf 'x\n')
+started+=("$pid")
+gone "$pid" || fail "nl: printf still running"
+[ "$(cat "$T/nl.log")" = "x
+exit=0" ] || fail "nl: log is '$(cat "$T/nl.log")', want no blank line before exit=0"
+echo "PASS: exit line starts its own line"
+
 # The printed pid lives as long as the command: a waiter on it sees the end.
-pid=$("$DETACH" "$T/live.log" sleep 1)
+# The command blocks opening a FIFO until the test opens it for writing, so it
+# is still running for the checks whatever the machine's speed.
+mkfifo "$T/gate"
+pid=$("$DETACH" "$T/live.log" cat "$T/gate")
 started+=("$pid")
 kill -0 "$pid" 2>/dev/null || fail "pid $pid gone before the command ended"
-grep -q '^exit=' "$T/live.log" && fail "exit line written before the command ended"
+! grep -q '^exit=' "$T/live.log" || fail "exit line written before the command ended"
+: >"$T/gate"
 gone "$pid" || fail "pid $pid outlived its command"
 [ "$(tail -n 1 "$T/live.log")" = exit=0 ] || fail "live: exit line missing once the pid ended"
 echo "PASS: printed pid lives until the exit line"
+
+# Handshake: by the time detach prints the pid, that pid already leads its own
+# session and group, so a group kill right after detach returns cannot reach it.
+for n in $(seq 1 20); do
+  pid=$("$DETACH" "$T/hs.log" sleep 30)
+  started+=("$pid")
+  pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
+  [ "$pgid" = "$pid" ] || fail "handshake run $n: pid $pid in group $pgid when detach returned"
+  kill -TERM -- "-$pid"
+  gone "$pid" || fail "handshake run $n: pid $pid did not stop"
+done
+echo "PASS: pid leads its own group when detach returns"
 
 # stdin is /dev/null, not the caller's.
 pid=$(echo leaked | "$DETACH" "$T/stdin.log" cat)
