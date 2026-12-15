@@ -55,7 +55,7 @@ printf 'ok mkbrief-resolves-sibling-template-and-home-paths\n'
 (
   cd "$T"
   HOME="$T/home" FW_RUN="$T/run" RUN_DIR="$T/run" FW_REPO="$T/repo" \
-    FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" SKIP_PATHS=1 TKT=1 PI=1 \
+    FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" SKIP_PATHS=1 TKT=1 PI=1 LANE_MODEL=muse/test \
     bash "$bin/mkbrief.sh" 1476 feat/1476-pi-selfgrant "$T/notes.md"
 )
 pi_brief="$T/run/fiber-1476-orchestrator-brief.md"

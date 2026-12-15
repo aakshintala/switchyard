@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # mkbrief <issue> <branch> <notes-file>  -> $HOME/work/fiber-worktrees/flywheel/run/fiber-<issue>-orchestrator-brief.md
-# PI=1 (with TKT=1): the pi/muse RPC lane template, template-pi.md in lib/.
+# PI=1 (with TKT=1): the pi/muse RPC lane template, template-pi.md in lib/. It needs
+# LANE_MODEL, the model bin/lane-model printed: fiber/* gets nohup + bounded-wait
+# guidance (that shell kills a command at 600 s), any other model pi's (#2578).
 # TKT=1: state-mode brief from template-tkt.md in lib/ plus run/fiber-<issue>-extra.md; CLOSING fills __CLOSING__ (default "Resolves #<n>").
 # RUN_DIR and TPL_DIR override the run and template directories (tests).
 # SPLIT=<label>: a split sub-lane's brief (tkt-start --split). Its Start line runs
@@ -84,7 +86,25 @@ if [ -z "${SKIP_PATHS:-}" ]; then
   [ -n "$bad" ] && { printf 'notes name paths missing on origin/main (git fetch first, or mark the line "new"):\n%s\n' "$bad" >&2; exit 2; }
 fi
 if [ "${TKT:-}" = 1 ]; then
-  tpl=$T/lib/template-tkt.md; [ "${PI:-}" = 1 ] && tpl=$T/lib/template-pi.md
+  tpl=$T/lib/template-tkt.md; wait_fill=""
+  if [ "${PI:-}" = 1 ]; then
+    tpl=$T/lib/template-pi.md
+    # Wait guidance follows the harness the lane runs on (#2578): pi backgrounds
+    # a command after 30 s and has a `jobs` tool; fiber/* kills any command at
+    # 600 s and has neither. Refuse to guess: the wrong text got #6200's
+    # foreground tkt-drive killed at 10 minutes.
+    case "${LANE_MODEL:-}" in
+      '') echo "PI=1 needs LANE_MODEL: the model the lane runs on, as bin/lane-model prints it first (e.g. fiber/codex/gpt-6-luna:medium); it picks the brief's wait guidance." >&2; exit 2 ;;
+      fiber/*)
+        wait_long='Long commands: this shell kills any command still running at 600 s (SIGTERM, exit 143), and there is no `jobs` tool. Start every command that can outlast that in the background with its own log: tkt-start, tkt-plan, tkt-build, tkt-fix, tkt-ship, tkt-drive, file-claim, gates, tests and cargo builds, as `nohup <cmd> > __RUN__/fiber-__N__-<what>.log 2>&1 & echo $!`; a gate or test, judged by its exit code, as `nohup sh -c '"'"'<cmd>; echo exit=$?'"'"' > <log> 2>&1 & echo $!`. Record the pid, then run `timeout 540 tail --pid=<pid> -f /dev/null` and read the log. A timed-out wait (exit 124) leaves the command running: repeat the wait, each in its own shell call, until the pid has exited. CI takes 30+ min, so tkt-ship needs several waits; never kill or restart it. Put bash `timeout` only on a wait, never on the command itself: it kills the command on expiry (exit 143).'
+        wait_loop='Loop (`delegate watch <id> --timeout 540`, `gh-ci wait <pr> --timeout 540` or the pid wait above, each a new shell call inside the 600 s kill; a timeout there leaves the work running; export the same TMPDIR as the job, and check `ps` for the supervisor if it says unknown job) until DONE/FAILED' ;;
+      *)
+        wait_long='Long commands: after 30 s, pi backgrounds any still-running bash command and gives a job ID and log path; it is still running, not failed. Wait with the `jobs` tool (`wait`, timeout 3600) and read its log. A timed-out `wait` leaves the job running; wait until it exits. CI takes 30+ min, so tkt-ship outlasts a 30-min wait. Never kill or restart it. Run tkt-start, tkt-plan, tkt-build, tkt-fix, tkt-ship, tkt-drive, file-claim, gh-ci wait, delegate watch, gates and tests without bash `timeout`: it kills on expiry (exit 143), even after the command became a job; `timeout: 30` kills tkt-start mid-run.'
+        wait_loop='Loop (`delegate watch <id> --timeout 1700`; export the same TMPDIR as the job, and check `ps` for the supervisor if it says unknown job) until DONE/FAILED' ;;
+    esac
+    # First in the sed script, so the __RUN__ and __N__ they carry are filled after.
+    wait_fill="s|__WAIT_LONG__|$(printf '%s' "$wait_long" | sed 's/[\\&|]/\\&/g')|; s|__WAIT_LOOP__|$(printf '%s' "$wait_loop" | sed 's/[\\&|]/\\&/g')|; "
+  fi
   closing=${CLOSING:-Resolves #$n}; closing_esc=$(printf '%s' "$closing" | sed 's/[\\&|]/\\&/g')
   # The extra file is an input, not an output: it holds the one project rule
   # this ticket turns on, written by whoever briefs the lane. Writing it with
@@ -100,7 +120,7 @@ if [ "${TKT:-}" = 1 ]; then
     # Before the general fill: the split's run and state; the spec stays the parent's.
     split_fill="s|--run __RUN__ |--run __RUN__/fiber-__N__-$split_esc --split $split_esc |; s|State file __RUN__/fiber-__N__\.state|State file __RUN__/fiber-__N__-$split_esc/fiber-__N__.state|; "
   fi
-  fill="${split_fill}s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g; s|__REPO__|$repo_esc|g; s|__CHECKOUT__|$checkout_esc|g"
+  fill="${wait_fill}${split_fill}s|__HOME__|$home_esc|g; s|__RUN__|$R|g; s|__CLOSING__|$closing_esc|g; s|__N__|$n|g; s|__BR__|$br|g; s|__PARENT__|$parent|g; s|__POOL__|$pool_esc|g; s|__REPO__|$repo_esc|g; s|__CHECKOUT__|$checkout_esc|g"
 else
   echo "no TKT=1: pass TKT=1 (with PI=1 for a muse lane)." >&2
   exit 2

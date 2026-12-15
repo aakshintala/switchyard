@@ -175,7 +175,7 @@ build_current_brief() {
   (
     unset FW_REPO FW_CHECKOUT FW_RUN RUN_DIR
     HOME="$T/home" FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" \
-      TPL_DIR="$bin" POOL_FILE="$bin/lib/pool.md" TKT=1 PI="$pi" SKIP_PATHS=1 \
+      TPL_DIR="$bin" POOL_FILE="$bin/lib/pool.md" TKT=1 PI="$pi" LANE_MODEL=fiber/codex/test SKIP_PATHS=1 \
       CLOSING='Part of #2313' bash "$bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" \
       >/dev/null
   )
@@ -195,7 +195,7 @@ check_default_brief() {
   mkdir -p "$default_run"
   HOME="$T/home" FW_RUN="$default_run" FW_REPO=aakshintala/fiber FW_CHECKOUT='~/work/fiber' \
     FW_WORKTREE_ROOT="$T/home/work/fiber-worktrees" TPL_DIR="$bin" POOL_FILE="$bin/lib/pool.md" \
-    TKT=1 PI="$pi" SKIP_PATHS=1 CLOSING='Part of #2313' \
+    TKT=1 PI="$pi" LANE_MODEL=fiber/codex/test SKIP_PATHS=1 CLOSING='Part of #2313' \
     bash "$bin/mkbrief.sh" 2313 feat/2313-fw-repo "$T/notes.md" >/dev/null 2>&1 || true
   [ -s "$default_run/fiber-2313-orchestrator-brief.md" ] && cmp -s "$f" "$default_run/fiber-2313-orchestrator-brief.md" \
     || fail "default brief (PI=$pi) differs from one built with the default values set explicitly"

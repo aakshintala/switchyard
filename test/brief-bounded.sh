@@ -107,7 +107,7 @@ build_brief() {
   HOME="$LAUNCH_HOME" CLOSING="Resolves #$ISSUE" FW_PARENT='flywheel [test00]' FW_RUN='' FW_REPO="$ROOT" \
     FW_WORKTREE_ROOT="$LAUNCH_HOME/work/fiber-worktrees" FW_LIB='' POOL_FILE="$ROOT/bin/lib/pool.md" \
     TPL_DIR="$ROOT/bin" RUN_DIR="$run_dir" TAG="$ISSUE" SKIP_PATHS=1 \
-    TKT=1 PI="$pi" bash "$MKBRIEF" "$ISSUE" "$BRANCH" "$TMP_ROOT/notes.md" \
+    TKT=1 PI="$pi" LANE_MODEL=fiber/codex/gpt-6-luna:medium bash "$MKBRIEF" "$ISSUE" "$BRANCH" "$TMP_ROOT/notes.md" \
       >/dev/null 2>"$TMP_ROOT/$kind.err" || fail "mkbrief fills template-$kind.md: $(cat "$TMP_ROOT/$kind.err")"
   [ -r "$template" ] || fail "template-$kind.md exists"
   printf '%s\n' "$run_dir/fiber-$ISSUE-orchestrator-brief.md"
