@@ -1,4 +1,28 @@
 # Stale job-slot clear for tkt-* tools (#2155). Source job-walk.sh first.
+# job_status_terminal STATUS: a job status that no longer changes.
+job_status_terminal() {
+  case "$1" in
+    DONE|DONE_WITH_CONCERNS|BLOCKED|NEEDS_CONTEXT|ERROR|STALLED|CANCELLED) return 0 ;;
+  esac
+  return 1
+}
+
+# job_slot_running ID: the newest readable record in ID's supersededBy chain
+# holds a status that is not terminal. A missing or unreadable record, or a
+# broken chain, is not running: there is no job to watch.
+job_slot_running() {
+  local walk chain_id record newest=""
+  [ -n "$1" ] || return 1
+  walk="$(job_walk_superseded "$1")" || return 1
+  while IFS=$'\t' read -r chain_id record; do
+    [ -n "$chain_id" ] || continue
+    [ -r "$record" ] || return 1
+    newest="$record"
+  done <<<"$walk"
+  [ -n "$newest" ] || return 1
+  ! job_status_terminal "$(jq -r '.status // ""' "$newest" 2>/dev/null)"
+}
+
 # job_slot_clear_if_collected STATE_TOOL STATE SLOT ID WORKTREE CALLER clears
 # job.SLOT only when all hold, and journals the clear:
 # - the state journal records tkt-job's dispatch of ID into SLOT (a hand-set
@@ -23,10 +47,7 @@ job_slot_clear_if_collected() {
     newest_id="$chain_id"; newest_record="$record"
   done <<<"$walk"
   [ -n "$newest_record" ] || return 1
-  case "$(jq -r '.status // ""' "$newest_record" 2>/dev/null)" in
-    DONE|DONE_WITH_CONCERNS|BLOCKED|NEEDS_CONTEXT|ERROR|STALLED|CANCELLED) ;;
-    *) return 1 ;;
-  esac
+  job_status_terminal "$(jq -r '.status // ""' "$newest_record" 2>/dev/null)" || return 1
   awk -v i="id=$newest_id" '$2 == "tkt-job" && $3 != "dispatch" && $3 != "gate" {
       for (k = 4; k <= NF; k++) if ($k == i) found = 1 }
     END { exit !found }' "$journal" || return 1

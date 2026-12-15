@@ -1421,7 +1421,14 @@ case "\$cmd" in
     printf '%s' '{"result":{"status":"DONE","text":"PLAN OK\\nholds: every check ran\\n","changeSet":{}}}' >"\$TMPDIR/delegate-jobs/rmodel1.json"
     printf 'rmodel1\n'
     ;;
-  watch) exit 0 ;;
+  watch)
+    # A case that leaves \$T/watch-finish/<id> gets that record written as the
+    # job's end before watch returns; other cases see no change.
+    if [ -f "$T/watch-finish/\$1" ]; then
+      mkdir -p "\$TMPDIR/delegate-jobs"
+      cp "$T/watch-finish/\$1" "\$TMPDIR/delegate-jobs/\$1.json"
+    fi
+    exit 0 ;;
   *) echo "stub delegate: unknown command \$cmd" >&2; exit 2 ;;
 esac
 EOF
@@ -1460,6 +1467,39 @@ expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "stale verify"
 [ "$(grep -c '^run|' "$T/stub.log")" = "$((runs_before + 1))" ] || fail "stale verify dispatches a fresh job"
 [ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" != "j-stale" ] || fail "stale verify retires the stale job id"
 [ "$(bash "$TKT_STATE" "$S" get verifier_round)" = "1" ] || fail "stale verify counts the round"
+
+# --- a rerun keeps a running Verifier: no second dispatch (#2585) ---
+setup_case verifier-running
+rebase_plan
+printf 'ok' >"$T/pcmode"
+mkdir -p "$TMPDIR/delegate-jobs"
+printf '{"status":"RUNNING"}\n' >"$TMPDIR/delegate-jobs/j-vrunning.json"
+# The fake watch ends the job as DONE before it returns, so tkt-job collects it.
+mkdir -p "$T/watch-finish"
+printf '%s' '{"status":"DONE","result":{"status":"DONE","text":"PLAN OK\nholds: collected from j-vrunning\n","changeSet":{}}}' >"$T/watch-finish/j-vrunning"
+bash "$TKT_STATE" "$S" set job.verifier-r1 j-vrunning || fail "verifier-running seed job"
+runs_before="$(grep -c '^run|' "$T/stub.log")"
+TKT_BIN="$T/realbin" run_plan verify
+rm -f "$T/watch-finish/j-vrunning"
+[ "$RC" -eq 0 ] || fail "verifier-running collects a PLAN OK (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan PLAN-OK out=* log=*" "verifier-running"
+grep -q 'holds: collected from j-vrunning' "$(state_get last_report)" || fail "verifier-running reports the adopted job's text"
+[ "$(grep -c '^run|' "$T/stub.log")" = "$runs_before" ] || fail "verifier-running dispatches no second Verifier"
+[ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "j-vrunning" ] || fail "verifier-running keeps the stored job id"
+grep -q 'tkt-plan slot verifier-r1 keeps running job=j-vrunning' "$CDIR/tkt.journal" || fail "verifier-running journals the keep"
+
+# --- a finished (failed) round's job is cleared and a fresh one dispatched ---
+setup_case verifier-finished
+rebase_plan
+printf 'ok' >"$T/pcmode"
+printf '{"status":"ERROR"}\n' >"$TMPDIR/delegate-jobs/j-verror.json"
+bash "$TKT_STATE" "$S" set job.verifier-r1 j-verror || fail "verifier-finished seed job"
+runs_before="$(grep -c '^run|' "$T/stub.log")"
+TKT_BIN="$T/realbin" run_plan verify
+[ "$RC" -eq 0 ] || fail "verifier-finished exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$(grep -c '^run|' "$T/stub.log")" = "$((runs_before + 1))" ] || fail "verifier-finished dispatches a fresh job"
+[ "$(bash "$TKT_STATE" "$S" get job.verifier-r1)" = "rmodel1" ] || fail "verifier-finished stores the fresh job id"
+! grep -q 'keeps running job=j-verror' "$CDIR/tkt.journal" || fail "verifier-finished journals no keep"
 
 # --- DONE_WITH_CONCERNS: the report is the product, so the round stands ---
 setup_case concerns
