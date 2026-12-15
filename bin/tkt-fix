@@ -536,6 +536,8 @@ slot="fix$n"
 round_granted=0
 grant_dispatch=0
 adopt_pending=0
+stale_round_findings=""
+stale_round_findings_aside=""
 adopt_job=""
 resume_owner=""
 if [ -n "$collect_fix_job" ]; then slot="$(collect_fix_slot "$collect_fix_job" "$slot")"; fi
@@ -602,16 +604,37 @@ if [ -n "$collect_fix_job" ]; then
     collect_start="$(t get "fix_round.$knum.start" 2>/dev/null || true)"
     collect_findings_write="$run/$namebase$part_suffix-fix-round-$knum-findings.md"
     collect_head_before=""
+    # Scope to this job's last dispatch line (#2587): a round rebuilt after an
+    # earlier attempt reuses the round number, findings path and journal text.
+    # Prints the dispatch stamp, then "written" if a findings write follows it.
+    # A resumed dispatch appends " resume=<id>"; the space keeps the id whole.
+    collect_dispatch="$(awk -v d="tkt-job dispatch slot=$slot id=$collect_fix_job" \
+      -v w="fix round findings write $collect_findings_write" '
+      { rest = substr($0, index($0, " ") + 1) }
+      rest == d || index(rest, d " ") == 1 { stamp = $1; written = "" }
+      stamp != "" && rest == w { written = "written" }
+      END { if (stamp != "") print stamp, written }' "${state%.state}.journal" 2>/dev/null || true)"
+    collect_dispatch_at="${collect_dispatch%% *}"
     if [ -n "$collect_record" ] && [ -r "$collect_record" ] \
-      && grep -Fq "tkt-job dispatch slot=$slot id=$collect_fix_job" "${state%.state}.journal" 2>/dev/null \
-      && ! grep -Fq "fix round findings write $collect_findings_write" "${state%.state}.journal" 2>/dev/null; then
+      && [ -n "$collect_dispatch_at" ] && [ "$collect_dispatch" = "$collect_dispatch_at " ]; then
       collect_head_before="$(jq -r '.result.changeSet.headBefore // empty' "$collect_record" 2>/dev/null || true)"
     fi
+    # record_round_findings copies the file before it journals the write, so a
+    # death between them leaves this dispatch's file with no journal line: the
+    # file's own mtime must also predate the dispatch.
+    collect_findings_at=""
+    if [ -e "$collect_findings_write" ]; then
+      collect_findings_at="$(date -u -r "$collect_findings_write" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')"
+    fi
     if [ -n "$collect_start" ] && [ "$collect_head_before" = "$collect_start" ] \
-      && [ ! -e "$collect_findings_write" ]; then
+      && { [ -z "$collect_findings_at" ] || [[ "$collect_findings_at" < "$collect_dispatch_at" ]]; }; then
       # Use the staged snapshot for this attempt, but let the normal post-id
       # record_round_findings path promote it only after collection dispatches.
       findings="$findings_source"
+      if [ -n "$collect_findings_at" ]; then
+        stale_round_findings="$collect_findings_write"
+        stale_round_findings_aside="$collect_findings_write.before-${collect_dispatch_at//:/}"
+      fi
     fi
   fi
   [ -n "$findings" ] || { echo "tkt-fix: missing recorded round findings: fix_round.$knum.findings" >&2; exit 2; }
@@ -1376,6 +1399,14 @@ record_round_findings() {
     return 0
   fi
   path="$run/$namebase$part_suffix-fix-round-$knum-findings.md"
+  if [ -e "$path" ] && [ "$path" = "$stale_round_findings" ]; then
+    # The collect adopt path proved this file predates the dispatch; keep it aside.
+    if [ -e "$stale_round_findings_aside" ]; then
+      echo "tkt-fix: refusing to overwrite set-aside round findings: $stale_round_findings_aside" >&2; exit 2
+    fi
+    mv "$path" "$stale_round_findings_aside" || { echo "tkt-fix: cannot set aside stale round findings: $path" >&2; exit 2; }
+    t journal "fix round findings set aside $path -> $stale_round_findings_aside"
+  fi
   if [ -e "$path" ]; then
     state_arg="$(printf '%q' "$state")"; path_arg="$(printf '%q' "$path")"
     echo "tkt-fix: refusing to overwrite unrecorded round findings: $path" >&2
