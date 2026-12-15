@@ -4060,6 +4060,37 @@ oh_unpushed
 oh_rerun owned-main-merge "$MH"
 grep -Fq "merge-of-main head $OLD -> $MH" "${S%.state}.journal" || fail "owned-main-merge: journal: $(cat "${S%.state}.journal")"
 
+# fiber #6182: a recorded resolve job merged origin/main into the PR head with a
+# real conflict, resolved it and committed; its gate was red, so the merge is
+# unpushed. The state head was then set to the merge: state head = HEAD, PR
+# head behind. The job's headBefore..headAfter range owns the merge.
+setup_case owned-conflict-merge
+fixture_commit clash.txt ours "ours" || fail "owned-conflict-merge: branch commit"
+OC_PR="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin tkt-529 || fail "owned-conflict-merge: push branch"
+git -C "$WT" checkout -q --detach origin/main || fail "owned-conflict-merge: checkout main"
+printf 'theirs\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m "main clash" || fail "owned-conflict-merge: main commit"
+git -C "$WT" push -q origin HEAD:main || fail "owned-conflict-merge: push main"
+OC_MAIN="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" checkout -q tkt-529 || fail "owned-conflict-merge: branch"
+git -C "$WT" -c user.email=t@t -c user.name=t merge -q --no-ff -m "merge main" "$OC_MAIN" >/dev/null 2>&1 \
+  && fail "owned-conflict-merge: expected a conflict"
+printf 'resolved\n' >"$WT/clash.txt"; git -C "$WT" add clash.txt
+git -C "$WT" -c user.email=t@t -c user.name=t commit -q --no-edit || fail "owned-conflict-merge: commit resolution"
+OC_MERGE="$(git -C "$WT" rev-parse HEAD)"
+[ "$(git -C "$WT" rev-parse "$OC_MERGE^2")" = "$OC_MAIN" ] || fail "owned-conflict-merge: merge parents"
+write_job_record jr1 "$OC_PR" "$OC_MERGE" "" DONE
+jq --arg m "$OC_MAIN" --arg h "$OC_MERGE" \
+  '.result.changeSet.newCommits = [$m, $h] | .result.gateResult = {passed:false,command:"true",exitCode:1,outputTail:"red",outputPath:"/tmp/gate.log",startedAtMs:1700000000000,durationMs:0}' \
+  "$TMPDIR/delegate-jobs/jr1.json" >"$TMPDIR/delegate-jobs/jr1.json.tmp" \
+  && mv "$TMPDIR/delegate-jobs/jr1.json.tmp" "$TMPDIR/delegate-jobs/jr1.json" || fail "owned-conflict-merge: red gate record"
+bash "$TKT_STATE" "$S" set job.resolve1 jr1 >/dev/null
+bash "$TKT_STATE" "$S" set head "$OC_MERGE" >/dev/null
+oh_unpushed
+oh_rerun owned-conflict-merge "$OC_MERGE"
+grep -Fq "job-commits head $OC_PR -> $OC_MERGE jobs=jr1 commits=$OC_MERGE:jr1" "${S%.state}.journal" || fail "owned-conflict-merge: journal: $(cat "${S%.state}.journal")"
+
 # Negative: an unpushed child commit no job record names still drifts.
 setup_case owned-unowned
 fixture_commit stray.txt stray "stray commit"
