@@ -1301,21 +1301,32 @@ awk -v expected="$expected_replacement" 'substr($0, 22) == expected { found++ } 
 new_prompt_hash="$(shasum -a 256 <"$T/brief-changed.md" | awk '{print $1}')"
 [ "$(bash "$TKT_STATE" "$S" get job.lane.prompt)" = "$new_prompt_hash" ] || fail "finished prompt replacement stores the new prompt hash"
 
-# --- a running stored job keeps the different-prompt refusal -----------------
+# --- a running stored job with a different prompt is adopted and watched ----
+# A killed tkt-drive's rerun finds its own lane still running while the brief
+# moved (a re-set plan Base, a re-pushed extra file): it watches that job to its
+# end instead of refusing (#2580), and the slot keeps the dispatched prompt.
 setup_case prompt-changed-running
 reset_stub
-make_record stub-1 DONE 0 0 1 0
+make_record stub-1 DONE 0 1 2 0
 run_job --slot lane --brief "$T/brief.md"
 [ "$RC" -eq 0 ] || fail "initial prompt dispatch exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+old_prompt_hash="$(shasum -a 256 <"$T/brief.md" | awk '{print $1}')"
 jq '.status = "RUNNING"' "$T/tmp/delegate-jobs/stub-1.json" >"$T/tmp/delegate-jobs/stub-1.json.tmp" \
   && mv "$T/tmp/delegate-jobs/stub-1.json.tmp" "$T/tmp/delegate-jobs/stub-1.json" \
   || fail "mark stored job running"
 printf 'a different prompt\n' >"$T/brief-changed.md"
+new_prompt_hash="$(shasum -a 256 <"$T/brief-changed.md" | awk '{print $1}')"
 run_job --slot lane --brief "$T/brief-changed.md"
-[ "$RC" -eq 2 ] || fail "running job with different prompt exits 2 (rc=$RC)"
-grep -Fqx "ERROR slot lane holds running job stub-1 with a different prompt: let it finish or run \`delegate cancel stub-1\`, then rerun; a finished job is replaced automatically" "$CDIR/stderr.txt" || fail "running job keeps the exact different-prompt refusal: $(cat "$CDIR/stderr.txt")"
-[ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "running job with different prompt dispatches no new job"
-[ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 1 ] || fail "running job with different prompt does not watch the old job again"
+[ "$RC" -eq 0 ] || fail "running job with different prompt is adopted and exits per its verdict (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job DONE id=stub-1 head=bbbb commits=1 gate=PASS reused=stub-1 *" "adopted running job"
+! grep -q '^ERROR slot lane holds running job' "$CDIR/stderr.txt" || fail "adopted running job reports no refusal"
+grep -Fq "tkt-job: slot lane job stub-1 is still running from an earlier prompt; watching it to its end" "$CDIR/stderr.txt" || fail "adopted running job says it watches: $(cat "$CDIR/stderr.txt")"
+expected_adopt="tkt-job slot lane adopted running job=stub-1 prompt=$old_prompt_hash: rerun prompt=$new_prompt_hash differs, watching it"
+awk -v expected="$expected_adopt" 'substr($0, 22) == expected { found++ } END { exit found != 1 }' "$CDIR/tkt.journal" || fail "adopted running job journals the exact line: $(cat "$CDIR/tkt.journal")"
+[ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "adopted running job dispatches no new job"
+[ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 2 ] || fail "adopted running job is watched again"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "adopted running job keeps the slot id"
+[ "$(bash "$TKT_STATE" "$S" get job.lane.prompt)" = "$old_prompt_hash" ] || fail "adopted running job keeps the dispatched prompt hash"
 
 # --- a stopped stored job (BLOCKED, NEEDS_CONTEXT, STALLED) is replaced too ---
 # Answering such a job goes through --resume, which skips the prompt check.
