@@ -74,13 +74,15 @@ tkt_accept_conflicted_merge_of_main() {
 }
 
 # tkt_job_commit_lines <worktree> <state file>
-# Prints "<full sha> <job id>" for every commit in .result.changeSet.newCommits
-# of a delegate job record named by a job.* key of <state file>, and for every
-# commit in its headBefore..headAfter when headBefore is an ancestor of
-# headAfter (#2575: a gate-failed round's record still names its heads).
-# supersededBy chains are followed; records come from job-record only. Needs $script_dir.
+# Prints "<full sha> <job id>" for the commits of each delegate job record named
+# by a job.* key of <state file> (supersededBy chains followed; records come
+# from job-record only). When the record's headBefore is an ancestor of its
+# headAfter, those are every commit in headBefore..headAfter, so a gate-failed
+# round's record still names its commits (#2575), and a newCommits entry
+# outside that range names nothing. Otherwise they are .result.changeSet.newCommits.
+# Needs $script_dir.
 tkt_job_commit_lines() {
-  local wt="$1" sf="$2" key val id rec next seen c hb ha
+  local wt="$1" sf="$2" key val id rec next seen c hb ha range
   while IFS= read -r key; do
     val="${key#*=}"
     case "$val" in ''|*[!0-9a-zA-Z._-]*) continue ;; esac
@@ -91,17 +93,19 @@ tkt_job_commit_lines() {
       # shellcheck disable=SC2154  # set by the sourcing tool
       rec="$(bash "$script_dir/job-record" "$id" 2>/dev/null || true)"
       [ -f "$rec" ] || break
-      while IFS= read -r c; do
-        [ -n "$c" ] || continue
-        c="$(git -C "$wt" rev-parse --verify -q "$c^{commit}" 2>/dev/null)" || continue
-        printf '%s %s\n' "$c" "$id"
-      done < <(jq -r '.result.changeSet.newCommits[]? | if type=="object" then (.sha // .oid // .id // .commit // empty) else . end' "$rec" 2>/dev/null)
       hb="$(jq -r '.result.changeSet.headBefore // empty' "$rec" 2>/dev/null || true)"
       ha="$(jq -r '.result.changeSet.headAfter // empty' "$rec" 2>/dev/null || true)"
       if [ -n "$hb" ] && [ -n "$ha" ] && git -C "$wt" merge-base --is-ancestor "$hb" "$ha" 2>/dev/null; then
+        range="$(git -C "$wt" rev-list "$hb..$ha" 2>/dev/null || true)"
         while IFS= read -r c; do
           [ -n "$c" ] && printf '%s %s\n' "$c" "$id"
-        done < <(git -C "$wt" rev-list "$hb..$ha" 2>/dev/null)
+        done <<<"$range"
+      else
+        while IFS= read -r c; do
+          [ -n "$c" ] || continue
+          c="$(git -C "$wt" rev-parse --verify -q "$c^{commit}" 2>/dev/null)" || continue
+          printf '%s %s\n' "$c" "$id"
+        done < <(jq -r '.result.changeSet.newCommits[]? | if type=="object" then (.sha // .oid // .id // .commit // empty) else . end' "$rec" 2>/dev/null)
       fi
       next="$(jq -r '.supersededBy // empty' "$rec" 2>/dev/null || true)"
       case "$next" in ''|*/*|.|..) break ;; esac
@@ -113,7 +117,7 @@ tkt_job_commit_lines() {
 # tkt_job_merge_of_main <worktree> <merge> <prev> <state file> [<owned shas>]
 # #2537, DECISION-2537-1. True when <merge> is a resolve job's merge of main:
 # 1. two parents, the first is <prev>, the second is an ancestor of origin/main;
-# 2. <merge> is in a recorded job's newCommits;
+# 2. <merge> is a recorded job's commit (tkt_job_commit_lines);
 # 3. every path of its remerge-diff changed on both sides since their merge
 #    base, so the resolution touched only conflicted files (needs git 2.36+;
 #    without it the predicate fails closed).
