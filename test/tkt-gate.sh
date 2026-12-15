@@ -982,6 +982,53 @@ grep -q "$(git -C "$WT" rev-parse HEAD)" "$CDIR/stderr.txt" || fail "worktree-ah
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD_HEAD" ] || fail "worktree-ahead drift leaves state head unchanged"
 [ ! -f "$T/gate-ran" ] || fail "worktree-ahead drift runs no gate"
 
+# --- DECISION-2575-1: an unpushed clean merge of origin/main on the state and
+# PR head is not drift (fiber #6101), nor is the same merge once a repair has
+# set the state head to it while the PR still has its first parent ---
+mom_setup() {
+  setup_case "$1"
+  write_plan
+  commit_file base.txt "PR head"
+  push_branch
+  MOM_A="$(git -C "$WT" rev-parse HEAD)"
+  printf 'main side\n' >"$CDIR/seed/other.txt"
+  git -C "$CDIR/seed" add other.txt
+  git -C "$CDIR/seed" commit -qm "main side"
+  git -C "$CDIR/seed" push -q origin main
+  git -C "$WT" fetch -q origin
+  git -C "$WT" merge -q --no-edit origin/main || fail "$1: merge main"
+  MOM_M="$(git -C "$WT" rev-parse HEAD)"
+  bash "$TKT_STATE" "$S" set pr 518 || fail "$1: set pr"
+  printf '%s\n' "$MOM_A" >"$T/pr-head"
+}
+mom_check() {
+  [ "$RC" -eq 0 ] || fail "$1 exits 0 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+  expect_verdict "TKT tkt-gate PASS head=$MOM_M log=*" "$1"
+  [ -f "$T/gate-ran" ] || fail "$1 runs the gate"
+  [ "$(bash "$TKT_STATE" "$S" get head)" = "$MOM_M" ] || fail "$1: state head is the merge"
+  grep -q "merge-of-main head $MOM_A -> $MOM_M" "$CDIR/tkt.journal" || fail "$1: journal lacks merge-of-main"
+  grep -q "accepted owned head" "$CDIR/stderr.txt" || fail "$1: no acceptance line"
+}
+mom_setup pr-main-merge-unpushed
+fixture_set "$S" head "$MOM_A" || fail "set state head"
+run_gate
+mom_check pr-main-merge-unpushed
+
+mom_setup pr-main-merge-repaired
+fixture_set "$S" head "$MOM_M" || fail "set repaired state head"
+run_gate
+mom_check pr-main-merge-repaired
+
+# --- an unowned commit on top of that merge still drifts ---
+mom_setup pr-main-merge-unowned
+fixture_set "$S" head "$MOM_A" || fail "set state head"
+commit_file base.txt "unowned"
+run_gate
+[ "$RC" -eq 3 ] || fail "unowned commit after a main merge exits 3 (rc=$RC)"
+grep -q "head drift" "$CDIR/stderr.txt" || fail "unowned commit after a main merge names head drift"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$MOM_A" ] || fail "unowned commit leaves state head unchanged"
+[ ! -f "$T/gate-ran" ] || fail "unowned commit runs no gate"
+
 # --- the PR lookup names the worktree's repo even from another directory ---
 setup_case pr-repo
 write_plan

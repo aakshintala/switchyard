@@ -3943,7 +3943,7 @@ head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "cm-edit bad verdict: 
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "cm-edit: head moved"
 
 setup_case cm-offmain
-git -C "$WT" checkout -q --detach "$OLD^"
+git -C "$WT" checkout -q --detach "$OLD" || fail "cm-offmain: detach"
 printf 'side\n' >"$WT/side.txt"; git -C "$WT" add side.txt
 git -C "$WT" -c user.email=t@t -c user.name=t commit -q -m side || fail "cm-offmain: side"
 SIDE="$(git -C "$WT" rev-parse HEAD)"
