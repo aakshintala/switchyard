@@ -625,6 +625,15 @@ if [ -n "$stored" ] && [ -z "$resume" ]; then
           stored=""
           stored_prompt_hash=""
           ;;
+        RUNNING)
+          # A rerun after a killed caller (tkt-drive cut off by a shell timeout) finds
+          # its own lane still running; the brief moved under it (a re-set plan Base,
+          # a re-pushed extra file). Adopt that job and watch it to its end, as a
+          # same-prompt rerun does; the slot keeps the prompt it was dispatched from,
+          # so a rerun once it has finished replaces it (#2580).
+          tkt journal "tkt-job slot $slot adopted running job=$stored prompt=$stored_prompt_hash: rerun prompt=$prompt_hash differs, watching it"
+          echo "tkt-job: slot $slot job $stored is still running from an earlier prompt; watching it to its end. To dispatch the new prompt instead, run \`delegate cancel $stored\`, then rerun" >&2
+          ;;
         *)
           echo "ERROR slot $slot holds running job $stored with a different prompt: let it finish or run \`delegate cancel $stored\`, then rerun; a finished job is replaced automatically" >&2
           exit 2
