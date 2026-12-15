@@ -4086,6 +4086,10 @@ oh_rerun owned-pr-mid "$MID_B"
 grep -Fq "job-commits head $OLD -> $MID_B jobs=ja,jb commits=$MID_A:ja,$MID_B:jb" "${S%.state}.journal" || fail "owned-pr-mid: journal: $(cat "${S%.state}.journal")"
 
 # fiber #6103: an unpushed clean merge of origin/main onto the state head.
+# Diagnosis: 7e7257e3 was a clean merge of main that the lane had not pushed; the old
+# code required worktree HEAD == PR head, so it read as drift. On origin/main 6c452888
+# this case and tkt-gate's pr-main-merge-unpushed / pr-main-merge-repaired fail with
+# DRIFT / "head drift" (exit 3); they pass with tkt_accept_owned_worktree.
 setup_case owned-main-merge
 git -C "$WT" checkout -q --detach origin/main || fail "owned-main-merge: checkout main"
 printf 'one\n' >"$WT/docs-one.md"; git -C "$WT" add docs-one.md

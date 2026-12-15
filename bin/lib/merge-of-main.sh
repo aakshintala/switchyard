@@ -95,8 +95,12 @@ tkt_job_commit_lines() {
       [ -f "$rec" ] || break
       hb="$(jq -r '.result.changeSet.headBefore // empty' "$rec" 2>/dev/null || true)"
       ha="$(jq -r '.result.changeSet.headAfter // empty' "$rec" 2>/dev/null || true)"
-      # delegate sets headBefore to the job cwd's HEAD at job start and headAfter
-      # (and newCommits = headBefore..HEAD) at job end, so the range is the job's own.
+      # This range is the only per-commit ownership delegate records. Its git_delta
+      # (delegate/src/git.rs) sets headAfter to the job cwd's HEAD at job end and
+      # newCommits to `git rev-list <headBefore>..HEAD`, so every commit in
+      # headBefore..headAfter, intermediates included, is one the job's record lists
+      # as its own. A commit made outside any job falls outside every recorded range
+      # and still ends in DRIFT (tkt-fix owned-unowned, tkt-gate pr-main-merge-unowned).
       if [ -n "$hb" ] && [ -n "$ha" ] && git -C "$wt" merge-base --is-ancestor "$hb" "$ha" 2>/dev/null; then
         range="$(git -C "$wt" rev-list "$hb..$ha" 2>/dev/null || true)"
         while IFS= read -r c; do
