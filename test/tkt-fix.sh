@@ -269,7 +269,9 @@ case "\$(cat "$T/jobmode")" in
     commit_as_job fix.txt "fixed-\$n"
     echo "TKT tkt-job DONE id=j1 head=h commits=1 gate=PASS log=x";;
   gate-fail)
-    commit_as_job fix.txt "gate-failed"
+    n="\$((\$(cat "$T/jobcount") + 1))"
+    printf '%s' "\$n" >"$T/jobcount"
+    commit_as_job fix.txt "gate-failed-\$n"
     "$TKT_STATE" "\$state" journal "tkt-job dispatch slot=\$slot id=j1" >/dev/null
     "$TKT_STATE" "\$state" journal "tkt-job GATE-FAIL rc=1 gatelog=x" >/dev/null
     echo "TKT tkt-job GATE-FAIL rc=1 gatelog=x"
@@ -3956,25 +3958,28 @@ fi
 # --- an unpushed head that recorded jobs or a clean main merge account for is
 # not drift (DECISION-2575-1, #2575) ---
 if want owned-head; then
-oh_counters() { grep -E '^(round|fixslot|grant\.[0-9]+|fix_round\.[0-9]+\.(head|findings|grant))=' "$S" | sort; }
+oh_counters() { grep -E '^(round|fixslot|fix_round\.[0-9]+\.(head|findings|grant))=' "$S" | sort; }
 oh_unpushed() { printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"; }
 # oh_rerun <name> <want head> [args...]: re-run with dispatch refused, so only
-# the drift check can change the round counters (round, slots, grants and the
-# round records the two-failure stop reads); they must not change.
+# the drift check can change the round counters (round, slots and the round
+# records the two-failure stop reads); they must not change.
 oh_rerun() {
-  local name="$1" want_head="$2" before
+  local name="$1" want_head="$2" before origin_before
   shift 2
   before="$(oh_counters)"
+  origin_before="$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)"
   printf precondition >"$T/jobmode"
   run_rc=0; out="$(bash "$TKT" "$S" --verify "$@" 2>"$T/stderr")" || run_rc=$?
   ! head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "$name drifted: $out"
   [ "$run_rc" = 2 ] && grep -Fq 'PRECONDITION' <<<"$out" || fail "$name did not reach dispatch (rc=$run_rc): $out $(cat "$T/stderr")"
   [ "$(bash "$TKT_STATE" "$S" get head)" = "$want_head" ] || fail "$name: head not moved to $want_head"
   [ "$(oh_counters)" = "$before" ] || fail "$name: accepting the head changed round counters: $(diff <(printf '%s\n' "$before") <(oh_counters))"
-  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$OLD" ] || fail "$name: drift check pushed"
+  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$origin_before" ] || fail "$name: drift check pushed"
 }
 
-# fiber #6149: a granted round's gate failed; its commit was never pushed or recorded.
+# fiber #6149: a granted round's gate failed; its commit was never pushed or
+# recorded. The failed round counts: its grant is spent, and the next round
+# needs a fresh grant. Accepting its head leaves the count alone.
 setup_case owned-gatefail-grant
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
 bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
@@ -3985,11 +3990,61 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 954 2>"$T/stderr")" || run_r
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-grant: first run: $out"
 NEW="$(git -C "$WT" rev-parse HEAD)"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "owned-gatefail-grant: gate-failed round recorded its head"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "owned-gatefail-grant: the gate-failed granted round did not count"
 write_job_record j1 "$OLD" "$NEW" "" DONE
 oh_unpushed
-oh_rerun owned-gatefail-grant "$NEW" --ruling 954
-grep -Fq "job-commits head $OLD -> $NEW jobs=j1" "${S%.state}.journal" || fail "owned-gatefail-grant: journal: $(cat "${S%.state}.journal")"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-gatefail-grant: round changed"
+printf precondition >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 954 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 2 ] && grep -Fq 'RULING-REFUSED' <<<"$out" || fail "owned-gatefail-grant: the spent grant was reused (rc=$run_rc): $out"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$OLD" ] || fail "owned-gatefail-grant: a refused run moved the head"
+# Under a fresh grant the closed slot's recorded job owns the unpushed head:
+# the run recovers it (gate, push, verify) instead of reporting DRIFT, and the
+# round stays counted.
+write_ruling_comment 955 'grants: round 4'
+printf done >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 955 2>"$T/stderr")" || run_rc=$?
+! head -n 1 <<<"$out" | grep -q "TKT tkt-fix DRIFT" || fail "owned-gatefail-grant drifted: $out"
+head -n 1 <<<"$out" | grep -q "TKT tkt-fix FIX-OK reviewed=$NEW" || fail "owned-gatefail-grant: the gate-failed head was not recovered (rc=$run_rc): $out $(cat "$T/stderr")"
+[ "$(bash "$TKT_STATE" "$S" get head)" = "$NEW" ] || fail "owned-gatefail-grant: head not moved to $NEW"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "owned-gatefail-grant: recovering the head changed the round"
+
+# Two gate-failed rounds, the first head accepted, still stop at two.
+setup_case owned-two-gatefail
+printf gate-fail >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-two-gatefail: first run: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "owned-two-gatefail: first gate-failed round did not count"
+GF1="$(git -C "$WT" rev-parse HEAD)"
+write_job_record j1 "$OLD" "$GF1" "" DONE
+oh_unpushed
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-two-gatefail: second run: $out $(cat "$T/stderr")"
+[ "$(git -C "$WT" rev-parse HEAD^)" = "$GF1" ] || fail "owned-two-gatefail: second round did not start from the accepted head"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-two-gatefail: second gate-failed round did not count"
+GF2="$(git -C "$WT" rev-parse HEAD)"
+write_job_record j1 "$GF1" "$GF2" "" DONE
+printf done >"$T/jobmode"
+: >"$T/calls.log"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=2' || fail "owned-two-gatefail: did not stop at two (rc=$run_rc): $out"
+! grep -q '^job|' "$T/calls.log" || fail "owned-two-gatefail: dispatched past the stop"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-two-gatefail: the stop changed the round"
+
+# The PR head is a pushed round between the state head and HEAD, on its
+# first-parent path; every commit from the state head is a recorded job's.
+setup_case owned-pr-mid
+fixture_commit mid-a.txt a "job a" || fail "owned-pr-mid: commit a"
+MID_A="$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" push -q origin "HEAD:refs/heads/tkt-529" || fail "owned-pr-mid: push a"
+fixture_commit mid-b.txt b "job b" || fail "owned-pr-mid: commit b"
+MID_B="$(git -C "$WT" rev-parse HEAD)"
+write_job_record ja "$OLD" "$MID_A" "" DONE
+write_job_record jb "$MID_A" "$MID_B" "" DONE
+bash "$TKT_STATE" "$S" set job.lane ja >/dev/null
+bash "$TKT_STATE" "$S" set job.resolve jb >/dev/null
+oh_unpushed
+oh_rerun owned-pr-mid "$MID_B"
+grep -Fq "job-commits head $OLD -> $MID_B jobs=ja,jb commits=$MID_A:ja,$MID_B:jb" "${S%.state}.journal" || fail "owned-pr-mid: journal: $(cat "${S%.state}.journal")"
 
 # fiber #6103: an unpushed clean merge of origin/main onto the state head.
 setup_case owned-main-merge
@@ -6176,15 +6231,16 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || r
 head -n 1 <<<"$out" | grep -q '^TKT tkt-fix ' || fail "roundgrant-collect-restored-round did not reach a verdict: $out $(cat "$T/stderr")"
 fi
 
-# A gate-failed granted slot whose round findings were discarded is abandoned:
-# the next run under the same grant closes it and dispatches fresh.
+# A gate-failed granted slot whose round findings were discarded, in the state
+# such a round left before DECISION-2575-1, is abandoned: the next run under
+# the same grant closes it and dispatches fresh.
 if want roundgrant-gate-fail-abandon; then
 setup_case roundgrant-gate-fail-abandon
 bash "$TKT_STATE" "$S" set round 2 >/dev/null
 write_ruling_comment 948 'grants: round 3'
 run_wrapper_death roundgrant-gate-fail-abandon --ruling 948
 [ "$(bash "$TKT_STATE" "$S" get job.fix4)" = j1 ] || fail "roundgrant-gate-fail-abandon did not store j1 in fix4"
-# A gate-failed round restores its round and drops the slot's grant marker, as the abnormal-end path does.
+# The state a gate-failed round left before DECISION-2575-1: round restored and the slot's grant marker dropped.
 git -C "$WT" reset --hard "$OLD" >/dev/null || fail "roundgrant-gate-fail-abandon could not drop the job's commits"
 bash "$TKT_STATE" "$S" set round 2 >/dev/null || fail "roundgrant-gate-fail-abandon could not restore round"
 bash "$TKT_STATE" "$S" set fix_round.4.grant "" >/dev/null || fail "roundgrant-gate-fail-abandon could not clear the slot grant"
@@ -6259,7 +6315,7 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify --ruling 960 2>"$T/stderr")" || run_r
 [ "$run_rc" = 1 ] || fail "roundgrant-gate-fail-closes-slot exited $run_rc, want 1: $out $(cat "$T/stderr")"
 [ "$(git -C "$WT" rev-parse HEAD)" != "$OLD" ] || fail "roundgrant-gate-fail-closes-slot job left no commits"
 [ "$(bash "$TKT_STATE" "$S" get fixopen)" = 0 ] || fail "roundgrant-gate-fail-closes-slot left fixopen set"
-[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "roundgrant-gate-fail-closes-slot kept the granted round"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-gate-fail-closes-slot did not count the gate-failed granted round (DECISION-2575-1)"
 grep -Fq 'fix slot fix4 abandoned job=j1' "$CDIR/tkt.journal" || fail "roundgrant-gate-fail-closes-slot did not journal the abandoned slot: $(cat "$CDIR/tkt.journal")"
 run_rc=0; out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
 ! grep -Fq 'is still open' <<<"$out" || fail "roundgrant-gate-fail-closes-slot verify-only still refused on the open slot: $out"

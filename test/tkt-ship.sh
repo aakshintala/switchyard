@@ -1785,7 +1785,7 @@ bash "$FIXTURE_STATE" "$S" set job.lane jobaaaa1
 cm_ship
 [ "$RC" -eq 0 ] || fail "jc-ff: exit $RC: $OUT"
 [ "$(bash "$REAL_BIN/tkt-state" "$S" get head)" = "$J2" ] || fail "jc-ff: head not advanced"
-grep -Fq "job-commits head $H -> $J2 jobs=jobaaaa1 commits=$J1,$J2" "${S%.state}.journal" || fail "jc-ff: journal"
+grep -Fq "job-commits head $H -> $J2 jobs=jobaaaa1 commits=$J1:jobaaaa1,$J2:jobaaaa1" "${S%.state}.journal" || fail "jc-ff: journal"
 
 reset_stub; setup_case jc-hand
 rm -rf "$T/jobs"

@@ -347,8 +347,8 @@ fix_slot_abandoned() {
 # slot (fixopen) wins when it holds a job, then the slot whose record holds JOB
 # (a granted fresh dispatch runs in fix<max(round,fixslot)+1>, which the
 # pre-grant DEFAULT can miss; the scan reaches one slot further, for a round
-# an abnormal end restored). A gate-failed end closes its slot (fixslot) and
-# restores round, so fix<fixslot> itself is scanned too, but only while its job
+# an abnormal end restored). A gate-failed end closes its slot (fixslot), so
+# fix<fixslot> itself is scanned too, but only while its job
 # is uncollected.
 collect_fix_slot() {
   local job="$1" found="$2" openfix open_job scan last
@@ -2151,10 +2151,24 @@ if [ "$recover_unpushed" -eq 0 ]; then
         ;;
     esac
     if [ "$jrc" -eq 1 ]; then # an abnormal end closes the slot without a round
-      # ...except a failed gate rerun on a collected fix: that judges the round.
+      # ...except a failed gate, the job's own or a rerun on a collected fix:
+      # that judges the round.
       if [[ "$gate_retry_note" == gateRetry=exit=[1-9]* ]]; then
         if [ "$round_granted" -eq 0 ]; then
           round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+        fi
+      elif [[ "$(head -n 1 "$tmp/job.out")" == "TKT tkt-job GATE-FAIL "* ]]; then
+        # DECISION-2575-1: a gate-failed round counts against the round limits
+        # and toward the stop at two, as a failed tkt-fix gate does. A granted
+        # dispatch already advanced round, so its grant is spent.
+        if [ "$round_granted" -eq 0 ]; then
+          round=$((round + 1)); t set round "$round"; stamp_verdict_at t
+        fi
+        if [ "$grant_dispatch" -eq 1 ]; then
+          # The gate-failed job's findings were discarded above, so no
+          # collect can work: close the slot as the exit-2 path does.
+          t set fixopen "$fixopen_before"
+          t journal "fix slot fix$knum abandoned job=$(t get "job.fix$knum" 2>/dev/null || true)"
         fi
       elif [ "$grant_dispatch" -eq 1 ]; then
         case "$(head -n 1 "$tmp/job.out")" in
@@ -2167,14 +2181,6 @@ if [ "$recover_unpushed" -eq 0 ]; then
             round="$grant_previous_round"
             t set round "$round"
             t set "fix_round.$knum.grant" ""
-            case "$(head -n 1 "$tmp/job.out")" in
-              "TKT tkt-job GATE-FAIL "*)
-                # The gate-failed job's findings were discarded above, so no
-                # collect can work: close the slot as the exit-2 path does.
-                t set fixopen "$fixopen_before"
-                t journal "fix slot fix$knum abandoned job=$(t get "job.fix$knum" 2>/dev/null || true)"
-                ;;
-            esac
             ;;
         esac
       fi

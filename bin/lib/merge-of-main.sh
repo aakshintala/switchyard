@@ -95,6 +95,8 @@ tkt_job_commit_lines() {
       [ -f "$rec" ] || break
       hb="$(jq -r '.result.changeSet.headBefore // empty' "$rec" 2>/dev/null || true)"
       ha="$(jq -r '.result.changeSet.headAfter // empty' "$rec" 2>/dev/null || true)"
+      # delegate sets headBefore to the job cwd's HEAD at job start and headAfter
+      # (and newCommits = headBefore..HEAD) at job end, so the range is the job's own.
       if [ -n "$hb" ] && [ -n "$ha" ] && git -C "$wt" merge-base --is-ancestor "$hb" "$ha" 2>/dev/null; then
         range="$(git -C "$wt" rev-list "$hb..$ha" 2>/dev/null || true)"
         while IFS= read -r c; do
@@ -155,19 +157,19 @@ tkt_job_merge_refusal() {
 # tkt_accept_job_commits <worktree> <stored head> <target> <state fn> <state file> [<branch>]
 # For the drift path (#2534, DECISION-2534-1). Accepts the worktree HEAD when it
 # equals <target> (the PR head, or with <branch> the fetched origin/<branch>),
-# the state head is an ancestor of it, and every commit in stored..HEAD is in
-# .result.changeSet.newCommits of a delegate job record named by a job.* key of
-# <state file> (supersededBy chains followed; records come from job-record only).
+# the state head is an ancestor of it, and every commit in stored..HEAD is a
+# recorded job's commit (tkt_job_commit_lines).
 # On accept it sets head through <state fn> (the tool's own state wrapper),
-# journals "job-commits head S -> H jobs=<ids> commits=<shas>" and returns 0.
-# Commits already on origin/main are skipped, and a merge in the range must be
+# journals "job-commits head S -> H jobs=<ids> commits=<sha>:<owner>,..." (owner:
+# the job id, or merge-of-main for a clean merge of origin/main) and returns 0.
+# Commits already on origin/main are skipped and not listed, and a merge in the range must be
 # a clean merge of origin/main (#2575), journaled as "merge-of-main <merge>",
 # or a job's merge of main (tkt_job_merge_of_main, #2537), journaled as
 # "job-merge-of-main <merge> round=head resolved=<paths>".
 # Otherwise returns 1 and changes nothing. Needs $script_dir (job-record's dir).
 tkt_accept_job_commits() {
   local wt="$1" stored="$2" target="$3" fn="$4" sf="$5" branch="${6:-}"
-  local actual range c owned lines jobs="" id parents _c p1 p2 extra mj="" cm=""
+  local actual range c owned lines jobs="" id parents _c p1 p2 extra mj="" cm="" owners=""
   [ -n "$stored" ] && [ -n "$target" ] && [ "$stored" != "$target" ] && [ -r "$sf" ] || return 1
   actual="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
   [ "$actual" = "$target" ] || return 1
@@ -199,12 +201,18 @@ tkt_accept_job_commits() {
     tkt_job_merge_of_main "$wt" "$c" "$p1" "$sf" "$owned" || { tkt_job_merge_refusal "$c"; return 1; }
     mj="$mj$c $TKT_JMM_PATHS"$'\n'
   done <<<"$range"
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
+  # Each branch commit with its owner: the first recorded job that names it,
+  # else merge-of-main for a clean merge of origin/main.
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    id="$(awk -v c="$c" '$1 == c { print $2; exit }' <<<"$lines")"
+    [ -n "$id" ] || id=merge-of-main
+    owners="${owners:+$owners,}$c:$id"
+    [ "$id" = merge-of-main ] && continue
     case "|$jobs|" in *"|$id|"*) ;; *) jobs="${jobs:+$jobs|}$id" ;; esac
-  done < <(while read -r c id; do printf '%s\n' "$range" | grep -qx "$c" && printf '%s\n' "$id"; done <<<"$lines")
+  done <<<"$range"
   "$fn" set head "$actual"
-  "$fn" journal "job-commits head $stored -> $actual jobs=${jobs//|/,} commits=$(git -C "$wt" rev-list --reverse "$stored..$actual" | paste -sd, -)"
+  "$fn" journal "job-commits head $stored -> $actual jobs=${jobs//|/,} commits=$owners"
   while read -r c p; do
     [ -n "$c" ] && "$fn" journal "job-merge-of-main $c round=head resolved=$p"
   done <<<"$mj"
@@ -219,10 +227,11 @@ tkt_accept_job_commits() {
 # worktree HEAD whose commits since the state head (or since the PR head, when
 # the state head already is HEAD) are each a recorded job's commit or a clean
 # merge of origin/main, pushed or not: a gate-failed round's commit, or a main
-# merge on top of it. The PR head, when given, must not be ahead of or beside
-# that base. Sets head through <state fn> and journals through
-# tkt_accept_merge_of_main or tkt_accept_job_commits; never touches round,
-# fixslot or round records. Otherwise returns 1 and changes nothing.
+# merge on top of it. The PR head, when given, must be that base, behind it, or
+# on the first-parent path from it to HEAD (pushed rounds; every commit from the
+# base to HEAD is still proven owned). Sets head through <state fn> and
+# journals through tkt_accept_merge_of_main or tkt_accept_job_commits; never
+# touches round, fixslot or round records. Otherwise returns 1 and changes nothing.
 tkt_accept_owned_worktree() {
   local wt="$1" stored="$2" prhead="$3" fn="$4" sf="$5" actual base st
   actual="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
@@ -230,7 +239,9 @@ tkt_accept_owned_worktree() {
   [ "$stored" != "$actual" ] || base="$prhead"
   [ -n "$base" ] && [ "$base" != "$actual" ] || return 1
   if [ -n "$prhead" ] && [ "$prhead" != "$base" ]; then
-    git -C "$wt" merge-base --is-ancestor "$prhead" "$base" 2>/dev/null || return 1
+    git -C "$wt" merge-base --is-ancestor "$prhead" "$base" 2>/dev/null \
+      || grep -qx -- "$prhead" <<<"$(git -C "$wt" rev-list --first-parent "$base..$actual" 2>/dev/null)" \
+      || return 1
   fi
   st="$(git -C "$wt" status --porcelain 2>/dev/null)" || return 1
   [ -z "$st" ] || return 1

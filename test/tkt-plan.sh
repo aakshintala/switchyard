@@ -1338,7 +1338,7 @@ bash "$TKT_STATE" "$S" set job.planner jobaaaa1 || fail "jc-ff: job key"
 run_plan verify
 jc_ok jc-ff
 [ "$(state_get head)" = "$JC_2" ] || fail "jc-ff: head not advanced"
-grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobaaaa1 commits=$JC_1,$JC_2" "$CDIR/tkt.journal" || fail "jc-ff: journal: $(cat "$CDIR/tkt.journal")"
+grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobaaaa1 commits=$JC_1:jobaaaa1,$JC_2:jobaaaa1" "$CDIR/tkt.journal" || fail "jc-ff: journal: $(cat "$CDIR/tkt.journal")"
 
 jc_setup jc-hand
 jc_fake_record jobaaaa1 "$JC_1"
@@ -1382,7 +1382,7 @@ run_plan verify
 jc_ok jc-gatefail
 [ "$(state_get head)" = "$JC_2" ] || fail "jc-gatefail: head not advanced"
 [ "$(state_get round)" = 1 ] || fail "jc-gatefail: round changed"
-grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobfix1" "$CDIR/tkt.journal" || fail "jc-gatefail: journal: $(cat "$CDIR/tkt.journal")"
+grep -Fq "job-commits head $JC_S -> $JC_2 jobs=jobfix1 commits=$JC_1:jobfix1,$JC_2:jobfix1" "$CDIR/tkt.journal" || fail "jc-gatefail: journal: $(cat "$CDIR/tkt.journal")"
 
 # An unpushed child commit no record names still drifts.
 jc_setup jc-gatefail-unowned
