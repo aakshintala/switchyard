@@ -66,8 +66,18 @@ cron_end='# <<< switchyard box-setup: tmp-reap <<<'
 cron_old="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
 cron_new="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
 cron_block="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
-trap 'rm -f "${bashrc_tmp:-}" "${body_tmp:-}" "${config_tmp:-}" "$cron_old" "$cron_new" "$cron_block"' EXIT
-"$cron" -l >"$cron_old" 2>/dev/null || : >"$cron_old"
+cron_err="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
+trap 'rm -f "${bashrc_tmp:-}" "${body_tmp:-}" "${config_tmp:-}" "$cron_old" "$cron_new" "$cron_block" "$cron_err"' EXIT
+# Only "no crontab for <user>" means empty; any other read error must not
+# lead to replacing the user's crontab.
+if ! "$cron" -l >"$cron_old" 2>"$cron_err"; then
+  if grep -q 'no crontab for' "$cron_err"; then
+    : >"$cron_old"
+  else
+    echo "box-setup: cannot read the crontab; left it alone: $(cat "$cron_err")" >&2
+    exit 1
+  fi
+fi
 {
   printf '%s\n' "$cron_start"
   # shellcheck disable=SC2016 # $HOME expands in cron's shell, not here

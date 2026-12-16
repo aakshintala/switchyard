@@ -51,6 +51,7 @@ chmod +x "$T/systemctl"
 cat >"$T/crontab" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1" = -l ]; then
+  [ -z "${CRON_FAIL:-}" ] || { echo "$CRON_FAIL" >&2; exit 1; }
   [ -f "$CRON_FILE" ] || { echo 'no crontab for tester' >&2; exit 1; }
   cat "$CRON_FILE"
 else
@@ -227,6 +228,15 @@ ok '#2569 line: block added once' test "$(grep -cxF "$CRON_LINE" "$T/cron-store"
 ok '#2569 line: reports changed' has "$out" 'crontab changed'
 run_setup
 ok '#2569 line: rerun reports unchanged' has "$out" 'crontab unchanged'
+
+# A crontab read error that is not "no crontab" must not replace the crontab.
+printf 'keep me\n' >"$T/cron-store"
+cp "$T/cron-store" "$T/cron-before"
+out="$(CRON_FAIL='crontab: error reading spool' BOX_CRONTAB="$T/crontab" CRON_FILE="$T/cron-store" BOX_SETUP_PROC_ROOT="$PROC_ROOT" BOX_SYSTEMCTL="$T/systemctl" BOX_LANES_TMP="$LANES_TMP" HOME="$home" bash "$BIN" 2>&1)"
+code=$?
+ok 'crontab read error: setup exits non-zero' test "$code" -ne 0
+ok 'crontab read error: prints the error' has "$out" 'error reading spool'
+ok 'crontab read error: crontab is not written' cmp -s "$T/cron-before" "$T/cron-store"
 
 if [ "$rc" = 0 ]; then
   echo "box-setup: $n ok"
