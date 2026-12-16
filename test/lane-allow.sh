@@ -637,6 +637,18 @@ for path_args in "--brief $T/outside-brief.md" "--brief ../../outside-brief.md" 
     "--resume job-1 --prompt $T/outside-brief.md"; do
   no_opinion "$JOB $JOB_STATE --slot lane $path_args"
 done
+# tkt-fix --findings: only a file inside the launch run directory.
+FIX="$HOME/.agents/bin/tkt-fix"
+printf 'findings\n' >"$JOB_RUN/findings.md"
+printf 'findings\n' >"$REPO/findings.md"
+printf 'findings\n' >"$T/findings.md"
+ln -s "$T/findings.md" "$JOB_RUN/link.md"
+allow "$FIX $JOB_STATE --verify --findings $JOB_RUN/findings.md"
+no_opinion "$FIX $JOB_STATE --verify --findings $REPO/findings.md"
+no_opinion "$FIX $JOB_STATE --verify --findings $T/findings.md"
+no_opinion "$FIX $JOB_STATE --verify --findings $JOB_RUN/../findings.md"
+no_opinion "$FIX $JOB_STATE --verify --findings $JOB_RUN/link.md"
+no_opinion "$FIX $JOB_STATE --findings $JOB_RUN/findings.md"
 # Another lane's state, and a state naming a run directory it does not live in.
 JOB_OTHER_STATE="$JOB_RUN/other.state"
 write_lane_state "$JOB_OTHER_STATE" "$T/allowed/other-lane" other-lane
@@ -659,6 +671,7 @@ no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
 write_launch_record "tkt-start --branch feature-2125 --worktree $REPO"
 no_opinion "$JOB $JOB_STATE --slot lane --brief brief.md"
 rm -rf "$HOME/.cache/agents/lane-launch"
+no_opinion "$FIX $JOB_STATE --verify --findings $JOB_RUN/findings.md"
 
 # Provenance is tool-owned. Lanes cannot directly reconcile their own head;
 # they report the refusal and a role cites a ruling URL to repair it.

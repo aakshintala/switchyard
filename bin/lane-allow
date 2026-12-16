@@ -55,7 +55,8 @@ TKT_BUILD_FLAGS = {"--from"}
 # bin/lib/template-tkt.md:51 runs --expect-head with --from-job for recorded gate evidence.
 TKT_GATE_VALUE_FLAGS = {"--expect-head", "--from-job"}
 # skills/planning/briefs/lane.md:54 collects a fix job with --collect-fix.
-TKT_FIX_VALUE_FLAGS = {"--collect-fix"}
+# bin/tkt-fix's FINDINGS-STALE advice tells lanes to pass --findings <file>.
+TKT_FIX_VALUE_FLAGS = {"--collect-fix", "--findings"}
 # bin/boxlaunch.sh:137 tells the lane to run fix rounds with --verify.
 TKT_FIX_SWITCH_FLAGS = {"--verify"}
 # bin/tkt-job's usage lists these flags. --gate '<cmd>' is left out on
@@ -964,7 +965,13 @@ def tkt_fix_allowed(cwd, args):
     options, positionals = parsed
     if positionals or "--verify" not in options:
         return False
-    return lane_state_branch(cwd, args[0]) is not None
+    if lane_state_branch(cwd, args[0]) is None:
+        return False
+    if "--findings" in options:
+        # Only the launch run directory, not the worktree, may hold findings.
+        run = launch_run(cwd, args[0])
+        return run is not None and path_within(options["--findings"][0], cwd, (run,))
+    return True
 
 
 def path_within(path, cwd, roots):
