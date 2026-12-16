@@ -651,6 +651,52 @@ if [ -n "$resume" ]; then
     echo "tkt-job: cannot read prompt: $prompt" >&2
     exit 2
   }
+  resume_chain_broken=0
+  resume_chain="$(job_walk_superseded "$resume")" || resume_chain_broken=1
+  resume_newest_id=""
+  resume_newest_record=""
+  if [ "$resume_chain_broken" -eq 0 ]; then
+    while IFS=$'\t' read -r chain_id chain_record; do
+      [ -n "$chain_id" ] || continue
+      resume_newest_id="$chain_id"
+      resume_newest_record="$chain_record"
+      if [ -z "$chain_record" ] || [ ! -r "$chain_record" ]; then
+        resume_chain_broken=1
+      fi
+    done <<<"$resume_chain"
+  fi
+  [ -n "$resume_newest_id" ] || resume_chain_broken=1
+  resume_newest_status=""
+  if [ "$resume_chain_broken" -eq 0 ]; then
+    resume_newest_status="$(jq -er 'if type == "object" then .status | select(type == "string") else empty end' "$resume_newest_record" 2>/dev/null || true)"
+    [ -n "$resume_newest_status" ] || resume_chain_broken=1
+  fi
+  adopted_running_job=""
+  if [ "$resume_chain_broken" -eq 0 ]; then
+    if [ "$resume_newest_status" = "RUNNING" ] && [ "$resume_newest_id" != "$resume" ]; then
+      adopted_running_job="$resume_newest_id"
+    elif [ -n "$stored" ] && [ "$stored" != "$resume" ]; then
+      slot_record="$(rec_of "$stored")"
+      if [ -n "$slot_record" ] && [ -r "$slot_record" ]; then
+        slot_status="$(jq -er 'if type == "object" then .status | select(type == "string") else empty end' "$slot_record" 2>/dev/null || true)"
+        if [ "$slot_status" = "RUNNING" ]; then
+          adopted_running_job="$stored"
+        fi
+      fi
+    fi
+  fi
+  if [ -n "$adopted_running_job" ]; then
+    tkt journal "tkt-job slot $slot resume of $resume adopted running job=$adopted_running_job"
+    echo "tkt-job: resume of $resume found running job=$adopted_running_job; watching that job instead of starting a second one" >&2
+    if [ "$stored" != "$adopted_running_job" ]; then
+      tkt set "job.$slot" "$adopted_running_job"
+    fi
+    stored="$adopted_running_job"
+    resume=""
+  fi
+fi
+
+if [ -n "$resume" ]; then
   if [ "$gate_from_plan" -eq 1 ]; then
     build_gate_from_plan
   fi
