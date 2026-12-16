@@ -282,6 +282,7 @@ GH_HEAD=fix/5094-x
 export GH_HEAD GH_NO_PR=1
 argv_allow "$REPO" gh issue comment 5094 --body "$HDR_5094"$'\nruling-reply'
 for body in 'refutes: P1 src/a.go:1' 'RULING-5169-3 ruling text' 'RULING-5169-3 (surveyor)' \
+    'grants: round 3' '  grants: round 3' \
     'ruling answer (flywheel)' 'Approved (surveyor): proceed' '(flywheel) approves the merge'; do
   argv_refuse "$REPO" 'lane-allow: rule-refused' gh issue comment 5094 --body "$HDR_5094"$'\n'"$body"
 done

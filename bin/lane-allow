@@ -542,6 +542,9 @@ def issue_comment_body_allowed(cwd, args):
         for line in body.splitlines():
             if line.startswith("refutes:") or re.match(r"^RULING-[0-9]+-[0-9]+", line):
                 return False
+            # tkt-fix reads a grants: line on the ticket as a round grant.
+            if re.match(r"^[ \t]*grants:", line):
+                return False
     return True
 
 
