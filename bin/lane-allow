@@ -56,7 +56,7 @@ TKT_BUILD_FLAGS = {"--from"}
 TKT_GATE_VALUE_FLAGS = {"--expect-head", "--from-job"}
 # skills/planning/briefs/lane.md:54 collects a fix job with --collect-fix.
 # bin/tkt-fix's FINDINGS-STALE advice tells lanes to pass --findings <file>.
-TKT_FIX_VALUE_FLAGS = {"--collect-fix", "--findings"}
+TKT_FIX_VALUE_FLAGS = {"--collect-fix", "--findings", "--resume", "--prompt"}
 # bin/boxlaunch.sh:137 tells the lane to run fix rounds with --verify.
 TKT_FIX_SWITCH_FLAGS = {"--verify"}
 # bin/tkt-job's usage lists these flags. --gate '<cmd>' is left out on
@@ -970,10 +970,17 @@ def tkt_fix_allowed(cwd, args):
         return False
     if lane_state_branch(cwd, args[0]) is None:
         return False
-    if "--findings" in options:
-        # Only the launch run directory, not the worktree, may hold findings.
+    # Answering its own fix job's question (owner, 2026-12-16, #2607):
+    # --resume and --prompt come together, or not at all.
+    if ("--resume" in options) != ("--prompt" in options):
+        return False
+    if "--resume" in options and not JOB_ID.fullmatch(options["--resume"][0]):
+        return False
+    files = [options[f][0] for f in ("--findings", "--prompt") if f in options]
+    if files:
+        # Only the launch run directory, not the worktree, may hold them.
         run = launch_run(cwd, args[0])
-        return run is not None and path_within(options["--findings"][0], cwd, (run,))
+        return run is not None and all(path_within(f, cwd, (run,)) for f in files)
     return True
 
 
