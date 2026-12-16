@@ -1773,6 +1773,77 @@ run_job --slot lane --resume stub-1 --prompt "$T/resume-prompt.md"
 expect_verdict "TKT tkt-job DONE id=stub-2 head=bbbb commits=1 gate=PASS log=*" "resumed lane"
 grep -q "^resume|id=stub-1|prompt=$T/resume-prompt.md|new=stub-2$" "$T/stub.log" || fail "descendant commits reach delegate resume"
 
+# --- resume of a finished parent adopts its running superseded child ---------
+setup_case resume-adopts-running-child
+reset_stub
+make_record old-9 DONE none 0 0 0 none stub-2
+make_record stub-2 RUNNING none 0 1 0
+make_record stub-1 DONE 0 1 2 0
+mkdir -p "$T/tmp/delegate-jobs" || fail "create delegate job records"
+cp "$T/records/old-9.json" "$T/tmp/delegate-jobs/old-9.json" || fail "seed finished resume parent"
+cp "$T/records/stub-2.json" "$T/tmp/delegate-jobs/stub-2.json" || fail "seed running resume child"
+fixture_set "$S" job.lane old-9 || fail "store resume parent in slot"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 3 ] || fail "running child is watched (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job UNKNOWN id=stub-2 status=RUNNING reused=stub-2 *log=*" "resume adopts its running child"
+grep -Fq "tkt-job slot lane resume of old-9 adopted running job=stub-2" "$CDIR/tkt.journal" || fail "running child adoption is journaled"
+grep -Fq "resume of old-9 found running job=stub-2; watching that job instead of starting a second one" "$CDIR/stderr.txt" || fail "running child adoption is explained"
+[ "$(grep -c '^resume|' "$T/stub.log")" -eq 0 ] || fail "running child adoption calls no delegate resume"
+[ "$(grep -c '^watch|stub-2$' "$T/stub.log")" -eq 1 ] || fail "running child adoption watches the child"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-2 ] || fail "running child adoption stores the child id"
+! grep -Fq 'tkt-job dispatch slot=lane' "$CDIR/tkt.journal" || fail "running child adoption does not journal a dispatch"
+
+# --- resume adopts a different running job already stored in the slot --------
+setup_case resume-adopts-running-slot
+reset_stub
+make_record old-9 DONE none 0 1 0
+make_record slot-live RUNNING none 0 1 0
+make_record stub-1 DONE 0 1 2 0
+mkdir -p "$T/tmp/delegate-jobs" || fail "create delegate job records"
+cp "$T/records/old-9.json" "$T/tmp/delegate-jobs/old-9.json" || fail "seed finished resume record"
+cp "$T/records/slot-live.json" "$T/tmp/delegate-jobs/slot-live.json" || fail "seed running slot record"
+fixture_set "$S" job.lane slot-live || fail "store running slot id"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 3 ] || fail "running slot job is watched (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job UNKNOWN id=slot-live status=RUNNING reused=slot-live *log=*" "resume adopts the running slot job"
+grep -Fq "tkt-job slot lane resume of old-9 adopted running job=slot-live" "$CDIR/tkt.journal" || fail "running slot adoption is journaled"
+grep -Fq "resume of old-9 found running job=slot-live; watching that job instead of starting a second one" "$CDIR/stderr.txt" || fail "running slot adoption is explained"
+[ "$(grep -c '^resume|' "$T/stub.log")" -eq 0 ] || fail "running slot adoption calls no delegate resume"
+[ "$(grep -c '^watch|slot-live$' "$T/stub.log")" -eq 1 ] || fail "running slot adoption watches the stored job"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = slot-live ] || fail "running slot adoption keeps the slot id"
+
+# --- finished parent with no running child still dispatches a resume ----------
+setup_case resume-finished-parent-no-live-child
+reset_stub
+make_record old-9 DONE none 0 0 0
+make_record slot-done DONE none 0 1 0
+make_record stub-1 DONE 0 1 2 0
+mkdir -p "$T/tmp/delegate-jobs" || fail "create delegate job records"
+cp "$T/records/old-9.json" "$T/tmp/delegate-jobs/old-9.json" || fail "seed finished resume record"
+cp "$T/records/slot-done.json" "$T/tmp/delegate-jobs/slot-done.json" || fail "seed finished slot record"
+fixture_set "$S" job.lane slot-done || fail "store finished slot id"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 0 ] || fail "finished parent resume dispatches (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job DONE id=stub-1 head=bbbb commits=1 gate=PASS log=*" "finished parent without a live child"
+grep -q "^resume|id=old-9|prompt=$T/resume-prompt.md|new=stub-1$" "$T/stub.log" || fail "finished parent reaches delegate resume"
+[ "$(grep -c '^resume|' "$T/stub.log")" -eq 1 ] || fail "finished parent dispatches exactly one resume"
+[ "$(grep -c '^watch|stub-1$' "$T/stub.log")" -eq 1 ] || fail "finished parent watches the resumed job"
+! grep -Fq 'adopted running job=' "$CDIR/tkt.journal" || fail "finished slot and parent are not adopted"
+
+# --- a RUNNING resume itself remains delegated to delegate resume -------------
+setup_case resume-self-running
+reset_stub
+make_record old-9 RUNNING none 0 1 0
+make_record stub-1 DONE 0 1 2 0
+mkdir -p "$T/tmp/delegate-jobs" || fail "create delegate job records"
+cp "$T/records/old-9.json" "$T/tmp/delegate-jobs/old-9.json" || fail "seed running resume record"
+fixture_set "$S" job.lane old-9 || fail "store running resume id"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 0 ] || fail "RUNNING resume is delegated (rc=$RC): $(cat "$CDIR/stderr.txt")"
+grep -q "^resume|id=old-9|prompt=$T/resume-prompt.md|new=stub-1$" "$T/stub.log" || fail "RUNNING resume calls delegate resume"
+[ "$(grep -c '^resume|' "$T/stub.log")" -eq 1 ] || fail "RUNNING resume dispatches exactly one resume"
+! grep -Fq 'adopted running job=' "$CDIR/tkt.journal" || fail "RUNNING resume itself is not adopted"
+
 # --- a divergent worktree HEAD still refuses before dispatch ---
 setup_case divergent-head
 reset_stub
