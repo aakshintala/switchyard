@@ -45,6 +45,8 @@ The `tkt-job --slot` map is `lane` → `lane`, `preflight` → `preflight`, `ver
 
 A slot whose stored job came from a different prompt needs no ruling to clear it when that job has finished: `tkt-job` journals `tkt-job slot <slot> replaced job=<old id> ...`, clears the slot and dispatches the new prompt fresh. A job still running from a different prompt is adopted instead: `tkt-job` journals `tkt-job slot <slot> adopted running job=<id> ...` and watches it to its end, as a same-prompt rerun does, so a rerun after a killed `tkt-drive` waits on its own lane; `delegate cancel <id>` and a rerun dispatch the new prompt instead. It still exits 2 with `ERROR slot <slot> holds running job ... with a different prompt: let it finish or run delegate cancel ...` when the job's record is missing or unreadable.
 
+A `--resume <id>` rerun is adopted the same way when a job resumed from `<id>`, or the slot's stored job, is still running: `tkt-job` journals `tkt-job slot <slot> resume of <id> adopted running job=<id>` and watches that job instead of starting a second one, so a retry after a wrapper timeout rejoins its first job (#2610).
+
 `tkt-job`, `tkt-build`, and `tkt-drive` send journaled stop reports to `TKT_STOP_INBOX`; when unset, it defaults to the `inbox` directory beside the state file (flywheel's run/inbox), while an explicitly empty value disables sending and records a warning. A failed send journals a warning and is retried by the next write of the same stop.
 
 | Tool | Driver behavior / next action | Stop verdicts to route |
