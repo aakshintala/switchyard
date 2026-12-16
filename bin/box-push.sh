@@ -13,6 +13,11 @@
 #
 # So the fix is not "remember to copy": it is this script, run after writing
 # anything a live box lane must read, before the message that tells it to look.
+# fiber-<n>-extra.md has two writers: the box orchestrator appends ticket
+# requirements on the box, and flywheel writes it on the Mac. So it is merged,
+# not overwritten: the box file's lines stay in order, then each incoming line
+# not already there is appended. A line deleted on the Mac is not deleted on
+# the box (#2582). Every other file is overwritten.
 # Same sed rewrite as boxlaunch.sh, so a Mac path inside a file still points
 # somewhere real on the box.
 set -euo pipefail
@@ -55,6 +60,8 @@ do
   name=$(basename "$f")
   case "$name" in
     roster|roster-done) remote="cat > $dst/$name.tmp && mv $dst/$name.tmp $dst/$name";;
+    fiber-*-extra.md)
+      remote="cat > $dst/$name.in && { if [ -f $dst/$name ]; then cp $dst/$name $dst/$name.tmp; else : > $dst/$name.tmp; fi; } && { grep -vxFf $dst/$name.tmp $dst/$name.in || true; } | awk '!seen[\$0]++' >> $dst/$name.tmp && mv $dst/$name.tmp $dst/$name && rm -f $dst/$name.in";;
     *) remote="cat > $dst/$name";;
   esac
   sed "s|$mac|$box|g" "$f" | $ssh "$host" "$remote"
