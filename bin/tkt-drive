@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 # tkt-drive: run routine tkt-* steps from ticket state until a verdict needs action.
-# Usage: tkt-drive <state>
+# Usage: tkt-drive <state> [--ruling <comment id>]...
+# Each --ruling must be a role's RULING- comment with a grants: round line;
+# it goes to tkt-fix when the drive reaches a fix round.
 # NEEDS-PLAN exits 5, reserved beyond tkt-drive's 0-3 and chained tools' 0-4 statuses.
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-drive <state>" >&2
+  echo "usage: tkt-drive <state> [--ruling <comment id>]..." >&2
   exit 2
 }
-[ $# -eq 1 ] || usage
+[ $# -ge 1 ] || usage
 state="$1"
+shift
+rulings=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ruling) [ $# -ge 2 ] && [ -n "$2" ] || usage; rulings+=("$2"); shift 2 ;;
+    *) usage ;;
+  esac
+done
 
 script_path="$0"
 case "$script_path" in */*) ;; *) script_path="$(command -v "$script_path")" ;; esac
@@ -45,6 +55,13 @@ if [ ! -r "$verify_section_lib" ]; then
 fi
 # shellcheck disable=SC1090
 . "$verify_section_lib"
+ruling_comment_lib="$script_dir/lib/ruling-comment.sh"
+if [ ! -r "$ruling_comment_lib" ]; then
+  echo "tkt-drive: cannot read shared lib: $ruling_comment_lib" >&2
+  exit 2
+fi
+# shellcheck disable=SC1090
+. "$ruling_comment_lib"
 t() { "$tkt_state" "$state" "$@"; }
 get() { t get "$1" 2>/dev/null || true; }
 
@@ -61,7 +78,14 @@ drive_stop_job_id() {
 }
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/tkt-drive.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+rulings_checked=0
+rulings_used=0
+note_unused_rulings() {
+  if [ "$rulings_checked" -eq 1 ] && [ "$rulings_used" -eq 0 ]; then
+    printf 'tkt-drive: --ruling %s unused: this drive did not reach tkt-fix\n' "${rulings[*]}" >&2
+  fi
+}
+trap 'note_unused_rulings; rm -rf "$tmp"' EXIT
 trigger=state
 
 internal_stop() {
@@ -161,7 +185,10 @@ claim_paths_overlap() {
   local requested="$1" held="$2"
   [ -n "$requested" ] && [ -n "$held" ] || return 1
   [ "$requested" = "$held" ] && return 0
+  # The unquoted patterns are deliberate: a claim or plan path may be a glob.
+  # shellcheck disable=SC2254
   case "$held" in $requested) return 0 ;; esac
+  # shellcheck disable=SC2254
   case "$requested" in $held) return 0 ;; esac
   case "$requested" in "$held"/*) return 0 ;; esac
   case "$held" in "$requested"/*) return 0 ;; esac
@@ -206,6 +233,34 @@ plan="$(get plan)"
 [ -n "$issue" ] || internal_stop 'tkt-drive: missing state key: issue'
 [ -n "$repo" ] || internal_stop 'tkt-drive: missing state key: repo'
 [ -n "$run_dir" ] || internal_stop 'tkt-drive: missing state key: run'
+
+# A lane passes --ruling through lane-allow, and every comment posts as the
+# same login, so the author can't tell a role from a lane. lane-allow refuses
+# lane comments whose first line is RULING-<n>-<n>: that first line is the
+# proof a role posted it (owner-ask 12160744-fdf2). tkt-fix still checks the
+# grant itself.
+ruling_refuse() {
+  internal_stop "tkt-drive: $3" 2 "RULING-REFUSED reason=$1 comment=$2"
+}
+for ruling_id in ${rulings[@]+"${rulings[@]}"}; do
+  case "$ruling_id" in
+    *[!0-9]*) ruling_refuse bad-id "$ruling_id" "--ruling takes a numeric comment id" ;;
+  esac
+  ruling_json="$tmp/ruling-$ruling_id.json"
+  # shellcheck disable=SC2154 # ruling_comment_failure is set by lib/ruling-comment.sh
+  if ! fetch_issue_comment "$ruling_id" "$ruling_json" "$tmp/ruling-$ruling_id.err" "$(get pr)"; then
+    ruling_refuse "$ruling_comment_failure" "$ruling_id" \
+      "comment $ruling_id is not a role's comment on #$issue or its PR${ruling_comment_error:+: $ruling_comment_error}"
+  fi
+  if ! jq -r '.body' "$ruling_json" | tr -d '\r' | awk '
+      !seen && NF { seen = 1; if ($0 !~ /^RULING-[0-9]+-[0-9]+/) { bad = 1; exit } }
+      /^[ \t]*grants:[ \t]*round/ { grants = 1 }
+      END { exit bad || !(seen && grants) }'; then
+    ruling_refuse not-ruling "$ruling_id" \
+      "comment $ruling_id must start with a RULING-<n>-<n> line and carry a grants: round <n> line"
+  fi
+done
+[ "${#rulings[@]}" -eq 0 ] || rulings_checked=1
 if [ -z "$plan" ]; then
   t journal "tkt-drive NEEDS-PLAN trigger=$trigger" 2>/dev/null || true
   printf 'TKT tkt-drive NEEDS-PLAN\n'
@@ -250,6 +305,8 @@ while :; do
         tool=tkt-ship
       elif has_open_findings "$findings"; then
         tool=tkt-fix; args=(--verify --findings "$findings")
+        for ruling_id in ${rulings[@]+"${rulings[@]}"}; do args+=(--ruling "$ruling_id"); done
+        rulings_used=1
       else
         tool=tkt-ship
       fi

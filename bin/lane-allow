@@ -541,6 +541,9 @@ def issue_comment_body_allowed(cwd, args):
         for line in body.splitlines():
             if line.startswith("refutes:") or re.match(r"^RULING-[0-9]+-[0-9]+", line):
                 return False
+            # tkt-fix reads a grants: line on the ticket as a round grant.
+            if re.match(r"^[ \t]*grants:", line):
+                return False
     return True
 
 
@@ -1005,6 +1008,26 @@ def launch_run(cwd, state):
     return run
 
 
+def tkt_drive_allowed(cwd, args):
+    """tkt-drive <state> --ruling <numeric id>..., for this lane's state.
+
+    The owner approved this one exception to #2138 on 2026-12-16 (owner-ask
+    12160744-fdf2): a lane may pass a role's ruling id to tkt-drive, which
+    checks it is a RULING- comment before handing it to tkt-fix. Lanes can't
+    post a RULING- first line, so the id must be a role's. --ruling stays
+    forbidden on every other tkt-* command.
+    """
+    if not args or forbidden_tkt_arguments(args[:1]):
+        return False
+    rest = args[1:]
+    if not rest or len(rest) % 2:
+        return False
+    for flag, value in zip(rest[::2], rest[1::2]):
+        if flag != "--ruling" or not re.fullmatch(r"[0-9]+", value):
+            return False
+    return lane_state_branch(cwd, args[0]) is not None
+
+
 def tkt_job_allowed(cwd, args):
     if not args or forbidden_tkt_arguments(args):
         return False
@@ -1159,6 +1182,11 @@ def allowed(args, cwd):
         return rule(tkt_fix_allowed(os.path.realpath(cwd), args[1:]))
     if installed_command(command, "tkt-job"):
         return rule(tkt_job_allowed(os.path.realpath(cwd), args[1:]))
+    # Only the --ruling form has a rule; bare tkt-drive stays with the
+    # permission reviewer, as before.
+    if installed_command(command, "tkt-drive") and any(
+            token.split("=", 1)[0] == "--ruling" for token in args[1:]):
+        return rule(tkt_drive_allowed(os.path.realpath(cwd), args[1:]))
     # Every other tkt-state form stays with the permission reviewer.
     if (installed_command(command, "tkt-state") and len(args) == 5
             and args[2:4] == ["set", "head"]):

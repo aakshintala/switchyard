@@ -104,6 +104,16 @@ case "$verdict" in MERGED) exit 0 ;; *) exit 1 ;; esac
 EOF
 chmod +x "$T/bin/tkt-ship"
 
+# gh serves tkt-drive's ruling fetch from $TEST_COMMENTS/<id>.json.
+export TEST_COMMENTS="$T/comments"
+mkdir -p "$TEST_COMMENTS"
+write_comment() {
+  jq -n --arg body "$2" '{body: $body, author_association: "MEMBER",
+    issue_url: "https://api.github.com/repos/acme/switchyard/issues/1472",
+    html_url: "https://github.com/acme/switchyard/issues/1472#issuecomment-1"}' \
+    >"$TEST_COMMENTS/$1.json"
+}
+
 cat >"$T/bin/file-claim" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -127,6 +137,13 @@ exit 99
 EOF
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+case "$*" in
+  'api repos/acme/switchyard/issues/comments/'*)
+    id="${2##*/}"
+    [ -r "$TEST_COMMENTS/$id.json" ] || { echo 'HTTP 404: Not Found' >&2; exit 1; }
+    cat "$TEST_COMMENTS/$id.json"
+    exit 0 ;;
+esac
 printf 'gh|%s\n' "$*" >>"$TEST_MERGE_CALLS"
 exit 99
 EOF
@@ -159,7 +176,7 @@ PLANEOF
 
 run_drive() {
   OUT="$CASE_DIR/output" ERR="$CASE_DIR/stderr"
-  if bash "$DRIVER" "$STATE" >"$OUT" 2>"$ERR"; then RC=0; else RC=$?; fi
+  if bash "$DRIVER" "$STATE" "$@" >"$OUT" 2>"$ERR"; then RC=0; else RC=$?; fi
 }
 
 assert_no_merge() {
@@ -472,6 +489,42 @@ for findings_case in p3-only p1 p2 p2-p3 p3-tab; do
   [ "$(grep -c '^tkt-ship|' "$TEST_CALLS" || true)" -eq 0 ] || fail "$findings_case findings called tkt-ship"
   assert_no_merge
 done
+
+# --ruling: a role's RULING- comment with a grants: line reaches tkt-fix;
+# anything else is refused before any step runs.
+ruling_case() {
+  reset_case "ruling-$1"
+  state_set "$STATE" review_status "done"
+  state_set "$STATE" reviewed 0000000000000000000000000000000000000001
+  state_journal "$STATE" 'tkt-fix FIX-OK'
+  printf 'P1 src/a.sh:1 — broken\n' >"$CASE_DIR/findings.md"
+  state_set "$STATE" findings "$CASE_DIR/findings.md"
+}
+write_comment 111 $'\nRULING-1472-1 (surveyor)\ngrants: round 3\nwhy\n'
+write_comment 222 $'plain note\nRULING-1472-1\ngrants: round 3\n'
+write_comment 333 $'RULING-1472-2 refutes only\nrefutes: P1 src/a.sh\n'
+ruling_case pass
+run_drive --ruling 111
+grep -Fxq "tkt-fix|$STATE --verify --findings $CASE_DIR/findings.md --ruling 111" "$TEST_CALLS" \
+  || fail "RULING- comment did not reach tkt-fix: $(cat "$TEST_CALLS") $(cat "$OUT") $(cat "$ERR")"
+! grep -q unused "$ERR" || fail "ruling passed to tkt-fix was reported unused: $(cat "$ERR")"
+for refused in 'not-ruling 222' 'not-ruling 333' 'bad-id abc' 'bad-id 12x' 'fetch 404'; do
+  reason="${refused% *}" id="${refused#* }"
+  ruling_case "refused-$id"
+  run_drive --ruling "$id"
+  [ "$RC" -eq 2 ] || fail "ruling $id exited $RC, not 2"
+  [ "$(head -n 1 "$OUT")" = "TKT tkt-drive STOP RULING-REFUSED reason=$reason comment=$id" ] \
+    || fail "ruling $id was not refused as $reason: $(cat "$OUT") $(cat "$ERR")"
+  [ ! -s "$TEST_CALLS" ] || fail "refused ruling $id ran a step: $(cat "$TEST_CALLS")"
+done
+reset_case ruling-no-value
+run_drive --ruling
+[ "$RC" -eq 2 ] && [ ! -s "$TEST_CALLS" ] || fail "--ruling with no value was not a usage error: $RC $(cat "$ERR")"
+reset_case ruling-unused
+run_drive --ruling 111
+grep -q '^tkt-build|' "$TEST_CALLS" || fail "unused-ruling case did not run tkt-build: $(cat "$TEST_CALLS")"
+grep -Fq 'tkt-drive: --ruling 111 unused: this drive did not reach tkt-fix' "$ERR" \
+  || fail "unused ruling was not reported: $(cat "$ERR")"
 
 # Every documented or fallback review_status takes a non-shipping route.
 for status in missing pending gate-failed gate-retry ready done skipped other; do

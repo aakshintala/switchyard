@@ -76,7 +76,7 @@ REFUSAL_LOG="$XDG_CACHE_HOME/agents/lane-do-refusals.jsonl"
 mkdir -p "$HOME/.agents/bin" "$HOME/flywheel-inbox" "$HOME/.cache/agents/inbox/role" "$T/decoy"
 printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/ship-pr"
 printf '#!/usr/bin/env bash\necho ran >>"$TKT_SHIP_CALLS"\n' >"$HOME/.agents/bin/tkt-ship"
-for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix tkt-job tkt-state; do
+for tool in tkt-start tkt-plan tkt-build tkt-gate tkt-fix tkt-job tkt-state tkt-drive; do
   printf '#!/bin/sh\nexit 0\n' >"$HOME/.agents/bin/$tool"
   cp "$HOME/.agents/bin/$tool" "$T/decoy/$tool"
 done
@@ -92,7 +92,8 @@ chmod 755 "$HOME/.agents/bin/ship-pr" "$HOME/.agents/bin/tkt-ship" \
   "$HOME/.agents/bin/inbox-send" "$T/decoy/ship-pr" "$T/decoy/tkt-ship" \
   "$HOME/.agents/bin/tkt-start" "$HOME/.agents/bin/tkt-plan" \
   "$HOME/.agents/bin/tkt-build" "$HOME/.agents/bin/tkt-gate" \
-  "$HOME/.agents/bin/tkt-fix" "$HOME/.agents/bin/tkt-job" "$HOME/.agents/bin/tkt-state" "$T/decoy/tkt-start" \
+  "$HOME/.agents/bin/tkt-fix" "$HOME/.agents/bin/tkt-job" "$HOME/.agents/bin/tkt-state" \
+  "$HOME/.agents/bin/tkt-drive" "$T/decoy/tkt-start" \
   "$T/decoy/tkt-plan" "$T/decoy/tkt-build" "$T/decoy/tkt-gate" \
   "$T/decoy/tkt-fix" "$T/decoy/tkt-job" "$T/decoy/tkt-state" \
   "$T/decoy/inbox-send"
@@ -282,6 +283,7 @@ GH_HEAD=fix/5094-x
 export GH_HEAD GH_NO_PR=1
 argv_allow "$REPO" gh issue comment 5094 --body "$HDR_5094"$'\nruling-reply'
 for body in 'refutes: P1 src/a.go:1' 'RULING-5169-3 ruling text' 'RULING-5169-3 (surveyor)' \
+    'grants: round 3' '  grants: round 3' \
     'ruling answer (flywheel)' 'Approved (surveyor): proceed' '(flywheel) approves the merge'; do
   argv_refuse "$REPO" 'lane-allow: rule-refused' gh issue comment 5094 --body "$HDR_5094"$'\n'"$body"
 done
@@ -555,10 +557,25 @@ allow "$HOME/.agents/bin/tkt-gate $LANE_STATE --expect-head $SHA --from-job job-
 allow "$HOME/.agents/bin/tkt-gate $LANE_STATE --expect-head $SHA"
 allow "$HOME/.agents/bin/tkt-fix $LANE_STATE --verify"
 allow "$HOME/.agents/bin/tkt-fix $LANE_STATE --verify --collect-fix job-1"
+# tkt-drive takes a role's --ruling id (owner-ask 12160744-fdf2); tkt-drive
+# itself checks it is a RULING- comment. --ruling stays forbidden elsewhere.
+no_opinion "$HOME/.agents/bin/tkt-drive $LANE_STATE"
+allow "$HOME/.agents/bin/tkt-drive $LANE_STATE --ruling 123"
+allow "$HOME/.agents/bin/tkt-drive $LANE_STATE --ruling 123 --ruling 456"
+argv_allow "$REPO" "$HOME/.agents/bin/tkt-drive" "$LANE_STATE" --ruling 123
+for refused in '--ruling abc' '--ruling' '--ruling=123' '--ruling 123 --by flywheel' \
+    '--ruling 123 extra' '--ruling -1'; do
+  no_opinion "$HOME/.agents/bin/tkt-drive $LANE_STATE $refused"
+done
+argv_refuse "$REPO" 'lane-allow: rule-refused' "$HOME/.agents/bin/tkt-drive" "$LANE_STATE" --ruling abc
+no_opinion "$HOME/.agents/bin/tkt-fix $LANE_STATE --verify --ruling 123"
+no_opinion "$HOME/.agents/bin/tkt-verify $LANE_STATE --ruling 123"
+no_opinion "$HOME/.agents/bin/tkt-job $LANE_STATE --slot lane --ruling 123"
 
 LANE_OTHER_STATE="$T/lane-other.state"
 write_lane_state "$LANE_OTHER_STATE" "$T/allowed/other-lane" other-lane
 no_opinion "$HOME/.agents/bin/tkt-build $LANE_OTHER_STATE"
+no_opinion "$HOME/.agents/bin/tkt-drive $LANE_OTHER_STATE --ruling 123"
 git -C "$REPO" branch -M main || fail 'cannot rename branch to main for lane-state test'
 write_lane_state "$T/lane-main.state" "$REPO" main
 no_opinion "$HOME/.agents/bin/tkt-plan $T/lane-main.state verify" "$REPO" 'lane-allow: not-lane-worktree'
