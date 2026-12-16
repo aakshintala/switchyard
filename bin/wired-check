@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# wired-check: log kernel wired memory and notify switchyard above 7 GiB.
+# wired-check: check wired memory and the QuotaBar feed.
 # Run hourly from the uninstalled template in claude-code/launchd/.
 # Install manually only when approved:
 #   p=$(basename claude-code/launchd/*.switchyard.wired-check.plist)
 #   sed "s|__HOME__|$HOME|g" "claude-code/launchd/$p" > ~/Library/LaunchAgents/"$p"
 #   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/"$p"
 # The plist is a template; launchd does not expand __HOME__, so copying it as-is loads a literal __HOME__ path.
-# WIRED_CHECK_BYTES, WIRED_CHECK_STATE_FILE and WIRED_CHECK_INBOX_SEND are test overrides.
+# WIRED_CHECK_BYTES, WIRED_CHECK_STATE_FILE, WIRED_CHECK_QUOTA_STATE_FILE,
+# WIRED_CHECK_QUOTA_JSON and WIRED_CHECK_INBOX_SEND are test overrides.
 set -euo pipefail
 
 limit=$((7 * 1024 * 1024 * 1024))
@@ -46,5 +47,46 @@ elif [ -f "$state_file" ]; then
     owner-ask log --from switchyard --kind breaker-off --name wired-memory \
       --title "wired memory recovered below 7 GiB"
     printf 'off\n' >"$state_file"
+  fi
+fi
+
+FEED="${QUOTA_FEED:-http://127.0.0.1:8787/quotas}"
+quota_json=""
+if [ "${WIRED_CHECK_QUOTA_JSON+x}" = x ]; then
+  if [ -n "$WIRED_CHECK_QUOTA_JSON" ] && [ -s "$WIRED_CHECK_QUOTA_JSON" ]; then
+    if ! quota_json="$(cat "$WIRED_CHECK_QUOTA_JSON" 2>/dev/null)"; then
+      quota_json=""
+    fi
+  fi
+elif ! quota_json="$(curl -sf --max-time 25 "$FEED")"; then
+  quota_json=""
+fi
+
+quota_state_file="${WIRED_CHECK_QUOTA_STATE_FILE:-$HOME/.cache/agents/quota-feed.state}"
+mkdir -p "$(dirname "$quota_state_file")"
+if ! jq -e '
+  type == "object" and (.providers | type == "array") and
+  any(.providers[];
+    (.id | type == "string") and .id != "muse" and
+    (.ageSeconds | type == "number") and .ageSeconds <= 1800
+  )
+' >/dev/null 2>&1 <<<"$quota_json"; then
+  note="QuotaBar's feed is down or stale; start QuotaBar."
+  printf '%s\n' "$note" | "${WIRED_CHECK_INBOX_SEND:-$HOME/.agents/bin/inbox-send}" \
+    "${WIRED_CHECK_INBOX:-$HOME/.cache/agents/inbox/switchyard}" wired-check
+  state="off"
+  [ ! -f "$quota_state_file" ] || IFS= read -r state <"$quota_state_file" || true
+  if [ "$state" != on ]; then
+    owner-ask log --from switchyard --kind breaker-on --name quota-feed \
+      --title "QuotaBar feed down or stale"
+    printf 'on\n' >"$quota_state_file"
+  fi
+elif [ -f "$quota_state_file" ]; then
+  state="off"
+  IFS= read -r state <"$quota_state_file" || true
+  if [ "$state" = on ]; then
+    owner-ask log --from switchyard --kind breaker-off --name quota-feed \
+      --title "QuotaBar feed recovered"
+    printf 'off\n' >"$quota_state_file"
   fi
 fi
