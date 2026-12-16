@@ -46,12 +46,28 @@ esac
 EOF
 chmod +x "$T/systemctl"
 
+# A crontab stub: `crontab -l` prints $CRON_FILE or fails like a missing
+# crontab; `crontab <file>` installs the file.
+cat >"$T/crontab" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = -l ]; then
+  [ -z "${CRON_FAIL:-}" ] || { echo "$CRON_FAIL" >&2; exit 1; }
+  [ -f "$CRON_FILE" ] || { echo 'no crontab for tester' >&2; exit 1; }
+  cat "$CRON_FILE"
+else
+  cp "$1" "$CRON_FILE"
+fi
+EOF
+chmod +x "$T/crontab"
+# shellcheck disable=SC2016 # the literal $HOME is what cron's shell expands
+CRON_LINE="17 * * * * bash \$HOME/.agents/bin/box-tmp-reap $LANES_TMP /tmp >/dev/null 2>&1"
+
 # A synthetic /proc root; the test never reads the real /proc.
 PROC_ROOT="$T/proc"
 mkdir -p "$PROC_ROOT"
 
 run_setup() {
-  out="$(BOX_SETUP_PROC_ROOT="$PROC_ROOT" BOX_SYSTEMCTL="$T/systemctl" BOX_LANES_TMP="$LANES_TMP" HOME="$home" bash "$BIN" 2>&1)"
+  out="$(BOX_CRONTAB="$T/crontab" CRON_FILE="$T/cron-store" BOX_SETUP_PROC_ROOT="$PROC_ROOT" BOX_SYSTEMCTL="$T/systemctl" BOX_LANES_TMP="$LANES_TMP" HOME="$home" bash "$BIN" 2>&1)"
   code=$?
 }
 
@@ -184,6 +200,43 @@ ok 'hub with unreadable environ: says it could not read it' \
 ok 'hub with unreadable environ: no restart advice for it' \
   test "$(printf '%s\n' "$out" | grep -c 'restart fiber-hub-gone.service')" = 0
 ok 'hub with unreadable environ: only the stale hub warns' test "$(printf '%s\n' "$out" | grep -c 'warning')" = 1
+
+# Crontab block: a missing crontab gets the block, a rerun changes nothing.
+home="$T/cron"
+mkdir -p "$home"
+rm -f "$T/cron-store"
+run_setup
+ok 'missing crontab: setup exits successfully' test "$code" -eq 0
+ok 'missing crontab: block is installed' test "$(cat "$T/cron-store")" = "# >>> switchyard box-setup: tmp-reap >>>
+$CRON_LINE
+# <<< switchyard box-setup: tmp-reap <<<"
+ok 'missing crontab: reports changed' has "$out" 'crontab changed'
+cp "$T/cron-store" "$T/cron-first"
+run_setup
+ok 'crontab rerun: byte-identical' cmp -s "$T/cron-first" "$T/cron-store"
+ok 'crontab rerun: reports unchanged' has "$out" 'crontab unchanged'
+
+# The #2569 line goes; an unrelated line stays; the block is added once.
+cat >"$T/cron-store" <<'EOF'
+0 3 * * * /usr/bin/backup
+17 * * * * find /srv/lanes/tmp -maxdepth 1 -name 'pi-bash-*.log' -mmin +1440 -delete  # switchyard#2569: pi spills full bash output here
+EOF
+run_setup
+ok '#2569 line: removed' test "$(grep -c 'switchyard#2569' "$T/cron-store")" = 0
+ok '#2569 line: unrelated line kept' grep -qxF '0 3 * * * /usr/bin/backup' "$T/cron-store"
+ok '#2569 line: block added once' test "$(grep -cxF "$CRON_LINE" "$T/cron-store")" = 1
+ok '#2569 line: reports changed' has "$out" 'crontab changed'
+run_setup
+ok '#2569 line: rerun reports unchanged' has "$out" 'crontab unchanged'
+
+# A crontab read error that is not "no crontab" must not replace the crontab.
+printf 'keep me\n' >"$T/cron-store"
+cp "$T/cron-store" "$T/cron-before"
+out="$(CRON_FAIL='crontab: error reading spool' BOX_CRONTAB="$T/crontab" CRON_FILE="$T/cron-store" BOX_SETUP_PROC_ROOT="$PROC_ROOT" BOX_SYSTEMCTL="$T/systemctl" BOX_LANES_TMP="$LANES_TMP" HOME="$home" bash "$BIN" 2>&1)"
+code=$?
+ok 'crontab read error: setup exits non-zero' test "$code" -ne 0
+ok 'crontab read error: prints the error' has "$out" 'error reading spool'
+ok 'crontab read error: crontab is not written' cmp -s "$T/cron-before" "$T/cron-store"
 
 if [ "$rc" = 0 ]; then
   echo "box-setup: $n ok"
