@@ -650,6 +650,16 @@ no_opinion "$FIX $JOB_STATE --verify --findings $T/findings.md"
 no_opinion "$FIX $JOB_STATE --verify --findings $JOB_RUN/../findings.md"
 no_opinion "$FIX $JOB_STATE --verify --findings $JOB_RUN/link.md"
 no_opinion "$FIX $JOB_STATE --findings $JOB_RUN/findings.md"
+# tkt-fix --resume --prompt (#2607): together, a job id, the prompt in the run directory.
+printf 'answer\n' >"$JOB_RUN/answer.md"
+allow "$FIX $JOB_STATE --verify --resume job-1 --prompt $JOB_RUN/answer.md"
+no_opinion "$FIX $JOB_STATE --verify --resume job-1 --prompt $REPO/findings.md"
+no_opinion "$FIX $JOB_STATE --verify --resume job-1 --prompt $T/findings.md"
+no_opinion "$FIX $JOB_STATE --verify --resume job-1 --prompt $JOB_RUN/link.md"
+no_opinion "$FIX $JOB_STATE --verify --resume job-1"
+no_opinion "$FIX $JOB_STATE --verify --prompt $JOB_RUN/answer.md"
+no_opinion "$FIX $JOB_STATE --verify --resume -x --prompt $JOB_RUN/answer.md"
+no_opinion "$FIX $JOB_STATE --verify --resume job-1 --prompt $JOB_RUN/answer.md --findings $T/findings.md"
 # Another lane's state, and a state naming a run directory it does not live in.
 JOB_OTHER_STATE="$JOB_RUN/other.state"
 write_lane_state "$JOB_OTHER_STATE" "$T/allowed/other-lane" other-lane
