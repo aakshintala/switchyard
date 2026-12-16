@@ -5,6 +5,10 @@
 # runs `systemctl --user daemon-reload`; a user unit picks TMPDIR up the next
 # time it restarts after that reload. It then warns about each running Fiber hub
 # that still lacks the lanes TMPDIR. BOX_SYSTEMCTL overrides systemctl (tests).
+# It also keeps one managed block in the user's crontab: an hourly
+# box-tmp-reap of the lanes tmp and /tmp. It drops the hand-added
+# switchyard#2569 pi-bash log line, which the reap covers, and leaves every
+# other crontab line alone. BOX_CRONTAB overrides crontab (tests).
 set -euo pipefail
 
 home=${HOME:?box-setup must run with HOME set}
@@ -53,6 +57,35 @@ else
   mv -f "$config_tmp" "$config"
   config_tmp=
   echo "box-setup: $config changed"
+fi
+
+# One managed crontab block: hourly tmp reap. Replaced in place, or appended.
+cron=${BOX_CRONTAB:-crontab}
+cron_start='# >>> switchyard box-setup: tmp-reap >>>'
+cron_end='# <<< switchyard box-setup: tmp-reap <<<'
+cron_old="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
+cron_new="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
+cron_block="$(mktemp "${TMPDIR:-/tmp}/box-setup-cron.XXXXXX")"
+trap 'rm -f "${bashrc_tmp:-}" "${body_tmp:-}" "${config_tmp:-}" "$cron_old" "$cron_new" "$cron_block"' EXIT
+"$cron" -l >"$cron_old" 2>/dev/null || : >"$cron_old"
+{
+  printf '%s\n' "$cron_start"
+  # shellcheck disable=SC2016 # $HOME expands in cron's shell, not here
+  printf '17 * * * * bash $HOME/.agents/bin/box-tmp-reap %s /tmp >/dev/null 2>&1\n' "$lanes_tmp"
+  printf '%s\n' "$cron_end"
+} >"$cron_block"
+awk -v s="$cron_start" -v e="$cron_end" -v bf="$cron_block" '
+  function emit(  l) { while ((getline l < bf) > 0) print l; done = 1 }
+  index($0, "switchyard#2569") { next }
+  $0 == s { skip = 1; if (!done) emit(); next }
+  skip { if ($0 == e) skip = 0; next }
+  { print }
+  END { if (!done) emit() }' "$cron_old" >"$cron_new"
+if cmp -s "$cron_new" "$cron_old"; then
+  echo "box-setup: crontab unchanged"
+else
+  "$cron" "$cron_new"
+  echo "box-setup: crontab changed"
 fi
 
 # Make the user manager re-read environment.d; absent off the box, so ignore failure.
