@@ -60,7 +60,7 @@ ok 'second push adds no duplicates' eq "$BOXRUN/fiber-77-extra.md" "clock senten
 --label mutants
 new mac line"
 ok 'notes.md is overwritten' eq "$BOXRUN/fiber-77-notes.md" 'mac notes'
-ok 'no temp files are left' test -z "$(find "$BOXRUN" -name '*.tmp' -o -name '*.in')"
+ok 'no temp files are left' test -z "$(find "$BOXRUN" -name '*.tmp' -o -name '*.in' -o -name '*.add')"
 
 # A box file with no trailing newline keeps its last line apart from the new one.
 printf 'no newline' >"$BOXRUN/fiber-77-extra.md"
@@ -68,6 +68,15 @@ printf 'fresh line\n' >"$MAC/run/fiber-77-extra.md"
 push
 ok 'box file without trailing newline: lines stay separate' eq "$BOXRUN/fiber-77-extra.md" 'no newline
 fresh line'
+
+# A blank line in the box file must not hide the incoming lines.
+printf 'one\n\ntwo\n' >"$BOXRUN/fiber-77-extra.md"
+printf 'one\nblank-safe line\n' >"$MAC/run/fiber-77-extra.md"
+push
+ok 'box file with a blank line: new line arrives once' eq "$BOXRUN/fiber-77-extra.md" 'one
+
+two
+blank-safe line'
 
 if [ "$rc" = 0 ]; then
   echo "box-push: $n ok"

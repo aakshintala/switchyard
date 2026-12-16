@@ -61,7 +61,7 @@ do
   case "$name" in
     roster|roster-done) remote="cat > $dst/$name.tmp && mv $dst/$name.tmp $dst/$name";;
     fiber-*-extra.md)
-      remote="cat > $dst/$name.in && { if [ -f $dst/$name ]; then cp $dst/$name $dst/$name.tmp; else : > $dst/$name.tmp; fi; } && { [ -z \"\$(tail -c1 $dst/$name.tmp)\" ] || echo >> $dst/$name.tmp; } && { grep -vxFf $dst/$name.tmp $dst/$name.in || true; } | awk '!seen[\$0]++' >> $dst/$name.tmp && mv $dst/$name.tmp $dst/$name && rm -f $dst/$name.in";;
+      remote="cat > $dst/$name.in && { if [ -f $dst/$name ]; then cp $dst/$name $dst/$name.tmp; else : > $dst/$name.tmp; fi; } && { [ -z \"\$(tail -c1 $dst/$name.tmp)\" ] || echo >> $dst/$name.tmp; } && awk 'FILENAME == ARGV[1] { seen[\$0] = 1; next } !seen[\$0]++' $dst/$name.tmp $dst/$name.in > $dst/$name.add && cat $dst/$name.add >> $dst/$name.tmp && mv $dst/$name.tmp $dst/$name && rm -f $dst/$name.in $dst/$name.add";;
     *) remote="cat > $dst/$name";;
   esac
   sed "s|$mac|$box|g" "$f" | $ssh "$host" "$remote"
