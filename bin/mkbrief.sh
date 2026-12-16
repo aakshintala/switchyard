@@ -109,7 +109,8 @@ if [ "${TKT:-}" = 1 ]; then
 '
     wait_fill="s|__WAIT_LONG__|$(printf '%s' "$wait_long" | sed 's/[\\&|]/\\&/g')|$nl""s|__WAIT_LOOP__|$(printf '%s' "$wait_loop" | sed 's/[\\&|]/\\&/g')|$nl"
   fi
-  closing=${CLOSING:-Resolves #$n}; closing_esc=$(printf '%s' "$closing" | sed 's/[\\&|]/\\&/g')
+  # A bare CLOSING verb ("Part of") gets this ticket's number, as flywheel's retired copy did (#2581).
+  closing=${CLOSING:-Resolves #$n}; case $closing in *"#"*) ;; *) closing="$closing #$n" ;; esac; closing_esc=$(printf '%s' "$closing" | sed 's/[\\&|]/\\&/g')
   # The extra file is an input, not an output: it holds the one project rule
   # this ticket turns on, written by whoever briefs the lane. Writing it with
   # `>` destroyed that (2026-11-04, #4152: a floors-are-measured rule was

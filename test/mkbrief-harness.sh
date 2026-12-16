@@ -69,4 +69,11 @@ grep -Fq 'PI=1 needs LANE_MODEL' "$T/none.err" || fail "refusal names LANE_MODEL
 # The Claude template takes no LANE_MODEL.
 mk >/dev/null 2>"$T/tkt.err" || fail "TKT brief builds without LANE_MODEL: $(cat "$T/tkt.err")"
 
+# CLOSING: a bare verb gets this ticket's number; one carrying a number is kept (#2581).
+mk CLOSING='Part of' >/dev/null 2>"$T/closing.err" || fail "CLOSING brief builds: $(cat "$T/closing.err")"
+has "--closing 'Part of #6200'" closing
+mk CLOSING='Part of #6100' >/dev/null 2>"$T/closing.err" || fail "CLOSING brief builds: $(cat "$T/closing.err")"
+has "--closing 'Part of #6100'" closing
+lacks '#6100 #6200' closing
+
 printf 'ok mkbrief-harness\n'
