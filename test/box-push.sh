@@ -62,6 +62,13 @@ new mac line"
 ok 'notes.md is overwritten' eq "$BOXRUN/fiber-77-notes.md" 'mac notes'
 ok 'no temp files are left' test -z "$(find "$BOXRUN" -name '*.tmp' -o -name '*.in')"
 
+# A box file with no trailing newline keeps its last line apart from the new one.
+printf 'no newline' >"$BOXRUN/fiber-77-extra.md"
+printf 'fresh line\n' >"$MAC/run/fiber-77-extra.md"
+push
+ok 'box file without trailing newline: lines stay separate' eq "$BOXRUN/fiber-77-extra.md" 'no newline
+fresh line'
+
 if [ "$rc" = 0 ]; then
   echo "box-push: $n ok"
 else
