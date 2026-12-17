@@ -970,7 +970,9 @@ for line in open(plan, encoding="utf-8"):
             # Leading VAR=value words set the list's environment, as the shell would.
             env = dict(os.environ)
             while w and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w[0]):
-                k, v = w.pop(0).split("=", 1); env[k] = v
+                k, v = w.pop(0).split("=", 1)
+                # PATH and CARGO_SLOT_* stay ours, so the list keeps going through cargo-slot.
+                if k != "PATH" and not k.startswith("CARGO_SLOT_"): env[k] = v
             if w[:3] != ["cargo", "nextest", "run"]: continue
             sels = [w[i + 1] for i in range(3, len(w) - 1) if w[i] in ("-E", "--filter-expr")]
             sels += [a.split("=", 1)[1] for a in w[3:] if a.startswith(("-E=", "--filter-expr="))]

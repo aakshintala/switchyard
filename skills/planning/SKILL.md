@@ -96,7 +96,7 @@ Read advisory `LINES` findings and record any useful correction or ruling in the
 | `tkt-build PARKED` | a parked question has no recorded ruling | the role it is parked for rules on the plan comment and runs `tkt-plan <state> park-ok <n> <issue comment URL>`; a lane waits |
 
 
-`tkt-plan <state> set` also runs each `## Tasks` gate's `cargo nextest run -E <expr>` as `cargo nextest list` in the worktree, through `cargo-slot`: `SET-FAIL reason=selector` means a selector matched no test or the list failed; `SET-WAIT reason=cargo-slot` (exit 75) means nothing was listed, so rerun.
+`tkt-plan <state> set` also runs each `## Tasks` gate's `cargo nextest run -E <expr>` as `cargo nextest list` in the worktree, through `cargo-slot`, with any leading `VAR=value` words in its environment (`PATH` and `CARGO_SLOT_*` excepted): `SET-FAIL reason=selector` means a selector matched no test or the list failed; `SET-WAIT reason=cargo-slot` (exit 75) means nothing was listed, so rerun.
 
 Done when the plan passes `plan-check` and `plan-gate`, and, on a `needs-plan` ticket, the one advisory Verifier round has returned `PLAN-OK` or `LINES`.
 
