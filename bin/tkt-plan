@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # tkt-plan: planning steps 3-5, one Verifier round, post or plan-path set per call.
 # set lists each task gate's nextest selector through cargo-slot and refuses one
-# that matches no test (SET-FAIL reason=selector); a slot wait limit is SET-WAIT, exit 75.
+# that matches no test (SET-FAIL reason=selector): it runs `cargo nextest list --message-format oneline`
+# and counts the lines; a slot wait limit is SET-WAIT, exit 75.
 set -euo pipefail
 # A verify after a recorded stale-plan revision is exempt from the round
 # limit; the exemption is derived from recorded state below.
