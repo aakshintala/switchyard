@@ -26,14 +26,7 @@ fail() {
   exit 1
 }
 
-wait_for() {
-  local i
-  for i in $(seq 1 75); do
-    grep -qF -- "$2" "$1" 2>/dev/null && return 0
-    sleep 0.2
-  done
-  return 1
-}
+has() { grep -qF -- "$2" "$1" 2>/dev/null; }
 
 ncalls() { wc -l <"$T/calls" 2>/dev/null | tr -d ' '; }
 
@@ -91,17 +84,18 @@ stopit() {
 
 # --- no state, no --after: start at the newest post ---
 start switchyard
-wait_for "$T/out" "READY yard:switchyard" || fail "READY not printed"
 rounds 2 || fail "stub not called twice"
+has "$T/out" "READY yard:switchyard" || fail "READY not printed"
 post 11 design switchyard "a post to switchyard"
 post 12 design all "an untagged broadcast"
 post 13 switchyard all "my own post"
 post 14 owner all "an owner broadcast"
 post 15 flywheel all "Ask SwitchYard to look"
 post 16 design flywheel "a post to someone else"
-wait_for "$T/cache/agents/yard-watch/switchyard.last" 16 || fail "post 16 not processed"
-wait_for "$T/out" "INBOX yard:switchyard/14" || fail "owner post to all not printed"
-wait_for "$T/out" "INBOX yard:switchyard/15" || fail "post naming the role not printed"
+rounds 2 || fail "no round after the posts"
+has "$T/cache/agents/yard-watch/switchyard.last" 16 || fail "post 16 not processed"
+has "$T/out" "INBOX yard:switchyard/14" || fail "owner post to all not printed"
+has "$T/out" "INBOX yard:switchyard/15" || fail "post naming the role not printed"
 grep -qF "INBOX yard:switchyard/11 (" "$T/out" || fail "tagged post not printed"
 grep -qF "post 11 from design to switchyard" "$T/out" || fail "block header missing"
 grep -qF "a post to switchyard" "$T/out" || fail "tagged body missing"
@@ -111,8 +105,8 @@ grep -qF "/13" "$T/out" && fail "own post printed"
 grep -qF "/16" "$T/out" && fail "post to another role printed"
 grep -qF "seen:" "$T/out" && fail "seen line leaked"
 grep -qF "roles.d" "$T/out" && fail "stderr noise leaked"
-wait_for "$T/out" "HEARTBEAT" || fail "no heartbeat"
-rounds 2 || fail "no round after the posts"
+has "$T/out" "HEARTBEAT" || fail "no heartbeat"
+rounds 2 || fail "no further round"
 [ "$(count "$T/out" "INBOX yard:switchyard/11 ")" = 1 ] || fail "post printed more than once"
 [ "$(cat "$T/cache/agents/yard-watch/switchyard.last")" = 16 ] || fail "last id not kept"
 stopit
@@ -122,23 +116,25 @@ start switchyard
 rounds 2 || fail "stub not called twice after restart"
 grep -q "^INBOX" "$T/out" && fail "restart reprinted a post"
 post 17 design switchyard "after the restart"
-wait_for "$T/out" "INBOX yard:switchyard/17" || fail "post after a restart not printed"
+rounds 2 || fail "no round after post 17"
+has "$T/out" "INBOX yard:switchyard/17" || fail "post after a restart not printed"
 stopit
 
 # --- --after overrides the state ---
 start switchyard --after 10
-wait_for "$T/out" "INBOX yard:switchyard/11" || fail "--after 10 did not replay post 11"
+rounds 2 || fail "no round with --after"
+has "$T/out" "INBOX yard:switchyard/11" || fail "--after 10 did not replay post 11"
 stopit
 
 # --- a failing yard: one lost line, one restored line ---
 : >"$T/fail"
 start surveyor --after 0
-wait_for "$T/out" "INBOX-WATCH lost yard:surveyor" || fail "lost line not printed"
 rounds 3 || fail "no retries"
+has "$T/out" "INBOX-WATCH lost yard:surveyor" || fail "lost line not printed"
 [ "$(count "$T/out" "INBOX-WATCH lost")" = 1 ] || fail "lost printed more than once"
 rm -f "$T/fail"
-wait_for "$T/out" "INBOX-WATCH restored yard:surveyor" || fail "restored line not printed"
 rounds 2 || fail "no round after restore"
+has "$T/out" "INBOX-WATCH restored yard:surveyor" || fail "restored line not printed"
 [ "$(count "$T/out" "INBOX-WATCH restored")" = 1 ] || fail "restored printed more than once"
 stopit
 
