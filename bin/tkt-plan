@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tkt-plan: planning steps 3-5, one Verifier round, post or plan-path set per call.
-# set lists each task gate's nextest selector and refuses one that matches no test.
+# set lists each task gate's nextest selector through cargo-slot and refuses one
+# that matches no test (SET-FAIL reason=selector); a slot wait limit is SET-WAIT, exit 75.
 set -euo pipefail
 # A verify after a recorded stale-plan revision is exempt from the round
 # limit; the exemption is derived from recorded state below.
@@ -938,8 +939,13 @@ do_post() {
 # as `cargo nextest list` in the worktree, and refuse SET when it fails or lists no test.
 # The plan text is tokenized with shlex, never evaluated.
 task_gate_check_selectors() {
-  local out rc=0
-  out="$(python3 -I - "$1" "$worktree" <<'PY'
+  local out rc=0 real slot_dir
+  grep -q 'cargo nextest run' "$1" || return 0
+  # As tkt-gate: the list goes through cargo-slot, so a plan-time build respects the host's cap.
+  real="$(command -v cargo || true)"
+  slot_dir="$(mktemp -d "$run/$namebase-tkt-plan-cargo.XXXXXX")"
+  ln -s "$script_dir/cargo-slot" "$slot_dir/cargo"
+  out="$(CARGO_SLOT_REAL="$real" PATH="$slot_dir:$PATH" python3 -I - "$1" "$worktree" <<'PY'
 import re, shlex, subprocess, sys
 plan, wt = sys.argv[1:3]
 def refuse(sel, reason, text=""):
@@ -970,10 +976,13 @@ for line in open(plan, encoding="utf-8"):
             args[i:i] = ["--message-format", "oneline"]
             r = subprocess.run(["cargo"] + args, cwd=wt, capture_output=True, text=True)
             shown = shlex.join(["cargo"] + args); both = r.stdout + r.stderr; sel = "\n".join(sels)
+            if r.returncode == 75: print(f"cargo-slot wait limit; nothing listed: {shown}"); sys.exit(75)
             if r.returncode: refuse(sel, f"list command failed (exit {r.returncode}): {shown}", both)
             if not any(l.strip() for l in r.stdout.splitlines()): refuse(sel, f"list command printed zero test lines: {shown}", both)
 PY
 )" || rc=$?
+  rm -rf "$slot_dir"
+  [ "$rc" -ne 75 ] || emit "SET-WAIT reason=cargo-slot" 75 "$out" "rerun tkt-plan set once a build slot frees"
   [ "$rc" -eq 0 ] || emit "SET-FAIL reason=selector" 1 "$out"
 }
 

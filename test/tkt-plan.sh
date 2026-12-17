@@ -320,6 +320,7 @@ cat >"$T/ghbin/cargo" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
 printf 'cwd|%s\n' "\$(pwd -P)" >>"$T/cargo.log"
+printf 'slot|%s\n' "\${CARGO_SLOT_VISITED:+yes}" >>"$T/cargo.log"
 for arg in "\$@"; do printf 'arg|%s\n' "\$arg" >>"$T/cargo.log"; done
 case "\$(cat "$T/cargomode")" in
   empty) ;;
@@ -1280,6 +1281,7 @@ grep -Fxq "arg|$selector_expr" "$T/cargo.log" || fail "quoted -E expression reac
 grep -Fxq 'arg|list' "$T/cargo.log" || fail "selector check changes nextest run to list"
 grep -Fxq 'arg|--message-format' "$T/cargo.log" || fail "selector check requests oneline output"
 grep -Fxq 'arg|oneline' "$T/cargo.log" || fail "selector check uses oneline output"
+grep -Fxq 'slot|yes' "$T/cargo.log" || fail "selector list goes through cargo-slot"
 grep -Fxq "cwd|$(cd "$WT" && pwd -P)" "$T/cargo.log" || fail "selector list runs in the ticket worktree"
 [ "$(state_get plan)" = "$CDIR/plan.md" ] || fail "zero-test selector refuses before changing the stored plan"
 [ "$(grep -c '^sweep|' "$T/stub.log" || true)" -eq 0 ] || fail "zero-test selector refuses before sweeping the plan"
