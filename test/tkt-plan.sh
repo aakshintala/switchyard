@@ -271,6 +271,10 @@ if [ "\${1:-}" = api ]; then
    *) echo "gh stub: unexpected API endpoint \${2:-}" >&2; exit 2 ;;
   esac
 fi
+if [ "\${1:-}" = issue ] && [ "\${2:-}" = view ] && [[ " \$* " == *" --json labels "* ]]; then
+  printf '{"labels":[]}\n'
+  exit 0
+fi
 mode="\$(cat "$T/ghmode")"
 comments=0
 for a in "\$@"; do [ "\$a" = --comments ] && comments=1; done

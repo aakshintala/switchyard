@@ -159,17 +159,25 @@ esac
 EOF
 chmod +x "$T/bin/delegate"
 
-# Stub gh for the yard-off marker read (tkt-job's only gh call): absent answers
-# 404 (on); $T/yard-off-marker holds off (200) or unreadable (500). Setup cases reset it.
+# Stub gh for tkt-job's yard-off and issue-label reads. The yard-off marker is
+# absent (404/on) unless its file says off or unreadable; issue labels come from
+# a case fixture, with a separate failure switch for an unreadable response.
 mkdir -p "$T/ghbin"
 cat >"$T/ghbin/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh|%s\n' "\$*" >>"$T/gh.log"
-case "\${1:-} \${2:-}" in "api repos/"*"/labels/yard-off") ;; *) echo "stub gh: unexpected call: \$*" >&2; exit 2 ;; esac
-case "\$(cat "$T/yard-off-marker" 2>/dev/null || echo on)" in
-  off) printf '{"name":"yard-off"}\n'; exit 0 ;;
-  unreadable) echo "gh: API error (HTTP 500)" >&2; exit 1 ;;
-  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+case "\${1:-} \${2:-}" in
+  "api repos/"*"/labels/yard-off")
+    case "\$(cat "$T/yard-off-marker" 2>/dev/null || echo on)" in
+      off) printf '{"name":"yard-off"}\n'; exit 0 ;;
+      unreadable) echo "gh: API error (HTTP 500)" >&2; exit 1 ;;
+      *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+    esac ;;
+  "issue view")
+    case " \$* " in *" --json labels "*) ;; *) echo "stub gh: unexpected call: \$*" >&2; exit 2 ;; esac
+    [ ! -f "$T/labels-read-fail" ] || { echo "gh: labels boom" >&2; exit 1; }
+    cat "$T/issue-labels.json"; exit 0 ;;
+  *) echo "stub gh: unexpected call: \$*" >&2; exit 2 ;;
 esac
 EOF
 chmod +x "$T/ghbin/gh"
@@ -187,7 +195,8 @@ fresh_tree() {
 # Sets CDIR, WT, H, S.
 setup_case() {
   unset DELEGATE_JOB_ID DELEGATE_JOB_CHAIN
-  rm -f "$T/yard-off-marker" "$T/gh.log"
+  rm -f "$T/yard-off-marker" "$T/gh.log" "$T/labels-read-fail"
+  printf '{"labels":[]}\n' >"$T/issue-labels.json"
   CDIR="$T/cases/$1"
   mkdir -p "$CDIR/run"
   rm -rf "$T/inbox" && mkdir -p "$T/inbox"
@@ -2342,6 +2351,42 @@ run_job --slot preflight --template "$T/tmpl-basic.md" --model fiber/codex/gpt-6
 [ "$RC" -eq 0 ] || fail "preflight luna :medium dispatches (rc=$RC): $(cat "$CDIR/stderr.txt")"
 grep -q '^run|' "$T/stub.log" || fail "preflight luna :medium dispatches through delegate"
 grep -Fq 'model=fiber/codex/gpt-6-luna:medium' "$T/stub.log" || fail "preflight luna :medium keeps its model"
+
+# --- a yard-labelled issue refuses before fresh dispatch or resume -----------
+setup_case yard-issue-dispatch
+reset_stub
+printf '{"labels":[{"name":"yard"}]}\n' >"$T/issue-labels.json"
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+[ "$RC" -eq 2 ] || fail "yard-labelled dispatch exits 2 (rc=$RC)"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard issue=502" ] || fail "yard-labelled dispatch verdict: $(first_line)"
+! grep -q '^run|' "$T/stub.log" || fail "yard-labelled dispatch starts no delegate job"
+[ "$(grep -c '^gh|issue view 502 --repo switchyard --json labels$' "$T/gh.log")" -eq 1 ] || fail "yard-labelled dispatch reads issue labels once"
+
+setup_case yard-issue-resume
+reset_stub
+printf '{"labels":[{"name":"yard"}]}\n' >"$T/issue-labels.json"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 2 ] || fail "yard-labelled resume exits 2 (rc=$RC)"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard issue=502" ] || fail "yard-labelled resume verdict: $(first_line)"
+! grep -q '^resume|' "$T/stub.log" || fail "yard-labelled resume starts no delegate job"
+[ -z "$(bash "$TKT_STATE" "$S" get job.lane 2>/dev/null)" ] || fail "yard-labelled resume stores no job id"
+
+# --- label read and parse failures fail closed before any delegate call -------
+setup_case yard-labels-unreadable
+reset_stub
+touch "$T/labels-read-fail"
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
+[ "$RC" -eq 2 ] || fail "unreadable issue labels exits 2 (rc=$RC)"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard-labels-unreadable issue=502" ] || fail "unreadable labels verdict: $(first_line)"
+! grep -q '^run|' "$T/stub.log" || fail "unreadable labels starts no delegate job"
+
+setup_case yard-labels-malformed
+reset_stub
+printf '{not-json\n' >"$T/issue-labels.json"
+run_job --slot lane --resume old-9 --prompt "$T/resume-prompt.md"
+[ "$RC" -eq 2 ] || fail "malformed issue labels exits 2 (rc=$RC)"
+[ "$(first_line)" = "TKT tkt-job REFUSED reason=yard-labels-unreadable issue=502" ] || fail "malformed labels verdict: $(first_line)"
+! grep -q '^resume|' "$T/stub.log" || fail "malformed labels starts no delegate resume"
 
 # --- the yard-off marker refuses fresh dispatch before any delegate run -------
 setup_case yard-off-dispatch

@@ -42,7 +42,7 @@ Every triaged issue should carry exactly one category role and one state role. I
 
 These are canonical role names. The actual label strings used in the issue tracker may differ. The mapping is in `docs/agents/`. When `docs/agents/` is missing, stop and report "repo not set up" to whoever started you.
 
-State transitions: an unlabeled issue normally goes to `needs-triage` first; from there it moves to `needs-info`, `ready-for-agent`, `ready-for-human`, or `wontfix`. `needs-info` returns to `needs-triage` once the reporter replies. The triage role can override at any time; flag unusual transitions for a ruling before proceeding.
+State transitions: an unlabeled issue normally goes to `needs-triage` first; from there it moves to `needs-info`, `ready-for-agent`, `ready-for-human`, or `wontfix`. `needs-info` returns to `needs-triage` once the reporter replies. The triage role can override at any time; flag unusual transitions for a ruling before proceeding. An issue labelled `yard` belongs to the yard trial; triage never moves it to `ready-for-agent`.
 
 ## Invocation
 

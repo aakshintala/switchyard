@@ -1960,16 +1960,28 @@ grep -q 'issue view 42 --repo acme/widget --json labels' "$T/calls.log" \
   || fail "short-path-unlabelled: did not read issue labels"
 fi
 
-# A failed label lookup follows the needs-plan path and dispatches preflight.
+# A failed label lookup now refuses closed instead of treating an unreadable
+# response as a ticket that needs preflight.
 if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = label-read-fail ]; then
 setup label-read-fail TWO FILING
 set_issue_labels '{"labels":[]}'
 touch "$T/labels-read-fail"
 run_start
-want "PREFLIGHT core=2" 1 label-read-fail
-grep -q '^tkt-job|.*--slot preflight ' "$T/calls.log" \
-  || fail "label-read-fail: did not dispatch preflight"
+want "REFUSED reason=yard-labels-unreadable issue=42" 2 label-read-fail
+[ ! -f "$RUN/widget-42.state" ] || fail "label-read-fail: state file was created"
+! grep -q '^tkt-job|' "$T/calls.log" || fail "label-read-fail: dispatched a job"
 rm -f "$T/labels-read-fail"
+fi
+
+# A successful but malformed label response is also unreadable and refuses.
+if [ -z "${TKT_START_TEST_ONLY:-}" ] || [ "$TKT_START_TEST_ONLY" = label-parse-fail ]; then
+setup label-parse-fail TWO FILING
+remove_model_role planner
+set_issue_labels '{not-json'
+run_start
+want "REFUSED reason=yard-labels-unreadable issue=42" 2 label-parse-fail
+[ ! -f "$RUN/widget-42.state" ] || fail "label-parse-fail: state file was created"
+! grep -q '^tkt-job|' "$T/calls.log" || fail "label-parse-fail: dispatched a job"
 fi
 
 # --no-preflight is a no-op: needs-plan still runs preflight.

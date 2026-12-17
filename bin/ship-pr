@@ -643,23 +643,35 @@ while IFS= read -r referenced_issue; do
 done < <(jq -r '.[]' <<<"$github_closures")
 
 # The yard trial owns issues carrying the yard label: refuse a PR whose
-# resolved issue carries it, before any merge. One issue read per resolved
-# issue; a failed read refuses rather than merging past the fence.
+# resolved issue or ticket-naming branch carries it, before any merge. One
+# issue read per number; a failed or malformed read refuses rather than merging.
+yard_issues=()
 if [ -n "$ticket_closing" ]; then
-  yard_seen=""
   while IFS= read -r yard_issue; do
     [ -n "$yard_issue" ] || continue
-    case " $yard_seen " in *" $yard_issue "*) continue ;; esac
-    yard_seen="$yard_seen $yard_issue"
-    yard_json="$(gh issue view "$yard_issue" --repo "$repo" --json state,labels \
-      --jq '{state: .state, yard: any((.labels // [])[]; .name == "yard")}' 2>/dev/null)" \
-      || die 2 "cannot read issue #$yard_issue labels in $repo"
-    [ "$(jq -r '.yard' <<<"$yard_json")" = true ] \
-      || continue
-    refuse YARD "PR resolves issue #$yard_issue labelled yard; the yard trial owns it"
+    yard_issues+=("$yard_issue")
   done < <(grep -Eio '^[[:space:]]*([-*][[:space:]]*)?resolves[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' <<<"$ticket_closing" \
     | grep -Eo '[0-9]+' || true)
 fi
+if [[ "$branch" =~ ^[[:alnum:]_]+/([0-9]+)- ]]; then
+  yard_issues+=("${BASH_REMATCH[1]}")
+fi
+yard_seen=""
+for yard_issue in ${yard_issues[@]+"${yard_issues[@]}"}; do
+  case " $yard_seen " in *" $yard_issue "*) continue ;; esac
+  yard_seen="$yard_seen $yard_issue"
+  yard_labels="$(gh issue view "$yard_issue" --repo "$repo" --json labels 2>/dev/null)" \
+    || die 2 "cannot read issue #$yard_issue labels in $repo"
+  yard_label="$(jq -r '
+    if type == "object" and (.labels | type == "array")
+      and all(.labels[]; type == "object" and (.name | type == "string"))
+    then any(.labels[]; .name == "yard")
+    else error("invalid issue labels") end
+  ' <<<"$yard_labels" 2>/dev/null)" \
+    || die 2 "cannot read issue #$yard_issue labels in $repo"
+  [ "$yard_label" = true ] || continue
+  refuse YARD "PR references issue #$yard_issue labelled yard; the yard trial owns it"
+done
 
 # The yard-off marker closes the whole repo to the old tools: refuse before any merge, whatever the PR resolves.
 yard_off="$(yard_off_state "$repo")" || die 2 "cannot read the yard-off marker for $repo"
