@@ -947,7 +947,7 @@ task_gate_check_selectors() {
   slot_dir="$(mktemp -d "$run/$namebase-tkt-plan-cargo.XXXXXX")"
   ln -s "$script_dir/cargo-slot" "$slot_dir/cargo"
   out="$(CARGO_SLOT_REAL="$real" PATH="$slot_dir:$PATH" python3 -I - "$1" "$worktree" <<'PY'
-import re, shlex, subprocess, sys
+import os, re, shlex, subprocess, sys
 plan, wt = sys.argv[1:3]
 def refuse(sel, reason, text=""):
     tail = "\n".join(text.splitlines()[-10:]) or "(no output)"
@@ -967,6 +967,10 @@ for line in open(plan, encoding="utf-8"):
             else: cur.append(t)
         parts.append(cur)
         for w in parts:
+            # Leading VAR=value words set the list's environment, as the shell would.
+            env = dict(os.environ)
+            while w and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+                k, v = w.pop(0).split("=", 1); env[k] = v
             if w[:3] != ["cargo", "nextest", "run"]: continue
             sels = [w[i + 1] for i in range(3, len(w) - 1) if w[i] in ("-E", "--filter-expr")]
             sels += [a.split("=", 1)[1] for a in w[3:] if a.startswith(("-E=", "--filter-expr="))]
@@ -975,7 +979,7 @@ for line in open(plan, encoding="utf-8"):
             args = ["nextest", "list"] + w[3:]
             i = args.index("--") if "--" in args else len(args)
             args[i:i] = ["--message-format", "oneline"]
-            r = subprocess.run(["cargo"] + args, cwd=wt, capture_output=True, text=True)
+            r = subprocess.run(["cargo"] + args, cwd=wt, capture_output=True, text=True, env=env)
             shown = shlex.join(["cargo"] + args); both = r.stdout + r.stderr; sel = "\n".join(sels)
             if r.returncode == 75: print(f"cargo-slot wait limit; nothing listed: {shown}"); sys.exit(75)
             if r.returncode: refuse(sel, f"list command failed (exit {r.returncode}): {shown}", both)
