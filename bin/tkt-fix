@@ -681,6 +681,9 @@ fix_ok_adoptable() {
     case "${pid:-none}" in none) return 1;; esac
     result="$(review_verdict "$repo" "$pr" "$pid")" || return 1
     [ "${result%%$'\n'*}" = approved ] || return 1
+    # The newest trusted comment for that patch-id must name this head.
+    last="$(review_comment_rows "$repo" "$pr" | awk -F '\t' -v p="review-pr: patch-id $pid, " 'index($3, p) == 1 { h = $3 } END { print h }')" || return 1
+    [ "$(review_header_value head "$last")" = "$head" ] || return 1
   fi
   # Open rows passed (tkt-drive passes the state findings) or carried in state
   # must be the ones the verdict covered; new rows open a round.

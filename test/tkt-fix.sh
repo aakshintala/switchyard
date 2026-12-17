@@ -7061,7 +7061,7 @@ shape_6283() {
   ! grep -q " tkt-fix FIX-OK reviewed=$H2\$" "$JOURNAL" || fail "fix-ok-adopted-pr-verdict kept the FIX-OK journal line"
 }
 pr_comment() {
-  jq -n --arg pid "$PID2" --arg head "$H2" --arg body "$1" \
+  jq -n --arg pid "$PID2" --arg head "${2:-$H2}" --arg body "$1" \
     '[{id:501,created_at:"2026-12-16T10:00:00Z",author_association:"OWNER",body:("review-pr: patch-id "+$pid+", head "+$head+"\n\n"+$body)}]' \
     >"$T/pr-comments.json"
 }
@@ -7075,12 +7075,12 @@ rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
 grep -Fq 'ROUND-LIMIT' <<<"$out" && fail "fix-ok-adopted-pr-verdict hit ROUND-LIMIT: $out"
 grep -Fq 'VERIFY-FAIL' <<<"$out" && fail "fix-ok-adopted-pr-verdict ended VERIFY-FAIL: $out"
 grep -Fq "FIX-OK reviewed=$H2" <<<"$out" || fail "fix-ok-adopted-pr-verdict did not adopt FIX-OK at $H2: $out"
-grep -Fq 'adopted' <<<"$out" || fail "fix-ok-adopted-pr-verdict did not say adopted: $out"
+grep -Fq 'adopted: the FIX-OK' <<<"$out" || fail "fix-ok-adopted-pr-verdict did not say adopted: $out"
 ! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-pr-verdict re-ran review-pr: $(cat "$T/calls.log")"
 ! grep -q '^job|' "$T/calls.log" || fail "fix-ok-adopted-pr-verdict dispatched a fix job: $(cat "$T/calls.log")"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "fix-ok-adopted-pr-verdict opened a new round"
 # A CHANGES verdict on the same patch-id, and no verdict at all, do not adopt.
-for shape in changes missing; do
+for shape in changes missing otherhead; do
   setup_case "fix-ok-pr-verdict-$shape"
   printf 'done' >"$T/jobmode"
   printf 'ok' >"$T/vermode"
@@ -7097,13 +7097,18 @@ for shape in changes missing; do
     pr_comment '## spec (test)
 
 VERDICT spec: CHANGES'
+  elif [ "$shape" = otherhead ]; then
+    # Same patch-id, but the approving comment names another head.
+    pr_comment '## verify (test)
+
+FIX-OK. all findings repaired' "$(git -C "$WT" rev-parse HEAD~1)"
   else
     rm -f "$T/pr-comments.json"
   fi
   : >"$T/calls.log"
   rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
   grep -Fq 'ROUND-LIMIT' <<<"$out" || fail "fix-ok-pr-verdict-$shape did not hit ROUND-LIMIT: $out"
-  grep -Fq 'adopted' <<<"$out" && fail "fix-ok-pr-verdict-$shape adopted FIX-OK: $out"
+  grep -Fq 'adopted: the FIX-OK' <<<"$out" && fail "fix-ok-pr-verdict-$shape adopted FIX-OK: $out"
   ! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-pr-verdict-$shape re-ran review-pr: $(cat "$T/calls.log")"
 done
 fi
