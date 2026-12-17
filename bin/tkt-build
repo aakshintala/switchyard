@@ -664,9 +664,26 @@ else
 fi
 # A measurement always runs the gate, whatever --from says: the MEASURED
 # line below is only reached past a passing gate.
+push_local=""
+# Check ownership only: tkt-gate records an owned head itself (DECISION-2575-1).
+tkt_read_only() { [ "$1" = get ] || return 0; tkt "$@"; }
+if [ "$from" = gate ] && [ "$outcome" != measurement ]; then
+  # A job commit made locally and not pushed: gate it, then push it.
+  local_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$local_head" ] && [ "$local_head" != "$head" ] \
+    && git -C "$worktree" merge-base --is-ancestor "$head" "$local_head" 2>/dev/null \
+    && tkt_accept_job_commits "$worktree" "$head" "$local_head" tkt_read_only "$state"; then
+    head="$local_head"; push_local=1
+  fi
+fi
 if [ "$outcome" = measurement ] || [ "$from" != review ]; then
   rc=0; gate_out="$("$tktgate" "$state" --expect-head "$head" 2>"$tmpd/gate-err")" || rc=$?
   [ "$rc" -eq 0 ] || forward GATE "$gate_out" "$rc" "$tmpd/gate-err"
+fi
+if [ -n "$push_local" ]; then
+  git -C "$worktree" push origin "HEAD:refs/heads/$branch" >"$tmpd/push-out" 2>&1 \
+    || emit "PUSH-FAILED head=$head" 2 "tkt-build: could not push the gated job commit $head to $branch" "$(tail -n 10 "$tmpd/push-out")" "Repair command: git -C $worktree push origin $branch"
+  tkt set head "$head"
 fi
 if [ "$outcome" = measurement ]; then
   # The gate passed: no PR, review or CI follows. Record the terminal outcome
