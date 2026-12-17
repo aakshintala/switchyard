@@ -1276,6 +1276,26 @@ if [ "${#ruling_refute_ids[@]}" -gt 0 ] && [ -z "$resume" ] \
   done
   ruling_refuse all-refuted "${ruling_ids[0]}" "$verify_command"
 fi
+# A FIX-OK already recorded for the current head is the verdict (fiber-6283):
+# adopt it, with no job, no review-pr run and no new round.
+if [ "$verify" -eq 1 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ -z "$resume" ] \
+  && [ "$verify_only" -eq 0 ] && [ "$recover_unpushed" -ne 1 ] && [ "$round" -ge 1 ]; then
+  adopt_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  # Adopt only when the findings are the ones that verdict covered: none given,
+  # or the same open rows as the round's recorded findings.
+  adopt_same=0; adopt_recorded="$(t get "fix_round.$round.findings" 2>/dev/null || true)"
+  if [ -z "$findings" ]; then adopt_same=1
+  elif [ -r "$findings" ] && [ -r "$adopt_recorded" ] \
+    && [ "$(finding_rows input "$findings" 2>/dev/null || true)" = "$(finding_rows input "$adopt_recorded" 2>/dev/null || true)" ]; then
+    adopt_same=1
+  fi
+  if [ "$adopt_same" -eq 1 ] && [ -n "$adopt_head" ] && [ "$(t get "fix_round.$round.verdict" 2>/dev/null || true)" = FIX-OK ] \
+    && [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$adopt_head" ] \
+    && [ "$reviewed" = "$adopt_head" ]; then
+    emit "FIX-OK reviewed=$adopt_head" 0 "head=$adopt_head" "round=$round" \
+      "adopted: the FIX-OK recorded for this head stands; no verify ran and no round was opened"
+  fi
+fi
 # A fresh dispatch needs a finding to fix (#1879); nothing before this point
 # writes fix_round.*, job.* or fixslot. Rows match the way tkt-verify and
 # the round-findings checks read them: column-0 `P[123] `.
@@ -1340,6 +1360,7 @@ handle_verify_result() {
   case "$fixline" in
     FIX-OK*)
       t set reviewed "$verify_head"
+      t set "fix_round.$round.verdict" FIX-OK
       if [ "$recover_unpushed" -ne 1 ] || [ "$grant_accepted" -eq 0 ]; then stamp_verdict_at t; fi
       write_findings_history verified "$verify_output" "$verify_rounds"
       write_findings "$verify_output"
@@ -1727,11 +1748,34 @@ if [ -n "$collect_verify_job" ]; then
   handle_verify_result "$tmp/verify.out" "$verify_head" "$slot" "$tmp/verify-rounds"
 fi
 
+# recorded_round_base SHA: print SHA when it is an ancestor of new_head and a
+# recorded round's start, head or since (fiber-6282). Else return 1.
+recorded_round_base() {
+  local full n=1 key
+  full="$(git -C "$worktree" rev-parse --verify -q "$1^{commit}" 2>/dev/null)" || return 1
+  git -C "$worktree" merge-base --is-ancestor "$full" "$new_head" 2>/dev/null || return 1
+  while [ "$n" -le "$round" ]; do
+    for key in start head since; do
+      [ "$(t get "fix_round.$n.$key" 2>/dev/null || true)" = "$full" ] && { printf '%s' "$full"; return 0; }
+    done
+    n=$((n + 1))
+  done
+  return 1
+}
+
 # run_scoped_verify: start review-pr's scoped verify of new_head for round
 # and slot, record it, and route its result. A review-pr that exits before it
 # starts a verify job records nothing for the round and names --verify-only.
 run_scoped_verify() {
   local verify_history verify_ruling ruling_index carried_line vrc verify_job_id recovery_cmd verify_findings_copy
+  local want_since retry_base i prior_base
+  # A head with no commits since the reviewed head is not new work: cover the
+  # prior round's own range, never the empty range at the head (fiber-6283).
+  if [ -z "$since" ] && [ "$round" -ge 2 ] && [ "$verify_since" = "$new_head" ]; then
+    prior_base="$(t get "fix_round.$((round - 1)).since" 2>/dev/null || true)"
+    [ -n "$prior_base" ] || prior_base="$(t get "fix_round.$((round - 1)).start" 2>/dev/null || true)"
+    [ -z "$prior_base" ] || verify_since="$prior_base"
+  fi
   verify_round_coverage "$tmp/verify-rounds" "$tmp/unaccounted"
   if [ "$check_mode" -eq 1 ]; then emit "CHECK-OK dispatch verify slot=$slot head=$new_head" 0; fi
   write_findings_history prepare "" "$tmp/verify-rounds"
@@ -1771,6 +1815,20 @@ run_scoped_verify() {
   if [ -n "$concerns_file" ]; then vargs+=(--context "$concerns_file"); fi
   for ruling_index in "${!ruling_ids[@]}"; do vargs+=(--context "${ruling_bodies[$ruling_index]}"); done
   vrc=0; "$reviewpr" "${vargs[@]}" >"$tmp/verify.out" 2>"$tmp/verify.err" || vrc=$?
+  # review-pr names the since it wants ("pass --since X") when a later FIX-OK
+  # verify exists. Retry once with X when a recorded round covers it (fiber-6282).
+  if [ "$vrc" -ne 0 ] && [ -z "$(awk '$1 == "verify" && NF == 2 { print $2; exit }' "$tmp/verify.out")" ]; then
+    want_since="$(sed -n 's/.*pass --since \([0-9a-fA-F]\{7,40\}\).*/\1/p' "$tmp/verify.out" "$tmp/verify.err" | head -n 1)"
+    if [ -n "$want_since" ] && [ "$want_since" != "$verify_since" ] \
+      && retry_base="$(recorded_round_base "$want_since")"; then
+      t journal "tkt-fix verify retried with --since $retry_base as review-pr asked round=$round slot=$slot head=$new_head"
+      verify_since="$retry_base"
+      for i in "${!vargs[@]}"; do
+        if [ "${vargs[$i]}" = --since ]; then vargs[$((i + 1))]="$verify_since"; fi
+      done
+      vrc=0; "$reviewpr" "${vargs[@]}" >"$tmp/verify.out" 2>"$tmp/verify.err" || vrc=$?
+    fi
+  fi
   verify_job_id="$(awk '$1 == "verify" && NF == 2 { print $2; exit }' "$tmp/verify.out")"
   case "$verify_job_id" in ''|*/*|.|..) verify_job_id="";; esac
   if [ -s "$tmp/verify.err" ]; then cat "$tmp/verify.err" >&2; fi
