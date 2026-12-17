@@ -275,8 +275,10 @@ state_has_planner_model() {
   return 1
 }
 needs_plan=0
+issue_labels_readable=1
 if ! issue_labels="$(gh issue view "$issue" --repo "$repo" --json labels 2>&1)" ||
   ! jq -e 'type == "object" and (.labels | type == "array") and all(.labels[]; type == "object" and (.name | type == "string"))' <<<"$issue_labels" >/dev/null 2>&1; then
+  issue_labels_readable=0
   needs_plan=1
 elif [ "$(jq -r 'any(.labels[]; .name == "needs-plan")' <<<"$issue_labels")" = true ]; then
   needs_plan=1
@@ -295,7 +297,8 @@ if [ "$needs_plan" -eq 1 ] && [ "$takeover_given" -eq 0 ]; then
   planner_available="$planner_flag_available"
   if [ "$planner_flag_seen" -eq 0 ] && state_has_planner_model; then planner_available=1; fi
   # A stored plan of any kind never runs the planner again, so only a state with no plan needs one (#1818).
-  if [ "$planner_available" -eq 0 ] && [ -z "${stored_plan//[[:space:]]/}" ]; then
+  if [ "$planner_available" -eq 0 ] && [ -z "${stored_plan//[[:space:]]/}" ] \
+    && [ "$issue_labels_readable" -eq 1 ]; then
     echo "tkt-start: missing required role: model.planner" >&2
     exit 2
   fi
@@ -321,8 +324,10 @@ fi
 deny() { printf '%s\n' "$3" >&2; emit "$1" "$2" "$3"; }
 # The yard trial owns issues carrying the yard label: refuse before any lock,
 # state file, worktree, branch or file claim, reusing the labels read above.
-if printf '%s' "${issue_labels:-}" | jq -e 'type == "object" and (.labels | type == "array") and all(.labels[]; type == "object" and (.name | type == "string"))' >/dev/null 2>&1 \
-  && [ "$(jq -r 'any(.labels[]; .name == "yard")' <<<"$issue_labels")" = true ]; then
+if [ "$issue_labels_readable" -eq 0 ]; then
+  deny "REFUSED reason=yard-labels-unreadable issue=$issue" 2 "tkt-start: cannot read issue #$issue labels"
+fi
+if [ "$(jq -r 'any(.labels[]; .name == "yard")' <<<"$issue_labels")" = true ]; then
   deny "REFUSED reason=yard issue=$issue" 2 "tkt-start: issue #$issue carries the yard label; the yard trial owns it"
 fi
 # The yard-off marker closes the whole repo to the old tools: refuse before any lock, state or worktree.

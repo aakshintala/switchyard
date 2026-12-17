@@ -468,6 +468,10 @@ cp "$T/delegate-stub" "$T/bin/delegate"
 cat >"$T/bin/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh|%s\n' "\$*" >>"$T/calls.log"
+if [ "\${1:-}" = issue ] && [ "\${2:-}" = view ] && [[ " \$* " == *" --json labels "* ]]; then
+  printf '{"labels":[]}\n'
+  exit 0
+fi
 case " \$* " in *" api repos/"*"/labels/yard-off "*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; *" pr list "*)
   cat "$T/prlist"
   exit "\$(cat "$T/prlistrc")";;

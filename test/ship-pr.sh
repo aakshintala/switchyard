@@ -158,7 +158,10 @@ gh() {
             *) shift;;
           esac
         done
-        ticket="$(rd "ticket-$number.json" '{"state":"CLOSED","body":"","createdAt":"2026-11-01T00:00:00Z","comments":[]}')"
+        ticket="$(rd "ticket-$number.json" '{"state":"CLOSED","labels":[],"body":"","createdAt":"2026-11-01T00:00:00Z","comments":[]}')"
+        if [[ " $fields " == *" labels "* ]] && [ -e "$ST/yard-labels-fail" ]; then
+          echo 'gh: cannot read issue labels' >&2; exit 1
+        fi
         if [ -n "$jq" ]; then jq -r "$jq" <<<"$ticket"; else echo "$ticket"; fi;;
       comment)
         number="$1"; shift
@@ -220,7 +223,7 @@ gh() {
       */pulls/*)
         # gh-ci's REST read of the PR: the same head and state as pr view
         [ ! -e "$ST/view-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }
-        if h="$(git --git-dir="$ORIGIN" rev-parse refs/heads/feature 2>/dev/null)"; then
+        if h="$(git --git-dir="$ORIGIN" rev-parse "refs/heads/$(rd head-branch feature)" 2>/dev/null)"; then
           echo "$h" >"$ST/lasthead"
         else
           h="$(cat "$ST/lasthead")"
@@ -352,7 +355,7 @@ gh() {
             *name*)
               json="$(jq -nc --arg r "$rid" '{name: ("run-" + $r)}')";;
             *headSha*)
-              h="$(git --git-dir="$ORIGIN" rev-parse refs/heads/feature 2>/dev/null || cat "$ST/lasthead")"
+              h="$(git --git-dir="$ORIGIN" rev-parse "refs/heads/$(rd head-branch feature)" 2>/dev/null || cat "$ST/lasthead")"
               json="$(jq -nc --arg h "$h" '{headSha: $h}')";;
             *status*)
               if [ -e "$ST/ready-run-view-fail-persistent" ]; then
@@ -417,7 +420,7 @@ gh() {
       esac
       case " $* " in *" --json body "*) [ ! -e "$ST/body-fail" ] || exit 1;; esac
       case " $* " in *" --json labels "*) [ ! -e "$ST/pr-labels-fail" ] || exit 1;; esac
-      if h="$(git --git-dir="$ORIGIN" rev-parse refs/heads/feature 2>/dev/null)"; then
+      if h="$(git --git-dir="$ORIGIN" rev-parse "refs/heads/$(rd head-branch feature)" 2>/dev/null)"; then
         echo "$h" >"$ST/lasthead"
       else
         h="$(cat "$ST/lasthead")"
@@ -428,10 +431,10 @@ gh() {
       fi
       state="$(rd state OPEN)"
       [ ! -e "$ST/in-progress-stays-open" ] || state=OPEN
-      json="$(jq -nc --arg h "$h" --arg s "$state" --arg d "$(rd draft false)" --arg ms "$(rd merge-state CLEAN)" --arg mg "$(rd mergeable MERGEABLE)" --arg b "$(rd body 'Resolves #97')" --arg ca "$(rd pr-created 2026-11-04T00:00:00Z)" \
+      json="$(jq -nc --arg h "$h" --arg branch "$(rd head-branch feature)" --arg s "$state" --arg d "$(rd draft false)" --arg ms "$(rd merge-state CLEAN)" --arg mg "$(rd mergeable MERGEABLE)" --arg b "$(rd body 'Resolves #97')" --arg ca "$(rd pr-created 2026-11-04T00:00:00Z)" \
         --argjson bn "$([ -e "$ST/body-null" ] && echo true || echo false)" --argjson c "$(rd commits '[]')" --arg m "$MERGE_SHA" \
         --argjson l "$(rd pr-labels '[]')" --argjson cr "$(rd closing-issues-references '[]')" \
-        '{state:$s, headRefName:"feature", baseRefName:"main", headRefOid:$h, isDraft:($d=="true"), mergeStateStatus:$ms, mergeable:$mg,
+        '{state:$s, headRefName:$branch, baseRefName:"main", headRefOid:$h, isDraft:($d=="true"), mergeStateStatus:$ms, mergeable:$mg,
           title:"t", body:(if $bn then null else $b end), createdAt:$ca, commits:$c, labels:$l,
           closingIssuesReferences:$cr, mergeCommit:(if $s=="MERGED" then {oid:$m} else null end)}')"
       jq=""
@@ -515,7 +518,15 @@ push_test_change() {
   HEAD0="$(git -C "$WT" rev-parse HEAD)"
 }
 
-origin_head() { git --git-dir="$ORIGIN" rev-parse --verify -q refs/heads/feature; }
+origin_head() { git --git-dir="$ORIGIN" rev-parse --verify -q "refs/heads/$(cat "$ST/head-branch" 2>/dev/null || echo feature)"; }
+use_head_branch() {
+  local branch="$1"
+  git -C "$WT" branch -m "$branch" || fail "rename head branch to $branch"
+  git -C "$WT" push -q -u origin "$branch" || fail "push head branch $branch"
+  git --git-dir="$ORIGIN" update-ref -d refs/heads/feature || fail "remove fixture feature branch"
+  git -C "$WT" update-ref -d refs/remotes/origin/feature 2>/dev/null || true
+  printf '%s\n' "$branch" >"$ST/head-branch"
+}
 # bump_ref <ref> in origin: a new commit on top, without a checkout.
 bump_ref() {
   git --git-dir="$ORIGIN" update-ref "$1" \
@@ -1741,8 +1752,8 @@ setup; touch "$ST/closing-issues-fail"; ship; expect 2 "unreadable GitHub closur
 untouched "unreadable GitHub closure set"; no_merge "unreadable GitHub closure set"
 
 # A resolved issue carrying the yard label refuses before any merge, naming
-# the issue.
-setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+# the issue. The branch carries the same issue number, so it is read only once.
+setup; use_head_branch issue/97-yard; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
 printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
 printf 'plan=%s\nround=0\nclosing=Resolves #97\n' "$PLAN" >"$STATE"
 printf '%s' '{"state":"OPEN","labels":[{"name":"yard"}],"body":"","createdAt":"2026-11-04T00:00:00Z","comments":[]}' >"$ST/ticket-97.json"
@@ -1750,7 +1761,36 @@ printf '%s' '{"state":"OPEN","labels":[{"name":"yard"}],"body":"","createdAt":"2
 ship --ticket-state "$STATE"; nothing_ran "yard-labelled Resolves issue refuses"
 expect_refused YARD
 [[ "$ERR" == *'#97'* && "$ERR" == *'yard'* ]] || fail "yard refusal names #97 and yard: [$ERR]"
-grep -q -- '--json state,labels' "$ST/gh.log" || fail "yard check reads labels with state"
+grep -q -- '--json labels' "$ST/gh.log" || fail "yard check reads issue labels"
+[ "$(grep -c '^gh issue view 97 .*--json labels' "$ST/gh.log")" -eq 1 ] || fail "resolved issue and branch are deduplicated"
+
+# A yard-labelled issue named only by the head branch also refuses.
+setup; use_head_branch issue/98-branch-only
+printf '%s' '{"state":"OPEN","labels":[{"name":"yard"}],"body":"","createdAt":"2026-11-04T00:00:00Z","comments":[]}' >"$ST/ticket-98.json"
+: >"$ST/body"
+ship; nothing_ran "yard-labelled branch issue refuses"
+expect_refused YARD
+[[ "$ERR" == *'#98'* && "$ERR" == *'yard'* ]] || fail "branch yard refusal names #98 and yard: [$ERR]"
+grep -q '^gh issue view 98 .*--json labels' "$ST/gh.log" || fail "branch yard refusal reads #98 labels"
+
+# Label API and JSON parse failures refuse rather than proceeding to CI or merge.
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #97\n' "$PLAN" >"$STATE"
+touch "$ST/yard-labels-fail"
+ship --ticket-state "$STATE"; expect 2 "unreadable yard issue labels"
+[[ "$ERR" == *'cannot read issue #97 labels in O/N'* ]] || fail "unreadable yard labels are named: [$ERR]"
+untouched "unreadable yard issue labels"; no_merge "unreadable yard issue labels"
+! grep -q 'check-runs' "$ST/gh.log" || fail "unreadable yard issue labels: no CI call"
+
+setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"
+printf '## Files\n\n- `feature.txt`\n' >"$PLAN"
+printf 'plan=%s\nround=0\nclosing=Resolves #97\n' "$PLAN" >"$STATE"
+printf '{malformed-json\n' >"$ST/ticket-97.json"
+ship --ticket-state "$STATE"; expect 2 "malformed yard issue labels"
+[[ "$ERR" == *'cannot read issue #97 labels in O/N'* ]] || fail "malformed yard labels are named: [$ERR]"
+untouched "malformed yard issue labels"; no_merge "malformed yard issue labels"
+! grep -q 'check-runs' "$ST/gh.log" || fail "malformed yard issue labels: no CI call"
 
 # A resolved issue without the yard label still merges.
 setup; STATE="$ST/ticket.state"; PLAN="$ST/plan.md"

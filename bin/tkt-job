@@ -292,6 +292,15 @@ if [ "$yard_off" = off ]; then
   exit 2
 fi
 issue="$(tkt get issue)"
+if ! issue_labels="$(gh issue view "$issue" --repo "$repo" --json labels 2>/dev/null)" \
+  || ! jq -e 'type == "object" and (.labels | type == "array") and all(.labels[]; type == "object" and (.name | type == "string"))' <<<"$issue_labels" >/dev/null 2>&1; then
+  printf 'TKT tkt-job REFUSED reason=yard-labels-unreadable issue=%s\n' "$issue"
+  exit 2
+fi
+if [ "$(jq -r 'any(.labels[]; .name == "yard")' <<<"$issue_labels")" = true ]; then
+  printf 'TKT tkt-job REFUSED reason=yard issue=%s\n' "$issue"
+  exit 2
+fi
 set_namebase "$repo" "$issue"
 run="$(tkt get run)"
 worktree="$(tkt get worktree)"
