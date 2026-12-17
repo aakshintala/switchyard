@@ -659,7 +659,7 @@ fix_ok_adoptable() {
   [ "${#ruling_requested[@]}" -eq 0 ] || return 1
   head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$head" ] && [ "$(t get head 2>/dev/null || true)" = "$head" ] && [ "$reviewed" = "$head" ] || return 1
-  local verdict journal last
+  local verdict journal last pr pid result
   verdict="$(t get "fix_round.$round.verdict" 2>/dev/null || true)"
   # State written before fix_round.<n>.verdict existed: the journal's last
   # tkt-fix verdict line is the one emit wrote for that FIX-OK.
@@ -668,8 +668,23 @@ fix_ok_adoptable() {
     last="$(sed -n 's/^[^ ]* \(tkt-fix [A-Z].*\)$/\1/p' "$journal" | tail -n 1)"
     [ "$last" = "tkt-fix FIX-OK reviewed=$head" ] && verdict=FIX-OK
   fi
-  [ "$verdict" = FIX-OK ] || return 1
-  [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$head" ] || return 1
+  if [ -n "$verdict" ]; then
+    [ "$verdict" = FIX-OK ] || return 1
+    [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$head" ] || return 1
+  else
+    # Neither state nor journal records a FIX-OK (fiber-6283): adopt the
+    # trusted review-pr verdict ship-pr reads for this head's patch-id. The
+    # patch-id proves the content, so it stands in for verify_head. Fail closed.
+    pr="$(t get pr 2>/dev/null || true)"
+    [ -n "$pr" ] || return 1
+    pid="$(git -C "$worktree" diff "origin/main...$head" 2>/dev/null | git patch-id --stable 2>/dev/null | awk '{print $1}')"
+    case "${pid:-none}" in none) return 1;; esac
+    result="$(review_verdict "$repo" "$pr" "$pid")" || return 1
+    [ "${result%%$'\n'*}" = approved ] || return 1
+    # The newest trusted comment for that patch-id must name this head.
+    last="$(review_comment_rows "$repo" "$pr" | awk -F '\t' -v p="review-pr: patch-id $pid, " 'index($3, p) == 1 { h = $3 } END { print h }')" || return 1
+    [ "$(review_header_value head "$last")" = "$head" ] || return 1
+  fi
   # Open rows passed (tkt-drive passes the state findings) or carried in state
   # must be the ones the verdict covered; new rows open a round.
   cur="${findings:-$(t get findings 2>/dev/null || true)}"
