@@ -1151,6 +1151,45 @@ run_build
 expect_verdict "TKT tkt-build GATE-ERROR log=*" "gate-unpushed"
 grep -q "drift" <<<"$OUT" || fail "gate-unpushed: the digest names the drift"
 
+# --- --from gate: job commits ahead of the PR head are gated, then pushed ---
+# Commits one local change in $WT and, when $1 is own, records it as a fix job's work.
+ahead_commit() {
+  local own="$1" before
+  before="$(git -C "$WT" rev-parse HEAD)"
+  printf 'ahead\n' >>"$WT/src/a.txt"
+  git -C "$WT" -c user.email=t@t -c user.name=t commit -qam ahead
+  AHEAD="$(git -C "$WT" rev-parse HEAD)"
+  [ "$own" = own ] || return 0
+  mkdir -p "$T/lane-records"
+  jq -n --arg b "$before" --arg a "$AHEAD" '{status:"DONE",result:{status:"DONE",changeSet:{headBefore:$b,headAfter:$a,newCommits:[$a]}}}' >"$T/lane-records/fix-ahead.json"
+  bash "$TKT_STATE" "$S" set job.fix1 fix-ahead || fail "ahead_commit: set job.fix1"
+}
+
+setup_case gate-ahead-owned
+ahead_commit own
+DELEGATE_JOBS_DIR="$T/lane-records" run_build --from gate
+[ "$RC" -eq 0 ] || fail "gate-ahead-owned exits 0 (rc=$RC): $OUT $(cat "$CDIR/stderr.txt")"
+grep -Fq "gate|$S --expect-head $AHEAD" "$T/calls.log" || fail "gate-ahead-owned: gate gets the local head"
+[ "$(git -C "$CDIR/origin.git" rev-parse refs/heads/tkt-528)" = "$AHEAD" ] || fail "gate-ahead-owned: origin branch is the local head"
+expect_state head "$AHEAD" gate-ahead-owned
+
+setup_case gate-ahead-foreign
+ahead_commit foreign
+run_build --from gate
+[ "$RC" -ne 0 ] || fail "gate-ahead-foreign stops"
+grep -q "GATE-ERROR" <<<"$OUT" || fail "gate-ahead-foreign: gate verdict forwarded: $OUT"
+[ "$(git -C "$CDIR/origin.git" rev-parse refs/heads/tkt-528)" = "$H" ] || fail "gate-ahead-foreign: nothing pushed"
+
+setup_case gate-ahead-owned-fail
+{
+  printf 'Base: %s\n' "$H"
+  printf '\n## Files\n\n- `src/a.txt`\n\n## Gate\n\n`false`\n'
+} >"$CDIR/plan.md"
+ahead_commit own
+DELEGATE_JOBS_DIR="$T/lane-records" run_build --from gate
+[ "$RC" -ne 0 ] || fail "gate-ahead-owned-fail stops"
+[ "$(git -C "$CDIR/origin.git" rev-parse refs/heads/tkt-528)" = "$H" ] || fail "gate-ahead-owned-fail: nothing pushed"
+
 # --- an unmarked Files entry is a write and stales when main moves it ---
 setup_case stale
 mkdir -p "$CDIR/seed/src"
