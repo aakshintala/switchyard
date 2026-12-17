@@ -7,6 +7,10 @@
 # whose <session-dir> is the cwd or a directory above it, and runs one
 # inbox-stream per inbox: locally, or over ssh for a <host>:<dir> inbox. It
 # prints the streams' INBOX blocks and drops their READY and HEARTBEAT lines.
+#
+# An inbox value `yard:<role>` runs bin/yard-watch <role> (a yard board tag
+# watcher) through the same filter, so yard posts that address or name the role
+# arrive like inbox messages. yard-watch retries and reports its own outages.
 # A session that matches no line prints nothing and sleeps; it never exits,
 # because a monitor that exits does not come back.
 #
@@ -84,6 +88,10 @@ stream_local() {
   bash -c "$(cat "$here/inbox-stream")" inbox-wait "$1" | filter "" ""
 }
 
+stream_yard() {
+  bash "$here/../../../../bin/yard-watch" "$1" | filter "" ""
+}
+
 stream_remote() {
   local host=$1 dir=$2 rc
   local mark="$state/lost.$3"
@@ -110,6 +118,7 @@ if [ -f "$conf" ]; then
     sess=$(cd "$sess" 2>/dev/null && pwd -P) || continue
     case $cwd/ in "$sess"/*) ;; *) continue ;; esac
     case $inbox in
+      yard:*) stream_yard "${inbox#yard:}" & ;;
       /* | "~/"*) stream_local "$(expand "$inbox")" & ;;
       *:/*) stream_remote "${inbox%%:*}" "${inbox#*:}" "$n" & ;;
       *) echo "INBOX-WATCH bad inbox in $conf: $inbox" ; continue ;;
