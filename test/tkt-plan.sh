@@ -314,6 +314,24 @@ fi
 exec "$REAL_GIT" "\$@"
 EOF
 chmod +x "$T/ghbin/git"
+printf 'empty' >"$T/cargomode"
+: >"$T/cargo.log"
+cat >"$T/ghbin/cargo" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+printf 'cwd|%s\n' "\$(pwd -P)" >>"$T/cargo.log"
+for arg in "\$@"; do printf 'arg|%s\n' "\$arg" >>"$T/cargo.log"; done
+case "\$(cat "$T/cargomode")" in
+  empty) ;;
+  match) printf 'selector_test: test-binary\n' ;;
+  fail)
+    for line in \$(seq 1 12); do printf 'output line %s\n' "\$line"; done
+    exit 7
+    ;;
+  *) echo 'cargo stub: unknown mode' >&2; exit 2 ;;
+esac
+EOF
+chmod +x "$T/ghbin/cargo"
 export PATH="$T/ghbin:$PATH"
 
 # Commit FILE with CONTENT in the repo at DIR; prints nothing.
@@ -1232,6 +1250,62 @@ run_plan set "$CDIR/other.md"
 [ "$(grep -c '^unresolved symbol: x (line 3)$' "$CDIR/stderr.txt")" = 1 ] || fail "failing SET prints the unresolved line exactly once: $(cat "$CDIR/stderr.txt")"
 [ "$(grep -c '^plan-sweep: stub progress$' "$CDIR/stderr.txt")" = 1 ] || fail "failing SET prints the progress line once: $(cat "$CDIR/stderr.txt")"
 printf 'ok' >"$T/sweepmode"
+
+# --- set lists task-gate selectors before writing state ---
+write_task_gate_plan() {
+  local path="$1" gate="$2"
+  {
+    printf 'Base: %s\n\n## Files\n\n- `f.txt`\n\n## Tasks\n\n1. Add the selected test.\n   Gate: `%s`\n' "$(cat "$CDIR/base")" "$gate"
+  } >"$path"
+}
+
+setup_case selector-no-filter
+write_task_gate_plan "$CDIR/no-filter.md" 'cargo nextest run --lib'
+: >"$T/cargo.log"
+run_plan set "$CDIR/no-filter.md"
+[ "$RC" -eq 0 ] || fail "task gate without a selector sets (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ ! -s "$T/cargo.log" ] || fail "a task gate without a selector never invokes cargo"
+
+setup_case selector-zero
+selector_expr='test(/selector::tests::/) and binary(foo)'
+write_task_gate_plan "$CDIR/zero.md" "cargo nextest run --lib -E '$selector_expr'"
+: >"$T/cargo.log"
+: >"$T/stub.log"
+printf 'empty' >"$T/cargomode"
+run_plan set "$CDIR/zero.md"
+[ "$RC" -eq 1 ] || fail "zero-test selector refuses with exit 1 (rc=$RC)"
+expect_verdict "TKT tkt-plan SET-FAIL reason=selector log=*" "zero-test selector"
+grep -Fq "selector: $selector_expr" <<<"$OUT" || fail "zero-test selector is named: $OUT"
+grep -Fxq "arg|$selector_expr" "$T/cargo.log" || fail "quoted -E expression reaches cargo as one argv element"
+grep -Fxq 'arg|list' "$T/cargo.log" || fail "selector check changes nextest run to list"
+grep -Fxq 'arg|--message-format' "$T/cargo.log" || fail "selector check requests oneline output"
+grep -Fxq 'arg|oneline' "$T/cargo.log" || fail "selector check uses oneline output"
+grep -Fxq "cwd|$(cd "$WT" && pwd -P)" "$T/cargo.log" || fail "selector list runs in the ticket worktree"
+[ "$(state_get plan)" = "$CDIR/plan.md" ] || fail "zero-test selector refuses before changing the stored plan"
+[ "$(grep -c '^sweep|' "$T/stub.log" || true)" -eq 0 ] || fail "zero-test selector refuses before sweeping the plan"
+
+setup_case selector-match
+write_task_gate_plan "$CDIR/match.md" "cargo fmt --check && cargo nextest run --lib --filter-expr '$selector_expr'"
+: >"$T/cargo.log"
+printf 'match' >"$T/cargomode"
+run_plan set "$CDIR/match.md"
+[ "$RC" -eq 0 ] || fail "matching selector sets (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-plan SET plan=$CDIR/match.md log=*" "matching selector"
+grep -Fxq "arg|$selector_expr" "$T/cargo.log" || fail "--filter-expr expression reaches cargo as one argv element"
+grep -Fxq 'arg|list' "$T/cargo.log" || fail "chained task gate checks only its nextest command"
+
+setup_case selector-fail
+write_task_gate_plan "$CDIR/fail.md" "cargo nextest run --lib -E '$selector_expr'"
+: >"$T/cargo.log"
+printf 'fail' >"$T/cargomode"
+run_plan set "$CDIR/fail.md"
+[ "$RC" -eq 1 ] || fail "failing list command refuses with exit 1 (rc=$RC)"
+expect_verdict "TKT tkt-plan SET-FAIL reason=selector log=*" "failing selector list"
+grep -Fq "selector: $selector_expr" <<<"$OUT" || fail "failing selector is named: $OUT"
+grep -Fq 'output line 3' <<<"$OUT" || fail "selector refusal includes the start of the final ten output lines"
+grep -Fq 'output line 12' <<<"$OUT" || fail "selector refusal includes the last output line"
+if grep -Fq 'output line 2' <<<"$OUT"; then fail "selector refusal limits output to its last ten lines"; fi
+[ "$(state_get plan)" = "$CDIR/plan.md" ] || fail "failing selector refuses before changing the stored plan"
 
 # --- with gate.script set, set rejects a hand-expanded Gate line before any write ---
 setup_case set-gate
