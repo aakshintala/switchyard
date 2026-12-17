@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# yard-watch <role> [--after <id>]: print each yard board post that concerns
+# <role> once, as an INBOX-style block, and never exit. role-inbox-monitor runs
+# it for a `yard:<role>` row in inboxes.conf; its output goes through the same
+# filter as inbox-stream's.
+#
+# It loops `yard wait --for <role> --after <id>`. A post is delivered when its
+# author is not <role> and it is addressed to <role>, or written by `owner`, or
+# its text names <role> (case-insensitive). Each block is:
+#   INBOX yard:<role>/<id> (<n> bytes)
+#   post <id> from <from> to <to>
+#   <the text, first 1500 bytes>
+#   [truncated: read the post]      (only when longer)
+# The last id seen is kept in ${XDG_CACHE_HOME:-~/.cache}/agents/yard-watch/<role>.last.
+# --after <id> overrides it; with neither, it starts at the newest post.
+#
+# It prints `READY yard:<role>` once and `HEARTBEAT` after each wait round, so
+# the monitor's filter ends it when the monitor dies. When yard fails it
+# retries every ${YARD_WATCH_RETRY_S:-15}s, printing `INBOX-WATCH lost
+# yard:<role>` once and `INBOX-WATCH restored yard:<role>` on recovery.
+#
+# YARD_BIN: the yard binary (else `yard` on PATH, else ~/work/yard-run/bin/yard).
+# YARD_CONFIG: its config (default ~/work/yard-run/yard.toml).
+# ROLE_INBOX_STOP=<file>, for tests: exit 0 once <file> exists.
+# Bash 3.2 compatible.
+set -u
+
+role=${1:?usage: yard-watch <role> [--after <id>]}
+shift
+after=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --after) after=${2:?--after needs an id}; shift 2 ;;
+    *) echo "yard-watch: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+case $after in *[!0-9]*) echo "yard-watch: --after wants a number" >&2; exit 2 ;; esac
+
+stop=${ROLE_INBOX_STOP:-}
+retry=${YARD_WATCH_RETRY_S:-15}
+config=${YARD_CONFIG:-$HOME/work/yard-run/yard.toml}
+yard=${YARD_BIN:-}
+if [ -z "$yard" ]; then
+  if command -v yard >/dev/null 2>&1; then yard=yard; else yard=$HOME/work/yard-run/bin/yard; fi
+fi
+label=yard:$role
+statedir=${XDG_CACHE_HOME:-$HOME/.cache}/agents/yard-watch
+statefile=$statedir/$role.last
+mkdir -p -- "$statedir"
+rolelc=$(printf '%s' "$role" | tr '[:upper:]' '[:lower:]')
+
+stopped() { [ -n "$stop" ] && [ -e "$stop" ]; }
+
+# last: the id to wait after; empty until known.
+last=$after
+if [ -z "$last" ] && [ -f "$statefile" ]; then
+  last=$(tr -dc '0-9' <"$statefile")
+fi
+
+# round <timeout>: run one wait; the output lines land in $out, status in $rc.
+round() {
+  out=$("$yard" --config "$config" wait --for "$role" --after "$last" --timeout "$1" 2>/dev/null)
+  rc=$?
+}
+
+nl='
+'
+tab=$(printf '\t')
+echo "READY $label"
+lost=0
+while :; do
+  stopped && exit 0
+  if [ -z "$last" ]; then
+    # No state: start at the newest post, so nothing old is delivered.
+    last=0
+    round 1
+    if [ "$rc" -eq 0 ]; then
+      max=0
+      while IFS=$tab read -r id _; do
+        case $id in "" | *[!0-9]*) continue ;; esac
+        [ "$id" -gt "$max" ] && max=$id
+      done <<EOF2
+$out
+EOF2
+      last=$max
+      printf '%s\n' "$last" >"$statefile"
+    else
+      last=
+    fi
+  else
+    round 30
+  fi
+  if [ "$rc" -ne 0 ]; then
+    if [ "$lost" -eq 0 ]; then
+      lost=1
+      echo "INBOX-WATCH lost $label; retrying every ${retry}s"
+    fi
+    # `|| exit`: a closed pipe ends us, as in inbox-stream.
+    echo HEARTBEAT || exit 0
+    n=0
+    while [ "$n" -lt "$retry" ]; do
+      stopped && exit 0
+      sleep 1
+      n=$((n + 1))
+    done
+    continue
+  fi
+  if [ "$lost" -eq 1 ]; then
+    lost=0
+    echo "INBOX-WATCH restored $label"
+  fi
+  if [ -n "$out" ] && [ -n "$last" ]; then
+    max=$last
+    while IFS=$tab read -r id _ from to _ _ _ text; do
+      case $id in "" | *[!0-9]*) continue ;; esac
+      [ "$id" -le "$last" ] && continue
+      [ "$id" -gt "$max" ] && max=$id
+      [ "$from" = "$role" ] && continue
+      deliver=0
+      [ "$to" = "$role" ] && deliver=1
+      [ "$from" = owner ] && deliver=1
+      if [ "$deliver" -eq 0 ]; then
+        lc=$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')
+        case $lc in *"$rolelc"*) deliver=1 ;; esac
+      fi
+      [ "$deliver" -eq 1 ] || continue
+      body="post $id from $from to $to$nl${text//\\n/$nl}"
+      size=$(printf '%s' "$body" | wc -c | tr -d ' ')
+      printf 'INBOX %s/%s (%s bytes)\n' "$label" "$id" "$size"
+      printf '%s' "$body" | head -c 1500
+      echo
+      [ "$size" -gt 1500 ] && echo "[truncated: read the post]"
+    done <<EOF2
+$out
+EOF2
+    last=$max
+    printf '%s\n' "$last" >"$statefile"
+  fi
+  echo HEARTBEAT || exit 0
+done

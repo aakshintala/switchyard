@@ -108,6 +108,31 @@ sleep 3
 alive "$mon" || fail "monitor exited"
 m1=$mon
 
+# --- a yard:<role> row starts the yard watcher ---
+mkdir -p "$T/yrole"
+cat >"$T/yard" <<'EOS'
+#!/usr/bin/env bash
+T='__T__'
+echo call >>"$T/ycalls"
+after=0
+while [ $# -gt 0 ]; do case $1 in --after) after=$2; shift ;; esac; shift; done
+if [ -e "$T/go" ] && [ "$after" -lt 5 ]; then printf '5\t1\tdesign\tr1\tpost\t-\t-\thello yard\n'; fi
+sleep 0.3
+EOS
+chmod +x "$T/yard"
+perl -pi -e "s|__T__|$T|" "$T/yard"
+printf '%s\n' "$T/yrole  yard:r1" >"$T/conf2"
+: >"$T/out3"
+(cd "$T/yrole" && ROLE_INBOX_CONF="$T/conf2" YARD_BIN="$T/yard" XDG_CACHE_HOME="$T/cache" \
+  ROLE_INBOX_STOP="$T/stop" exec bash "$MON" >"$T/out3" 2>>"$T/err") &
+for i in $(seq 1 100); do
+  [ "$(wc -l <"$T/ycalls" 2>/dev/null | tr -d ' ')" -ge 2 ] 2>/dev/null && break
+  sleep 0.1
+done
+: >"$T/go"
+wait_for "$T/out3" "INBOX yard:r1/5" || { cp "$T/out3" "$T/out"; fail "yard:<role> row did not deliver a post"; }
+grep -qE "^(READY|HEARTBEAT)" "$T/out3" && fail "READY or HEARTBEAT from yard watcher reached the session"
+
 # --- a session matching no line ---
 start "$T/other" "$T/out2"
 sleep 3
