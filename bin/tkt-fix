@@ -649,8 +649,8 @@ if [ "$check_mode" -ne 1 ]; then
 fi
 # fix_ok_adoptable: succeeds when a FIX-OK recorded for the current head
 # (fiber-6283) stands for this run: no job, no review-pr run and no new round.
-# The head must be the state head and the reviewed head. Only a plain verify
-# adopts: explicit --findings always open a round (FINDINGS-STALE rules).
+# The head must be the state head and the reviewed head, and any open rows
+# must be the ones that verdict covered.
 fix_ok_adoptable() {
   local head cur cur_rows
   [ "$verify" -eq 1 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ -z "$resume" ] \
@@ -659,7 +659,16 @@ fix_ok_adoptable() {
   [ "${#ruling_requested[@]}" -eq 0 ] || return 1
   head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$head" ] && [ "$(t get head 2>/dev/null || true)" = "$head" ] && [ "$reviewed" = "$head" ] || return 1
-  [ "$(t get "fix_round.$round.verdict" 2>/dev/null || true)" = FIX-OK ] || return 1
+  local verdict journal last
+  verdict="$(t get "fix_round.$round.verdict" 2>/dev/null || true)"
+  # State written before fix_round.<n>.verdict existed: the journal's last
+  # tkt-fix verdict line is the one emit wrote for that FIX-OK.
+  journal="${state%.state}.journal"
+  if [ -z "$verdict" ] && [ -f "$journal" ]; then
+    last="$(sed -n 's/^[^ ]* \(tkt-fix [A-Z].*\)$/\1/p' "$journal" | tail -n 1)"
+    [ "$last" = "tkt-fix FIX-OK reviewed=$head" ] && verdict=FIX-OK
+  fi
+  [ "$verdict" = FIX-OK ] || return 1
   [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$head" ] || return 1
   # Open rows passed (tkt-drive passes the state findings) or carried in state
   # must be the ones the verdict covered; new rows open a round.

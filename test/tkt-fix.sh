@@ -6954,6 +6954,13 @@ grep -Fq "FIX-OK reviewed=$H1" <<<"$out" || fail "fix-ok-adopted-at-head did not
 ! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-at-head re-ran review-pr: $(cat "$T/calls.log")"
 ! grep -q '^job|' "$T/calls.log" || fail "fix-ok-adopted-at-head dispatched a fix job: $(cat "$T/calls.log")"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "fix-ok-adopted-at-head opened a new round"
+# State from before fix_round.<n>.verdict existed: the journal's FIX-OK stands.
+grep -v '^fix_round\.1\.verdict=' "$S" >"$S.legacy"; mv "$S.legacy" "$S"
+: >"$T/calls.log"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-at-head legacy adoption exited $rc: $out $(cat "$T/stderr")"
+grep -Fq 'adopted: the FIX-OK' <<<"$out" || fail "fix-ok-adopted-at-head did not adopt a legacy FIX-OK: $out"
+! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-at-head legacy re-ran review-pr: $(cat "$T/calls.log")"
 # New rows on the same head are not covered by that verdict: no adoption.
 printf 'P1 fix.txt:9 — a new finding\n' >"$CDIR/new-findings.md"
 out="$(bash "$TKT" "$S" --verify --findings "$CDIR/new-findings.md" 2>"$T/stderr")" || true
