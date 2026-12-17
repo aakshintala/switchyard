@@ -6945,13 +6945,19 @@ H1="$(git -C "$WT" rev-parse HEAD)"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "fix-ok-adopted-at-head round 1 did not open round 1"
 : >"$T/calls.log"
 printf 'pushed' >"$T/jobmode"
-rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+# tkt-drive re-verifies with --findings <state findings>; that adopts too.
+drive_findings="$(bash "$TKT_STATE" "$S" get findings)"
+rc=0; out="$(bash "$TKT" "$S" --verify --findings "$drive_findings" 2>"$T/stderr")" || rc=$?
 [ "$rc" = 0 ] || fail "fix-ok-adopted-at-head adoption exited $rc: $out $(cat "$T/stderr")"
 grep -Fq 'VERIFY-FAIL' <<<"$out" && fail "fix-ok-adopted-at-head ended VERIFY-FAIL: $out"
 grep -Fq "FIX-OK reviewed=$H1" <<<"$out" || fail "fix-ok-adopted-at-head did not adopt FIX-OK at $H1: $out"
 ! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-at-head re-ran review-pr: $(cat "$T/calls.log")"
 ! grep -q '^job|' "$T/calls.log" || fail "fix-ok-adopted-at-head dispatched a fix job: $(cat "$T/calls.log")"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "fix-ok-adopted-at-head opened a new round"
+# New rows on the same head are not covered by that verdict: no adoption.
+printf 'P1 fix.txt:9 — a new finding\n' >"$CDIR/new-findings.md"
+out="$(bash "$TKT" "$S" --verify --findings "$CDIR/new-findings.md" 2>"$T/stderr")" || true
+grep -Fq 'adopted: the FIX-OK' <<<"$out" && fail "fix-ok-adopted-at-head adopted FIX-OK over new findings: $out"
 rm -f "$T/empty-diff-refuse"
 fi
 

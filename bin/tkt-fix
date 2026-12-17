@@ -655,13 +655,15 @@ fix_ok_adoptable() {
   local head cur cur_rows
   [ "$verify" -eq 1 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ -z "$resume" ] \
     && [ "$verify_only" -eq 0 ] && [ "$round" -ge 1 ] || return 1
+  # A call that carries a ruling asks for a round; it never adopts.
+  [ "${#ruling_requested[@]}" -eq 0 ] || return 1
   head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$head" ] && [ "$(t get head 2>/dev/null || true)" = "$head" ] && [ "$reviewed" = "$head" ] || return 1
   [ "$(t get "fix_round.$round.verdict" 2>/dev/null || true)" = FIX-OK ] || return 1
   [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$head" ] || return 1
-  [ -z "$findings" ] || return 1
-  # Open rows the state now carries must be the ones the verdict covered.
-  cur="$(t get findings 2>/dev/null || true)"
+  # Open rows passed (tkt-drive passes the state findings) or carried in state
+  # must be the ones the verdict covered; new rows open a round.
+  cur="${findings:-$(t get findings 2>/dev/null || true)}"
   if [ -n "$cur" ] && [ -r "$cur" ]; then
     cur_rows="$(finding_rows input "$cur" 2>/dev/null || true)"
     if [ -n "$cur_rows" ] && [ "$cur_rows" != "$(finding_rows input "$(t get "fix_round.$round.findings" 2>/dev/null || true)" 2>/dev/null || true)" ]; then return 1; fi
