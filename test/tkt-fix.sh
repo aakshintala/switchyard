@@ -381,14 +381,27 @@ printf '0' >"$T/verify-count"
 cat >"$T/bin/review-pr" <<EOF
 #!/usr/bin/env bash
 printf 'review-pr|%s\n' "\$*" >>"$T/calls.log"
-verify_file=""; previous=""; context_files=(); model=""; model_ruling=""
+verify_file=""; previous=""; context_files=(); model=""; model_ruling=""; since=""; head=""
 for arg in "\$@"; do
   if [ "\$previous" = "--verify" ]; then verify_file="\$arg"; fi
   if [ "\$previous" = "--context" ]; then context_files+=("\$arg"); fi
   if [ "\$previous" = "--model" ]; then model="\$arg"; fi
   if [ "\$previous" = "--model-ruling" ]; then model_ruling="\$arg"; fi
+  if [ "\$previous" = "--since" ]; then since="\$arg"; fi
+  if [ "\$previous" = "--head" ]; then head="\$arg"; fi
   previous="\$arg"
 done
+# want-since (set by a case): review-pr refuses any run whose --since is not
+# the named base, as it does after a later FIX-OK verify exists.
+if [ "\${1:-}" = run ] && [ -s "$T/want-since" ] && [ "\$since" != "\$(cat "$T/want-since")" ]; then
+  echo "review-pr: a later FIX-OK verify already exists; pass --since \$(cat "$T/want-since")" >&2
+  exit 2
+fi
+# An empty repair diff (--since at the head) is refused, as review-pr does, when a case sets empty-diff-refuse.
+if [ "\${1:-}" = run ] && [ -s "$T/empty-diff-refuse" ] && [ -n "\$since" ] && [ "\$since" = "\$head" ]; then
+  echo 'review-pr: verify has an empty repair diff and an unrefuted finding' >&2
+  exit 1
+fi
 if [ "\$model" = "claude-sonnet-5-5" ] && [ -z "\$model_ruling" ]; then
   echo 'delegate: claude-sonnet-5-5 is not in the allowed pool; pass --model-ruling <comment URL>' >&2
   exit 2
@@ -6307,8 +6320,9 @@ grep -Fq 'TKT tkt-fix RULING-REFUSED reason=reused comment=920' <<<"$out" || fai
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-one reuse dispatched a fix job"
 : >"$T/calls.log"
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
-[ "$run_rc" = 1 ] || fail "roundgrant-one next call exited $run_rc, want ROUND-LIMIT: $out"
-head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=3' || fail "roundgrant-one next call missed limit: $out"
+[ "$run_rc" = 0 ] || fail "roundgrant-one next call exited $run_rc, want adoption: $out"
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK reviewed=' || fail "roundgrant-one next call did not adopt its FIX-OK: $out"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 3 ] || fail "roundgrant-one adoption opened a round"
 ! grep -q '^job|' "$T/calls.log" || fail "roundgrant-one next call dispatched a fix job"
 fi
 
@@ -6916,6 +6930,106 @@ check_rc=0; bash "$TKT" "$S" --verify --check --bad-flag >"$CDIR/check.out" 2>"$
 [ "$real_rc" = "$check_rc" ] || fail "invalid fix flag check exit differs from real"
 cmp -s "$CDIR/real.stderr" "$CDIR/check.stderr" || fail "invalid fix flag check differs from real usage"
 cmp -s "$CDIR/check-before.state" "$S" 2>/dev/null || cmp -s "$CDIR/real.state" "$S" || fail "invalid fix flag check changed state"
+fi
+
+# fiber-6283: after a round's FIX-OK, a verify at that same head adopts the
+# recorded FIX-OK. It runs no job, no review-pr and opens no round.
+if want fix-ok-adopted-at-head; then
+setup_case fix-ok-adopted-at-head
+printf 1 >"$T/empty-diff-refuse"
+printf 'done' >"$T/jobmode"
+printf 'ok' >"$T/vermode"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-at-head round 1 exited $rc: $out $(cat "$T/stderr")"
+H1="$(git -C "$WT" rev-parse HEAD)"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "fix-ok-adopted-at-head round 1 did not open round 1"
+: >"$T/calls.log"
+printf 'pushed' >"$T/jobmode"
+# tkt-drive re-verifies with --findings <state findings>; that adopts too.
+drive_findings="$(bash "$TKT_STATE" "$S" get findings)"
+rc=0; out="$(bash "$TKT" "$S" --verify --findings "$drive_findings" 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-at-head adoption exited $rc: $out $(cat "$T/stderr")"
+grep -Fq 'VERIFY-FAIL' <<<"$out" && fail "fix-ok-adopted-at-head ended VERIFY-FAIL: $out"
+grep -Fq "FIX-OK reviewed=$H1" <<<"$out" || fail "fix-ok-adopted-at-head did not adopt FIX-OK at $H1: $out"
+! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-at-head re-ran review-pr: $(cat "$T/calls.log")"
+! grep -q '^job|' "$T/calls.log" || fail "fix-ok-adopted-at-head dispatched a fix job: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "fix-ok-adopted-at-head opened a new round"
+# State from before fix_round.<n>.verdict existed: the journal's FIX-OK stands.
+grep -v '^fix_round\.1\.verdict=' "$S" >"$S.legacy"; mv "$S.legacy" "$S"
+: >"$T/calls.log"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-at-head legacy adoption exited $rc: $out $(cat "$T/stderr")"
+grep -Fq 'adopted: the FIX-OK' <<<"$out" || fail "fix-ok-adopted-at-head did not adopt a legacy FIX-OK: $out"
+! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-at-head legacy re-ran review-pr: $(cat "$T/calls.log")"
+# New rows on the same head are not covered by that verdict: no adoption.
+printf 'P1 fix.txt:9 — a new finding\n' >"$CDIR/new-findings.md"
+out="$(bash "$TKT" "$S" --verify --findings "$CDIR/new-findings.md" 2>"$T/stderr")" || true
+grep -Fq 'adopted: the FIX-OK' <<<"$out" && fail "fix-ok-adopted-at-head adopted FIX-OK over new findings: $out"
+rm -f "$T/empty-diff-refuse"
+fi
+
+# fiber-6282: review-pr names the since it wants (an ancestor recorded by round
+# 1). tkt-fix retries once with it and ends FIX-OK, not VERIFY-FAIL.
+if want fix-ok-since-retry; then
+setup_case fix-ok-since-retry
+printf 'done' >"$T/jobmode"
+printf 'ok' >"$T/vermode"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-since-retry round 1 exited $rc: $out $(cat "$T/stderr")"
+printf '%s' "$OLD" >"$T/want-since"
+printf 'P1 fix.txt:2 — a second finding\n' >"$CDIR/round2-findings.md"
+: >"$T/calls.log"
+rc=0; out="$(bash "$TKT" "$S" --verify --findings "$CDIR/round2-findings.md" 2>"$T/stderr")" || rc=$?
+rm -f "$T/want-since"
+[ "$rc" = 0 ] || fail "fix-ok-since-retry exited $rc: $out $(cat "$T/stderr") calls=$(cat "$T/calls.log")"
+grep -Fq 'VERIFY-FAIL' <<<"$out" && fail "fix-ok-since-retry ended VERIFY-FAIL: $out"
+grep -q 'TKT tkt-fix FIX-OK reviewed=' <<<"$out" || fail "fix-ok-since-retry did not end FIX-OK: $out"
+[ "$(grep -c '^review-pr|run ' "$T/calls.log")" = 2 ] || fail "fix-ok-since-retry did not retry review-pr exactly once: $(cat "$T/calls.log")"
+grep -q "^review-pr|run .*--since $OLD$" "$T/calls.log" || fail "fix-ok-since-retry did not retry with $OLD: $(cat "$T/calls.log")"
+fi
+
+# fiber-6283: a reviewed head with no commits since is verified over the latest
+# round's own range (its recorded since), never over an empty range at the head.
+if want fix-round-base-at-head; then
+setup_case fix-round-base-at-head
+printf 'done' >"$T/jobmode"
+printf 'ok' >"$T/vermode"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-round-base-at-head round 1 exited $rc: $out $(cat "$T/stderr")"
+drop_state_key fix_round.1.verdict
+printf 'pushed' >"$T/jobmode"
+printf 'P1 fix.txt:2 — a later finding\n' >"$CDIR/round2-findings.md"
+: >"$T/calls.log"
+rc=0; out="$(bash "$TKT" "$S" --verify --findings "$CDIR/round2-findings.md" 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-round-base-at-head exited $rc: $out $(cat "$T/stderr") calls=$(cat "$T/calls.log")"
+grep -Fq 'VERIFY-FAIL' <<<"$out" && fail "fix-round-base-at-head ended VERIFY-FAIL: $out"
+grep -q "^review-pr|run .*--since $OLD " "$T/calls.log" || grep -q "^review-pr|run .*--since $OLD\$" "$T/calls.log" \
+  || fail "fix-round-base-at-head did not verify from round 1 start $OLD: $(cat "$T/calls.log")"
+fi
+
+# Round 2 returns FIX-OK; a plain --verify at that head, with no grant and no
+# --resume, adopts the FIX-OK: no ROUND-LIMIT, no review-pr run, no new round.
+if want fix-ok-adopted-round-2; then
+setup_case fix-ok-adopted-round-2
+printf 'done' >"$T/jobmode"
+printf 'ok' >"$T/vermode"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-round-2 round 1 exited $rc: $out $(cat "$T/stderr")"
+printf 'P1 fix.txt:2 — a round two finding\n' >"$CDIR/round2-findings.md"
+rc=0; out="$(bash "$TKT" "$S" --verify --findings "$CDIR/round2-findings.md" 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-round-2 round 2 exited $rc: $out $(cat "$T/stderr")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "fix-ok-adopted-round-2 round 2 did not open round 2"
+H2="$(git -C "$WT" rev-parse HEAD)"
+: >"$T/calls.log"
+rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || rc=$?
+[ "$rc" = 0 ] || fail "fix-ok-adopted-round-2 adoption exited $rc: $out $(cat "$T/stderr")"
+grep -Fq 'ROUND-LIMIT' <<<"$out" && fail "fix-ok-adopted-round-2 hit ROUND-LIMIT: $out"
+grep -Fq 'VERIFY-FAIL' <<<"$out" && fail "fix-ok-adopted-round-2 ended VERIFY-FAIL: $out"
+grep -Fq "FIX-OK reviewed=$H2" <<<"$out" || fail "fix-ok-adopted-round-2 did not adopt FIX-OK at $H2: $out"
+grep -Fq 'adopted' <<<"$out" || fail "fix-ok-adopted-round-2 did not say adopted: $out"
+! grep -q '^review-pr|run ' "$T/calls.log" || fail "fix-ok-adopted-round-2 re-ran review-pr: $(cat "$T/calls.log")"
+! grep -q '^job|' "$T/calls.log" || fail "fix-ok-adopted-round-2 dispatched a fix job: $(cat "$T/calls.log")"
+[ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "fix-ok-adopted-round-2 opened a new round"
 fi
 
 echo "tkt-fix assertions passed"
