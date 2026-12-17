@@ -647,10 +647,34 @@ if [ "$check_mode" -ne 1 ]; then
   tmp="$(mktemp "${TMPDIR:-/tmp}/tkt-fix.XXXXXX")"; rm -f "$tmp"; mkdir "$tmp"
   trap 'rm -rf "$tmp"' EXIT
 fi
+# fix_ok_adoptable: succeeds when a FIX-OK recorded for the current head
+# (fiber-6283) stands for this run: no job, no review-pr run and no new round.
+# The head must be the state head and the reviewed head. Only a plain verify
+# adopts: explicit --findings always open a round (FINDINGS-STALE rules).
+fix_ok_adoptable() {
+  local head cur cur_rows
+  [ "$verify" -eq 1 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ -z "$resume" ] \
+    && [ "$verify_only" -eq 0 ] && [ "$round" -ge 1 ] || return 1
+  head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$head" ] && [ "$(t get head 2>/dev/null || true)" = "$head" ] && [ "$reviewed" = "$head" ] || return 1
+  [ "$(t get "fix_round.$round.verdict" 2>/dev/null || true)" = FIX-OK ] || return 1
+  [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$head" ] || return 1
+  [ -z "$findings" ] || return 1
+  # Open rows the state now carries must be the ones the verdict covered.
+  cur="$(t get findings 2>/dev/null || true)"
+  if [ -n "$cur" ] && [ -r "$cur" ]; then
+    cur_rows="$(finding_rows input "$cur" 2>/dev/null || true)"
+    if [ -n "$cur_rows" ] && [ "$cur_rows" != "$(finding_rows input "$(t get "fix_round.$round.findings" 2>/dev/null || true)" 2>/dev/null || true)" ]; then return 1; fi
+  fi
+  return 0
+}
+
+adoptable=0
+fix_ok_adoptable && adoptable=1
 limited=0
 if [ "$round" -ge 2 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ "$verify_only" -eq 0 ]; then
   if [ -z "$resume" ]; then
-    limited=1
+    [ "$adoptable" -eq 1 ] || limited=1
   else
     resume_record="$(bash "$script_dir/job-record" "$resume" 2>/dev/null || true)"
     resume_status=""
@@ -1278,23 +1302,10 @@ if [ "${#ruling_refute_ids[@]}" -gt 0 ] && [ -z "$resume" ] \
 fi
 # A FIX-OK already recorded for the current head is the verdict (fiber-6283):
 # adopt it, with no job, no review-pr run and no new round.
-if [ "$verify" -eq 1 ] && [ -z "$collect_verify_job" ] && [ -z "$collect_fix_job" ] && [ -z "$resume" ] \
-  && [ "$verify_only" -eq 0 ] && [ "$recover_unpushed" -ne 1 ] && [ "$round" -ge 1 ]; then
-  adopt_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-  # Adopt only when the findings are the ones that verdict covered: none given,
-  # or the same open rows as the round's recorded findings.
-  adopt_same=0; adopt_recorded="$(t get "fix_round.$round.findings" 2>/dev/null || true)"
-  if [ -z "$findings" ]; then adopt_same=1
-  elif [ -r "$findings" ] && [ -r "$adopt_recorded" ] \
-    && [ "$(finding_rows input "$findings" 2>/dev/null || true)" = "$(finding_rows input "$adopt_recorded" 2>/dev/null || true)" ]; then
-    adopt_same=1
-  fi
-  if [ "$adopt_same" -eq 1 ] && [ -n "$adopt_head" ] && [ "$(t get "fix_round.$round.verdict" 2>/dev/null || true)" = FIX-OK ] \
-    && [ "$(t get "fix_round.$round.verify_head" 2>/dev/null || true)" = "$adopt_head" ] \
-    && [ "$reviewed" = "$adopt_head" ]; then
-    emit "FIX-OK reviewed=$adopt_head" 0 "head=$adopt_head" "round=$round" \
-      "adopted: the FIX-OK recorded for this head stands; no verify ran and no round was opened"
-  fi
+if [ "$adoptable" -eq 1 ]; then
+  adopt_head="$(git -C "$worktree" rev-parse HEAD)"
+  emit "FIX-OK reviewed=$adopt_head" 0 "head=$adopt_head" "round=$round" \
+    "adopted: the FIX-OK recorded for this head stands; no verify ran and no round was opened"
 fi
 # A fresh dispatch needs a finding to fix (#1879); nothing before this point
 # writes fix_round.*, job.* or fixslot. Rows match the way tkt-verify and
