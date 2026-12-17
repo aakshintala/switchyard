@@ -325,6 +325,7 @@ cat >"$T/ghbin/cargo" <<EOF
 set -uo pipefail
 printf 'cwd|%s\n' "\$(pwd -P)" >>"$T/cargo.log"
 printf 'slot|%s\n' "\${CARGO_SLOT_VISITED:+yes}" >>"$T/cargo.log"
+printf 'env|%s\n' "\${TKT_PLAN_TEST_ENV:-}" >>"$T/cargo.log"
 for arg in "\$@"; do printf 'arg|%s\n' "\$arg" >>"$T/cargo.log"; done
 case "\$(cat "$T/cargomode")" in
   empty) ;;
@@ -1312,6 +1313,17 @@ grep -Fq 'output line 3' <<<"$OUT" || fail "selector refusal includes the start 
 grep -Fq 'output line 12' <<<"$OUT" || fail "selector refusal includes the last output line"
 if grep -Fq 'output line 2' <<<"$OUT"; then fail "selector refusal limits output to its last ten lines"; fi
 [ "$(state_get plan)" = "$CDIR/plan.md" ] || fail "failing selector refuses before changing the stored plan"
+
+setup_case selector-env-prefix
+write_task_gate_plan "$CDIR/env.md" "TKT_PLAN_TEST_ENV=seen PATH=/nonexistent CARGO_SLOT_REAL=/nonexistent cargo nextest run --lib -E '$selector_expr'"
+: >"$T/cargo.log"
+printf 'fail' >"$T/cargomode"
+run_plan set "$CDIR/env.md"
+[ "$RC" -eq 1 ] || fail "env-prefixed task gate is listed and refused on a failing list (rc=$RC)"
+expect_verdict "TKT tkt-plan SET-FAIL reason=selector log=*" "env-prefixed selector"
+grep -Fxq 'env|seen' "$T/cargo.log" || fail "leading VAR=value words reach the list command's environment"
+grep -Fxq 'slot|yes' "$T/cargo.log" || fail "a gate's PATH or CARGO_SLOT_* words cannot route the list around cargo-slot"
+if grep -Fq 'arg|TKT_PLAN_TEST_ENV=seen' "$T/cargo.log"; then fail "leading VAR=value words are not passed to cargo as arguments"; fi
 
 # --- with gate.script set, set rejects a hand-expanded Gate line before any write ---
 setup_case set-gate
