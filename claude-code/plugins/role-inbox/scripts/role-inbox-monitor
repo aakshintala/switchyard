@@ -11,6 +11,8 @@
 # An inbox value `yard:<role>` runs bin/yard-watch <role> (a yard board tag
 # watcher) through the same filter, so yard posts that address or name the role
 # arrive like inbox messages. yard-watch retries and reports its own outages.
+# A role that ran a private yard waiter script deletes it once its `yard:<role>`
+# row is live.
 # A session that matches no line prints nothing and sleeps; it never exits,
 # because a monitor that exits does not come back.
 #
