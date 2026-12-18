@@ -676,8 +676,18 @@ if [ "$from" = gate ] && [ "$outcome" != measurement ]; then
     head="$local_head"; push_local=1
   fi
 fi
+# A lane job that already passed the plan gate at this head: reuse its result
+# (a Fiber lane cannot rerun the suite inside its own session).
+gate_from_job=()
+if [ "$from" = gate ] && [ "$outcome" != measurement ]; then
+  lane_job="$(tkt get job.lane 2>/dev/null || true)"
+  lane_record=""; [ -z "$lane_job" ] || lane_record="$(bash "$bin_dir/job-record" "$lane_job" 2>/dev/null || true)"
+  if [ -n "$lane_record" ] && [ "$(jq -r --arg h "$head" '(.status // .result.status) == "DONE" and .result.gateResult.passed == true and .result.gateResult.refused != true and .result.changeSet.headAfter == $h' "$lane_record" 2>/dev/null || true)" = true ]; then
+    gate_from_job=(--from-job "$lane_job")
+  fi
+fi
 if [ "$outcome" = measurement ] || [ "$from" != review ]; then
-  rc=0; gate_out="$("$tktgate" "$state" --expect-head "$head" 2>"$tmpd/gate-err")" || rc=$?
+  rc=0; gate_out="$("$tktgate" "$state" ${gate_from_job[@]+"${gate_from_job[@]}"} --expect-head "$head" 2>"$tmpd/gate-err")" || rc=$?
   [ "$rc" -eq 0 ] || forward GATE "$gate_out" "$rc" "$tmpd/gate-err"
 fi
 if [ -n "$push_local" ]; then
