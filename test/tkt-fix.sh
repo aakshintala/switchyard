@@ -5316,6 +5316,49 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "recover-history-slot
 grep -q '^job|' "$T/calls.log" && fail "recover-history-slot dispatched another fix job"
 fi
 
+# #2630: a recovered unpushed head whose closed job passed this exact gate at
+# that head skips the lane's own gate rerun. $1 case, $2 mode: pass, refused,
+# other-cmd. A mismatched job head never reaches this gate: drift stops it first.
+run_recover_job_gate_case() {
+  local name="$1" mode="$2" cmd64 env64 jcmd="touch $T/recovery-gate-ran" record
+  setup_case "$name"
+  printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+  fixture_commit fix.txt "unpublished fix" "fix: unpushed fix"
+  NEW="$(git -C "$WT" rev-parse HEAD)"
+  bash "$TKT_STATE" "$S" set head "$NEW" >/dev/null
+  bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null
+  bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+  bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+  write_job_record j1 "$OLD" "$NEW" "" DONE_WITH_CONCERNS
+  record="$TMPDIR/delegate-jobs/j1.json"
+  jq --argjson r "$([ "$mode" = refused ] && echo true || echo false)" \
+    '.result.gateResult={command:"gate",exitCode:0,passed:true,refused:$r}' "$record" >"$record.tmp" \
+    && mv "$record.tmp" "$record" || fail "$name: write gate result"
+  printf '# Plan\n\n## Files\n\n- `base.txt`\n- `fix.txt`\n\n## Gate\n\n`%s`\n' "$jcmd" >"$CDIR/plan.md"
+  [ "$mode" != other-cmd ] || jcmd="true"
+  cmd64="$(printf '%s' "$jcmd" | jq -Rrs '@base64')"
+  env64="$(printf '%s' '' | jq -Rrs '@base64')"
+  bash "$TKT_STATE" "$S" journal "tkt-job gate slot=fix1 job=j1 cmd64=$cmd64 env64=$env64" >/dev/null
+  rm -f "$T/recovery-gate-ran"
+  : >"$T/calls.log"
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "$name exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "$name verdict missing: $out"
+  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "$name did not push NEW"
+}
+if want recover-job-gate-reused; then
+run_recover_job_gate_case recover-job-gate-reused pass
+[ ! -e "$T/recovery-gate-ran" ] || fail "recover-job-gate-reused ran the gate script"
+grep -Fq "tkt-fix recovery gate from-job id=j1 head=$NEW" "${S%.state}.journal" || fail "recover-job-gate-reused did not journal the reuse"
+fi
+if want recover-job-gate-refused; then
+run_recover_job_gate_case recover-job-gate-refused refused
+[ -e "$T/recovery-gate-ran" ] || fail "recover-job-gate-refused skipped the gate script"
+fi
+if want recover-job-gate-other-cmd; then
+run_recover_job_gate_case recover-job-gate-other-cmd other-cmd
+[ -e "$T/recovery-gate-ran" ] || fail "recover-job-gate-other-cmd skipped the gate script"
+fi
+
 # A failing recovery gate with an accepted grant dispatches a fresh fix job
 # from the unpushed head, carrying the gate digest as its findings.
 if want recover-gate-fail-grant-dispatches; then

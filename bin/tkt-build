@@ -682,7 +682,7 @@ gate_from_job=()
 if [ "$from" = gate ] && [ "$outcome" != measurement ]; then
   lane_job="$(tkt get job.lane 2>/dev/null || true)"
   lane_record=""; [ -z "$lane_job" ] || lane_record="$(bash "$bin_dir/job-record" "$lane_job" 2>/dev/null || true)"
-  if [ -n "$lane_record" ] && [ "$(jq -r --arg h "$head" '(.status // .result.status) == "DONE" and .result.gateResult.passed == true and .result.gateResult.refused != true and .result.changeSet.headAfter == $h' "$lane_record" 2>/dev/null || true)" = true ]; then
+  if [ -n "$lane_record" ] && [ "$(jq -r --arg h "$head" '((.status // .result.status) == "DONE" or (.status // .result.status) == "DONE_WITH_CONCERNS") and .result.gateResult.passed == true and .result.gateResult.refused != true and .result.changeSet.headAfter == $h' "$lane_record" 2>/dev/null || true)" = true ]; then
     gate_from_job=(--from-job "$lane_job")
   fi
 fi
