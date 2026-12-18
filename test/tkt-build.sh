@@ -61,6 +61,8 @@ EOF
 cat >"$T/bin/tkt-gate" <<EOF
 #!/usr/bin/env bash
 printf 'gate|%s\n' "\$*" >>"$T/calls.log"
+# STUB_FROM_JOB: pass --from-job without validating the record (tkt-gate's own tests cover that).
+case " \$* " in *" --from-job "*) [ -z "\${STUB_FROM_JOB:-}" ] || exit 0 ;; esac
 exec "$REAL_BIN/tkt-gate" "\$@"
 EOF
 chmod +x "$T/bin/tkt-job" "$T/bin/tkt-gate"
@@ -1189,6 +1191,25 @@ ahead_commit own
 DELEGATE_JOBS_DIR="$T/lane-records" run_build --from gate
 [ "$RC" -ne 0 ] || fail "gate-ahead-owned-fail stops"
 [ "$(git -C "$CDIR/origin.git" rev-parse refs/heads/tkt-528)" = "$H" ] || fail "gate-ahead-owned-fail: nothing pushed"
+
+# --- --from gate: a DONE lane job that passed the gate at this head is reused (#2628) ---
+# $1 case name, $2 headAfter, $3 gateResult json.
+lane_gate_case() {
+  setup_case "$1"
+  mkdir -p "$T/lane-records"
+  jq -n --arg a "$2" --argjson g "$3" '{status:"DONE",result:{status:"DONE",gateResult:$g,changeSet:{headAfter:$a}}}' >"$T/lane-records/lane-gated.json"
+  bash "$TKT_STATE" "$S" set job.lane lane-gated || fail "$1: set job.lane"
+  STUB_FROM_JOB=1 DELEGATE_JOBS_DIR="$T/lane-records" run_build --from gate
+  [ "$RC" -eq 0 ] || fail "$1 exits 0 (rc=$RC): $OUT $(cat "$CDIR/stderr.txt")"
+}
+lane_gate_case gate-from-lane-job "$H" '{"passed":true}'
+grep -Fq "gate|$S --from-job lane-gated --expect-head $H" "$T/calls.log" || fail "gate-from-lane-job: gate gets --from-job"
+lane_gate_case gate-lane-other-head "0000000000000000000000000000000000000001" '{"passed":true}'
+grep -Fq "gate|$S --expect-head $H" "$T/calls.log" || fail "gate-lane-other-head: gate reruns"
+grep -q -- '--from-job' "$T/calls.log" && fail "gate-lane-other-head: no --from-job"
+lane_gate_case gate-lane-refused "$H" '{"passed":true,"refused":true}'
+grep -Fq "gate|$S --expect-head $H" "$T/calls.log" || fail "gate-lane-refused: gate reruns"
+grep -q -- '--from-job' "$T/calls.log" && fail "gate-lane-refused: no --from-job"
 
 # --- an unmarked Files entry is a write and stales when main moves it ---
 setup_case stale
