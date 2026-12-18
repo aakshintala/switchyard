@@ -2362,7 +2362,16 @@ fi
 
 grc=0
 if [ "$retry_collect_gate" -eq 1 ]; then
-  "$tktgate" "$state" --expect-head "$new_head" >"$tmp/gate.out" 2>"$tmp/gate.err" || grc=$?
+  # A fix job that already passed the gate at this head: reuse its result (a
+  # Fiber lane cannot rerun the suite inside its own session). tkt-gate refuses
+  # --from-job with --checks-only, so only this path can take it.
+  gate_from_job=()
+  fix_job="$(t get "job.$slot" 2>/dev/null || true)"
+  fix_record=""; [ -z "$fix_job" ] || fix_record="$(bash "$script_dir/job-record" "$fix_job" 2>/dev/null || true)"
+  if [ -n "$fix_record" ] && [ "$(jq -r --arg h "$new_head" '(.status // .result.status) == "DONE" and .result.gateResult.passed == true and .result.gateResult.refused != true and .result.changeSet.headAfter == $h' "$fix_record" 2>/dev/null || true)" = true ]; then
+    gate_from_job=(--from-job "$fix_job")
+  fi
+  "$tktgate" "$state" ${gate_from_job[@]+"${gate_from_job[@]}"} --expect-head "$new_head" >"$tmp/gate.out" 2>"$tmp/gate.err" || grc=$?
   retry_gate_log="$(sed -n '1s/.* log=//p' "$tmp/gate.out")"
   [ -n "$retry_gate_log" ] || retry_gate_log="$tmp/gate.out"
   gate_retry_note="gateRetry=exit=$grc log=$retry_gate_log"

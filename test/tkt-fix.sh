@@ -168,6 +168,7 @@ if [ "\$watch_only" -eq 1 ] && [[ " \$* " == *" --expect-commits "* ]]; then
   head_after="\$(jq -r '.result.changeSet.headAfter // ""' "\$record")"
   gate_exit="\$(jq -r '.result.gateResult | if . == null then "none" elif .exitCode != null then (.exitCode | tostring) elif .passed == true then "0" else "1" end' "\$record")"
   gate_word=none; [ "\$gate_exit" = none ] || gate_word=PASS
+  if [ "\$(cat "$T/jobmode")" = retry-pending ]; then echo "TKT tkt-job GATE-RETRY-PENDING id=\$jobid"; exit 1; fi
   if [ "\$(cat "$T/jobmode")" = gate-retry ]; then
     # Like the real tkt-job when its fix-gate rerun gets tkt-gate RETRY.
     echo "TKT tkt-job GATE-REFUSED rc=75 gatelog=x log=x"
@@ -4439,6 +4440,46 @@ grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "pushed o
 [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$PUSH_BEFORE" ] || fail "pushed open-slot collect changed the pushed head"
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OPEN_HEAD" ] || fail "pushed open-slot collect changed state head"
 [ "$(grep -c '^job|' "$T/calls.log")" = 1 ] || fail "pushed open-slot collect dispatched another fix job"
+
+# #2630: the retry collect gate reuses the fix job's own gate result when it
+# passed, unrefused, at the collected head. $1 case name, $2 headAfter ("" =
+# the collected head), $3 gateResult json.
+fix_job_gate_case() {
+  setup_case "$1"
+  fixture_commit fix.txt "fix 2 committed" "fix: open pushed fix slot"
+  OPEN_HEAD="$(git -C "$WT" rev-parse HEAD)"
+  OPEN_FINDINGS="$CDIR/fix-round-2-findings.md"
+  cp "$CDIR/findings.md" "$OPEN_FINDINGS"
+  drop_state_key round
+  drop_state_key reviewed
+  bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
+  bash "$TKT_STATE" "$S" set fixopen 2 >/dev/null
+  bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
+  bash "$TKT_STATE" "$S" set head "$OPEN_HEAD" >/dev/null
+  bash "$TKT_STATE" "$S" set fix_round.2.start "$OLD" >/dev/null
+  bash "$TKT_STATE" "$S" set fix_round.2.findings "$OPEN_FINDINGS" >/dev/null
+  bash "$TKT_STATE" "$S" set fix_round.2.head "$OPEN_HEAD" >/dev/null
+  mkdir -p "$TMPDIR/delegate-jobs"
+  jq -n --arg before "$OLD" --arg after "${2:-$OPEN_HEAD}" --arg cwd "$WT" --argjson g "$3" \
+    '{status:"DONE",result:{status:"DONE",text:"done",gateResult:$g,changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
+    >"$TMPDIR/delegate-jobs/j2.json" || fail "$1: write job record"
+  git -C "$WT" push -q origin tkt-529
+  git -C "$WT" fetch -q origin tkt-529
+  printf 'pass' >"$T/collect-gate-mode"
+  printf '%s' "$OPEN_HEAD" >"$T/collect-gate-head"
+  printf 'retry-pending' >"$T/jobmode"
+  : >"$T/calls.log"
+  out="$(bash "$TKT" "$S" --verify --since "$OLD" --collect-fix j2 2>"$T/stderr")" \
+    || fail "$1 exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+}
+fix_job_gate_case collect-fix-job-gate-passed "" '{"command":"bash gate.sh","exitCode":0,"passed":true}'
+grep -Fq "tkt-gate|$S --from-job j2 --expect-head $OPEN_HEAD" "$T/calls.log" || fail "passed fix job: collect gate lacks --from-job: $(cat "$T/calls.log")"
+fix_job_gate_case collect-fix-job-gate-other-head "0000000000000000000000000000000000000001" '{"command":"bash gate.sh","exitCode":0,"passed":true}'
+grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "other-head fix job: collect gate did not rerun: $(cat "$T/calls.log")"
+grep -q -- '--from-job' "$T/calls.log" && fail "other-head fix job: gate got --from-job"
+fix_job_gate_case collect-fix-job-gate-refused "" '{"command":"bash gate.sh","exitCode":0,"passed":true,"refused":true}'
+grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "refused fix job: collect gate did not rerun: $(cat "$T/calls.log")"
+grep -q -- '--from-job' "$T/calls.log" && fail "refused fix job: gate got --from-job"
 
 # #4646's shape with a failing rerun: round=1, fix2 pushed. The rerun gate
 # judges the round, so a red rerun counts it (1 -> 2) and stops.
