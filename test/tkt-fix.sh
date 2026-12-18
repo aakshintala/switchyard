@@ -4461,7 +4461,7 @@ fix_job_gate_case() {
   bash "$TKT_STATE" "$S" set fix_round.2.head "$OPEN_HEAD" >/dev/null
   mkdir -p "$TMPDIR/delegate-jobs"
   jq -n --arg before "$OLD" --arg after "${2:-$OPEN_HEAD}" --arg cwd "$WT" --argjson g "$3" \
-    '{status:"DONE",result:{status:"DONE",text:"done",gateResult:$g,changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
+    '{status:"DONE_WITH_CONCERNS",result:{status:"DONE_WITH_CONCERNS",text:"done",gateResult:$g,changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
     >"$TMPDIR/delegate-jobs/j2.json" || fail "$1: write job record"
   git -C "$WT" push -q origin tkt-529
   git -C "$WT" fetch -q origin tkt-529
