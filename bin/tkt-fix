@@ -2013,7 +2013,31 @@ if [ "$recover_unpushed" -eq 1 ]; then
   recovery_log="$(mktemp "$run/$namebase-tkt-gate-XXXXXX")"; mv "$recovery_log" "$recovery_log.log"
   recovery_log="$recovery_log.log"
   write_gate_script "$recovery_script" "$recovery_log" "$env_prefix" "$gate_cmd" "tkt-fix: gate before pushing a closed fix job"
-  gate_rc=0; (cd "$worktree" && bash "$recovery_script") >"$tmp/recovery-gate.out" 2>"$tmp/recovery-gate.err" || gate_rc=$?
+  # A closed job that already passed this exact gate at the recovered head: reuse
+  # its result (a Fiber lane cannot rerun the suite inside its own session).
+  # The same evidence check backs the gate credit below.
+  recovery_reuse_id=""
+  recovery_job="${collect_fix_job:-}"; [ -n "$recovery_job" ] || recovery_job="$(t get "job.$slot" 2>/dev/null || true)"
+  if [ -n "$recovery_job" ] && recovery_walk="$(job_walk_superseded "$recovery_job" 2>/dev/null)"; then
+    recovery_chain=""; recovery_id=""
+    while IFS=$'\t' read -r walk_id walk_record; do
+      [ -n "$walk_id" ] || continue
+      recovery_id="$walk_id"; recovery_chain="${recovery_chain}${walk_id}"$'\n'
+    done <<<"$recovery_walk"
+    recovery_record=""; [ -z "$recovery_id" ] || recovery_record="$(bash "$script_dir/job-record" "$recovery_id" 2>/dev/null || true)"
+    if [ -n "$recovery_record" ] && [ -f "$recovery_record" ] \
+      && jq -e '(.status // .result.status) as $s | $s == "DONE" or $s == "DONE_WITH_CONCERNS"' "$recovery_record" >/dev/null 2>&1 \
+      && gate_credit_check "$recovery_record" "${state%.state}.journal" "$recovery_chain" "$gate_cmd" "$(t get env 2>/dev/null || true)" "$recover_new_head" >/dev/null 2>&1; then
+      recovery_reuse_id="$recovery_id"
+    fi
+  fi
+  gate_rc=0
+  if [ -n "$recovery_reuse_id" ]; then
+    t journal "tkt-fix recovery gate from-job id=$recovery_reuse_id head=$recover_new_head" >/dev/null
+    : >"$tmp/recovery-gate.out"; : >"$tmp/recovery-gate.err"
+  else
+    (cd "$worktree" && bash "$recovery_script") >"$tmp/recovery-gate.out" 2>"$tmp/recovery-gate.err" || gate_rc=$?
+  fi
   if [ "$gate_rc" -ne 0 ]; then
     commits="$(git -C "$worktree" rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)"
     merges="$(git -C "$worktree" rev-list --count --merges "origin/main..HEAD" 2>/dev/null || echo 0)"
@@ -2362,16 +2386,7 @@ fi
 
 grc=0
 if [ "$retry_collect_gate" -eq 1 ]; then
-  # A fix job (DONE, or DONE_WITH_CONCERNS as a deferred retry is) that already passed the gate at this head: reuse its result (a
-  # Fiber lane cannot rerun the suite inside its own session). tkt-gate refuses
-  # --from-job with --checks-only, so only this path can take it.
-  gate_from_job=()
-  fix_job="$(t get "job.$slot" 2>/dev/null || true)"
-  fix_record=""; [ -z "$fix_job" ] || fix_record="$(bash "$script_dir/job-record" "$fix_job" 2>/dev/null || true)"
-  if [ -n "$fix_record" ] && [ "$(jq -r --arg h "$new_head" '((.status // .result.status) == "DONE" or (.status // .result.status) == "DONE_WITH_CONCERNS") and .result.gateResult.passed == true and .result.gateResult.refused != true and .result.changeSet.headAfter == $h' "$fix_record" 2>/dev/null || true)" = true ]; then
-    gate_from_job=(--from-job "$fix_job")
-  fi
-  "$tktgate" "$state" ${gate_from_job[@]+"${gate_from_job[@]}"} --expect-head "$new_head" >"$tmp/gate.out" 2>"$tmp/gate.err" || grc=$?
+  "$tktgate" "$state" --expect-head "$new_head" >"$tmp/gate.out" 2>"$tmp/gate.err" || grc=$?
   retry_gate_log="$(sed -n '1s/.* log=//p' "$tmp/gate.out")"
   [ -n "$retry_gate_log" ] || retry_gate_log="$tmp/gate.out"
   gate_retry_note="gateRetry=exit=$grc log=$retry_gate_log"

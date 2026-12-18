@@ -168,7 +168,6 @@ if [ "\$watch_only" -eq 1 ] && [[ " \$* " == *" --expect-commits "* ]]; then
   head_after="\$(jq -r '.result.changeSet.headAfter // ""' "\$record")"
   gate_exit="\$(jq -r '.result.gateResult | if . == null then "none" elif .exitCode != null then (.exitCode | tostring) elif .passed == true then "0" else "1" end' "\$record")"
   gate_word=none; [ "\$gate_exit" = none ] || gate_word=PASS
-  if [ "\$(cat "$T/jobmode")" = retry-pending ]; then echo "TKT tkt-job GATE-RETRY-PENDING id=\$jobid"; exit 1; fi
   if [ "\$(cat "$T/jobmode")" = gate-retry ]; then
     # Like the real tkt-job when its fix-gate rerun gets tkt-gate RETRY.
     echo "TKT tkt-job GATE-REFUSED rc=75 gatelog=x log=x"
@@ -4441,46 +4440,6 @@ grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "pushed o
 [ "$(bash "$TKT_STATE" "$S" get head)" = "$OPEN_HEAD" ] || fail "pushed open-slot collect changed state head"
 [ "$(grep -c '^job|' "$T/calls.log")" = 1 ] || fail "pushed open-slot collect dispatched another fix job"
 
-# #2630: the retry collect gate reuses the fix job's own gate result when it
-# passed, unrefused, at the collected head. $1 case name, $2 headAfter ("" =
-# the collected head), $3 gateResult json.
-fix_job_gate_case() {
-  setup_case "$1"
-  fixture_commit fix.txt "fix 2 committed" "fix: open pushed fix slot"
-  OPEN_HEAD="$(git -C "$WT" rev-parse HEAD)"
-  OPEN_FINDINGS="$CDIR/fix-round-2-findings.md"
-  cp "$CDIR/findings.md" "$OPEN_FINDINGS"
-  drop_state_key round
-  drop_state_key reviewed
-  bash "$TKT_STATE" "$S" set fixslot 2 >/dev/null
-  bash "$TKT_STATE" "$S" set fixopen 2 >/dev/null
-  bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
-  bash "$TKT_STATE" "$S" set head "$OPEN_HEAD" >/dev/null
-  bash "$TKT_STATE" "$S" set fix_round.2.start "$OLD" >/dev/null
-  bash "$TKT_STATE" "$S" set fix_round.2.findings "$OPEN_FINDINGS" >/dev/null
-  bash "$TKT_STATE" "$S" set fix_round.2.head "$OPEN_HEAD" >/dev/null
-  mkdir -p "$TMPDIR/delegate-jobs"
-  jq -n --arg before "$OLD" --arg after "${2:-$OPEN_HEAD}" --arg cwd "$WT" --argjson g "$3" \
-    '{status:"DONE_WITH_CONCERNS",result:{status:"DONE_WITH_CONCERNS",text:"done",gateResult:$g,changeSet:{headBefore:$before,headAfter:$after,newCommits:[$after],uncommittedFiles:[],filesChanged:["fix.txt"],diffstat:"1 file changed",dirtyAfter:false},concerns:null},resume:{cwd:$cwd,gate:"bash gate.sh"}}' \
-    >"$TMPDIR/delegate-jobs/j2.json" || fail "$1: write job record"
-  git -C "$WT" push -q origin tkt-529
-  git -C "$WT" fetch -q origin tkt-529
-  printf 'pass' >"$T/collect-gate-mode"
-  printf '%s' "$OPEN_HEAD" >"$T/collect-gate-head"
-  printf 'retry-pending' >"$T/jobmode"
-  : >"$T/calls.log"
-  out="$(bash "$TKT" "$S" --verify --since "$OLD" --collect-fix j2 2>"$T/stderr")" \
-    || fail "$1 exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
-}
-fix_job_gate_case collect-fix-job-gate-passed "" '{"command":"bash gate.sh","exitCode":0,"passed":true}'
-grep -Fq "tkt-gate|$S --from-job j2 --expect-head $OPEN_HEAD" "$T/calls.log" || fail "passed fix job: collect gate lacks --from-job: $(cat "$T/calls.log")"
-fix_job_gate_case collect-fix-job-gate-other-head "0000000000000000000000000000000000000001" '{"command":"bash gate.sh","exitCode":0,"passed":true}'
-grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "other-head fix job: collect gate did not rerun: $(cat "$T/calls.log")"
-grep -q -- '--from-job' "$T/calls.log" && fail "other-head fix job: gate got --from-job"
-fix_job_gate_case collect-fix-job-gate-refused "" '{"command":"bash gate.sh","exitCode":0,"passed":true,"refused":true}'
-grep -Fq "tkt-gate|$S --expect-head $OPEN_HEAD" "$T/calls.log" || fail "refused fix job: collect gate did not rerun: $(cat "$T/calls.log")"
-grep -q -- '--from-job' "$T/calls.log" && fail "refused fix job: gate got --from-job"
-
 # #4646's shape with a failing rerun: round=1, fix2 pushed. The rerun gate
 # judges the round, so a red rerun counts it (1 -> 2) and stops.
 setup_case collect-fix-open-slot-pushed-fail
@@ -5355,6 +5314,49 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "recover-history-slot
 [ ! -e "$CDIR/run/switchyard-529-findings-history-r2.md" ] || fail "recover-history-slot wrote history for fresh slot r2 instead of recovered slot r1"
 [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "recover-history-slot did not push NEW to origin"
 grep -q '^job|' "$T/calls.log" && fail "recover-history-slot dispatched another fix job"
+fi
+
+# #2630: a recovered unpushed head whose closed job passed this exact gate at
+# that head skips the lane's own gate rerun. $1 case, $2 mode: pass, refused,
+# other-cmd. A mismatched job head never reaches this gate: drift stops it first.
+run_recover_job_gate_case() {
+  local name="$1" mode="$2" cmd64 env64 jcmd="touch $T/recovery-gate-ran" record
+  setup_case "$name"
+  printf 'ORIGIN:%s:refs/heads/tkt-529' "$CDIR/origin.git" >"$T/prhead"
+  fixture_commit fix.txt "unpublished fix" "fix: unpushed fix"
+  NEW="$(git -C "$WT" rev-parse HEAD)"
+  bash "$TKT_STATE" "$S" set head "$NEW" >/dev/null
+  bash "$TKT_STATE" "$S" set fixslot 1 >/dev/null
+  bash "$TKT_STATE" "$S" set fixopen 0 >/dev/null
+  bash "$TKT_STATE" "$S" set job.fix1 j1 >/dev/null
+  write_job_record j1 "$OLD" "$NEW" "" DONE_WITH_CONCERNS
+  record="$TMPDIR/delegate-jobs/j1.json"
+  jq --argjson r "$([ "$mode" = refused ] && echo true || echo false)" \
+    '.result.gateResult={command:"gate",exitCode:0,passed:true,refused:$r}' "$record" >"$record.tmp" \
+    && mv "$record.tmp" "$record" || fail "$name: write gate result"
+  printf '# Plan\n\n## Files\n\n- `base.txt`\n- `fix.txt`\n\n## Gate\n\n`%s`\n' "$jcmd" >"$CDIR/plan.md"
+  [ "$mode" != other-cmd ] || jcmd="true"
+  cmd64="$(printf '%s' "$jcmd" | jq -Rrs '@base64')"
+  env64="$(printf '%s' '' | jq -Rrs '@base64')"
+  bash "$TKT_STATE" "$S" journal "tkt-job gate slot=fix1 job=j1 cmd64=$cmd64 env64=$env64" >/dev/null
+  rm -f "$T/recovery-gate-ran"
+  : >"$T/calls.log"
+  out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || fail "$name exited $?: $(head -n 1 <<<"$out"): $(cat "$T/stderr")"
+  head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "$name verdict missing: $out"
+  [ "$(git --git-dir="$CDIR/origin.git" rev-parse refs/heads/tkt-529)" = "$NEW" ] || fail "$name did not push NEW"
+}
+if want recover-job-gate-reused; then
+run_recover_job_gate_case recover-job-gate-reused pass
+[ ! -e "$T/recovery-gate-ran" ] || fail "recover-job-gate-reused ran the gate script"
+grep -Fq "tkt-fix recovery gate from-job id=j1 head=$NEW" "${S%.state}.journal" || fail "recover-job-gate-reused did not journal the reuse"
+fi
+if want recover-job-gate-refused; then
+run_recover_job_gate_case recover-job-gate-refused refused
+[ -e "$T/recovery-gate-ran" ] || fail "recover-job-gate-refused skipped the gate script"
+fi
+if want recover-job-gate-other-cmd; then
+run_recover_job_gate_case recover-job-gate-other-cmd other-cmd
+[ -e "$T/recovery-gate-ran" ] || fail "recover-job-gate-other-cmd skipped the gate script"
 fi
 
 # A failing recovery gate with an accepted grant dispatches a fresh fix job
