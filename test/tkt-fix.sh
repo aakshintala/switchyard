@@ -4119,6 +4119,9 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-two-gatefai
 [ "$(bash "$TKT_STATE" "$S" get round)" = 1 ] || fail "owned-two-gatefail: first gate-failed round did not count"
 GF1="$(git -C "$WT" rev-parse HEAD)"
 write_job_record j1 "$OLD" "$GF1" "" DONE
+# A state an older run left (before #2634 closed the gate-failed slot): fixopen
+# still names the slot, so the rerun dispatches a second round from the head.
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
 oh_unpushed
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-two-gatefail: second run: $out $(cat "$T/stderr")"
@@ -4133,6 +4136,26 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=2' || fail "owned-t
 ! grep -q '^job|' "$T/calls.log" || fail "owned-two-gatefail: dispatched past the stop"
 [ "$(bash "$TKT_STATE" "$S" get round)" = 2 ] || fail "owned-two-gatefail: the stop changed the round"
 
+# #2634: an ungranted fix job that commits and gate-fails has its round findings
+# discarded; it must not leave fixopen set, or the next run refuses with DRIFT.
+if want gate-fail-closes-open-slot; then
+setup_case gate-fail-closes-open-slot
+printf 'gate-fail' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 1 ] || fail "gate-fail-closes-open-slot exited $run_rc, want 1: $out $(cat "$T/stderr")"
+[ "$(git -C "$WT" rev-parse HEAD)" != "$OLD" ] || fail "gate-fail-closes-open-slot job left no commits"
+grep -Fq 'fix round findings discard' "$CDIR/tkt.journal" || fail "gate-fail-closes-open-slot did not discard findings"
+[ "$(bash "$TKT_STATE" "$S" get fixopen)" = 0 ] || fail "gate-fail-closes-open-slot left fixopen set after the discard"
+run_rc=0; out="$(bash "$TKT" "$S" --verify-only 2>"$T/stderr")" || run_rc=$?
+! grep -Fq 'is still open' <<<"$out" || fail "gate-fail-closes-open-slot verify-only refused on the open slot: $out"
+write_job_record j1 "$OLD" "$(git -C "$WT" rev-parse HEAD)" "" DONE
+oh_unpushed # the gate-failed commits were never pushed
+printf 'done' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+! grep -q 'DRIFT' <<<"$out$(cat "$T/stderr")" || fail "gate-fail-closes-open-slot next run drifted: $out $(cat "$T/stderr")"
+[ "$run_rc" = 0 ] || fail "gate-fail-closes-open-slot next run exited $run_rc: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
+fi
+
 # DECISION-2575-1: a granted round that fails its gate counts too. Two gate
 # failures stop at two; a grant for round 3 dispatches a third, which fails its
 # gate and spends the grant; the next run stops at three, not before.
@@ -4142,6 +4165,8 @@ run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-third: first run: $out"
 GT1="$(git -C "$WT" rev-parse HEAD)"
 write_job_record j1 "$OLD" "$GT1" "" DONE
+# State an older run left (before #2634): fixopen still names the gate-failed slot.
+bash "$TKT_STATE" "$S" set fixopen 1 >/dev/null
 oh_unpushed
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "owned-gatefail-third: second run: $out $(cat "$T/stderr")"
@@ -4150,6 +4175,7 @@ GT2="$(git -C "$WT" rev-parse HEAD)"
 # The stub names every job j1; give each round its own record, as delegate does.
 bash "$TKT_STATE" "$S" set job.fix2 j2 >/dev/null
 write_job_record j2 "$GT1" "$GT2" "" DONE
+bash "$TKT_STATE" "$S" set fixopen 2 >/dev/null # as above, the older run state
 : >"$T/calls.log"
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
 head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=2' || fail "owned-gatefail-third: no stop at two without a grant (rc=$run_rc): $out"

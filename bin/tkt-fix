@@ -2314,12 +2314,11 @@ if [ "$recover_unpushed" -eq 0 ]; then
         if [ "$round_granted" -eq 0 ]; then
           round=$((round + 1)); t set round "$round"; stamp_verdict_at t
         fi
-        if [ "$grant_dispatch" -eq 1 ]; then
-          # The gate-failed job's findings were discarded above, so no
-          # collect can work: close the slot as the exit-2 path does.
-          t set fixopen "$fixopen_before"
-          t journal "fix slot fix$knum abandoned job=$(t get "job.fix$knum" 2>/dev/null || true)"
-        fi
+        # The gate-failed job's findings were discarded above, so no collect
+        # can work: close the slot as the exit-2 path does, granted or not.
+        # Its unpushed commits are then accepted by the DECISION-2575-1 path.
+        t set fixopen "$fixopen_before"
+        t journal "fix slot fix$knum abandoned job=$(t get "job.fix$knum" 2>/dev/null || true)"
       elif [ "$grant_dispatch" -eq 1 ]; then
         case "$(head -n 1 "$tmp/job.out")" in
           "TKT tkt-job CONCERNS "*|"TKT tkt-job NO-COMMITS "*|"TKT tkt-job GATE-RETRY-PENDING "*) ;;
