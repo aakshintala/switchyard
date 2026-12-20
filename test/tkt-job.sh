@@ -2429,4 +2429,19 @@ run_job --slot lane --template "$T/tmpl-basic.md" --model test-model
 grep -q '^run|' "$T/stub.log" || fail "yard-off on dispatches through delegate"
 [ "$(grep -c '^gh|api repos/switchyard/labels/yard-off$' "$T/gh.log")" -eq 1 ] || fail "yard-off on reads the marker once"
 
+# --- --no-wait (#2636): a running job returns WAITING; a rerun watches it ---
+setup_case no-wait
+reset_stub
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model --no-wait
+[ "$RC" -eq 6 ] || fail "no-wait exits 6 (rc=$RC): $(cat "$CDIR/stderr.txt")"
+[ "$OUT" = "TKT tkt-job WAITING job=stub-1 slot=lane" ] || fail "no-wait verdict: $OUT"
+! grep -q '^watch|' "$T/stub.log" || fail "no-wait does not watch the job"
+[ "$(bash "$TKT_STATE" "$S" get job.lane)" = stub-1 ] || fail "no-wait stores the job id"
+make_record stub-1 DONE none 0 1 0
+mkdir -p "$STUB_JOBSDIR" && cp "$T/records/stub-1.json" "$STUB_JOBSDIR/stub-1.json"
+run_job --slot lane --template "$T/tmpl-basic.md" --model test-model --no-wait
+[ "$RC" -eq 0 ] || fail "no-wait rerun digests the job (rc=$RC): $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-job DONE id=stub-1 *" "no-wait rerun"
+[ "$(grep -c '^run|' "$T/stub.log")" -eq 1 ] || fail "no-wait rerun dispatches no second job"
+
 echo "tkt-job: all cases passed"

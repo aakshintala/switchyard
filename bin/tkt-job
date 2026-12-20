@@ -18,7 +18,10 @@
 # a backend switch); without it, the resumed job keeps its stored model.
 # Usage: tkt-job <state> --slot <name> (--template <path> [KEY=VALUE...] |
 #   --brief <file> | --resume <job id> --prompt <file>) [--model <id>]
-#   [--gate-from-plan | --gate '<cmd>'] [--expect-commits] [--out-file <path>]
+#   [--gate-from-plan | --gate '<cmd>'] [--expect-commits] [--out-file <path>] [--no-wait]
+# --no-wait (tkt-build under tkt-drive, #2636): a job not yet finished is not
+# watched; it prints TKT tkt-job WAITING job=<id> slot=<slot> and exits 6. A
+# rerun finds the stored id and watches it (a finished job only re-digests).
 # Every gate built from the plan first absorbs untracked root run/ files.
 # Tools: TKT_BIN holds fill-brief and plan-gate (default ~/.agents/bin) and delegate
 # when set; without TKT_BIN, delegate comes from PATH. tkt-state still sits next to
@@ -28,7 +31,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tkt-job <state> --slot <name> (--template <path> [KEY=VALUE...] | --brief <file> | --resume <job id> --prompt <file>) [--model <id>] [--gate-from-plan | --gate '<cmd>'] [--expect-commits] [--out-file <path>]" >&2
+  echo "usage: tkt-job <state> --slot <name> (--template <path> [KEY=VALUE...] | --brief <file> | --resume <job id> --prompt <file>) [--model <id>] [--gate-from-plan | --gate '<cmd>'] [--expect-commits] [--out-file <path>] [--no-wait]" >&2
   echo "If a slot has a prompt hash, a different supplied prompt replaces it only when the stored job has finished; otherwise it refuses." >&2
   echo "With --resume, --model is passed to delegate resume; without it the resumed job keeps its stored model." >&2
   exit 2
@@ -52,6 +55,7 @@ inherited_gate=0
 gate_from_plan=0
 expect_commits=0
 out_file=""
+no_wait=0
 fills=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -65,6 +69,7 @@ while [ $# -gt 0 ]; do
     --gate-from-plan) gate_from_plan=1; shift ;;
     --expect-commits) expect_commits=1; shift ;;
     --out-file) [ $# -ge 2 ] || usage; out_file="$2"; shift 2 ;;
+    --no-wait) no_wait=1; shift ;;
     --help|-h) usage ;;
     -* ) usage ;;
     *=*) fills+=("$1"); shift ;;
@@ -794,6 +799,15 @@ else
   fresh=1
 fi
 
+if [ "$no_wait" -eq 1 ]; then
+  wait_record="$(rec_of "$jobid")"
+  wait_status=""
+  [ -z "$wait_record" ] || wait_status="$(jq -r '.status // empty' "$wait_record" 2>/dev/null || true)"
+  if ! job_status_terminal "$wait_status"; then
+    printf 'TKT tkt-job WAITING job=%s slot=%s\n' "$jobid" "$slot"
+    exit 6
+  fi
+fi
 watch_rc=0
 "$delegate" watch "$jobid" >&2 || watch_rc=$?
 if [ "$watch_rc" -ne 0 ]; then

@@ -2,6 +2,9 @@
 # tkt-drive: run routine tkt-* steps from ticket state until a verdict needs action.
 # Usage: tkt-drive <state>
 # NEEDS-PLAN exits 5, reserved beyond tkt-drive's 0-3 and chained tools' 0-4 statuses.
+# WAITING exits 6: tkt-build dispatched a lane or review job and tkt-drive returns
+# at once instead of watching it past a lane's 600 s tool limit (#2636). It prints
+# one line; after delegate watch on the named ids, rerun tkt-drive <state>.
 set -euo pipefail
 
 usage() {
@@ -116,6 +119,14 @@ owner_held() {
   value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
   case "$value" in 1|yes|true|held|owner-held) return 0 ;; esac
   return 1
+}
+
+lane_done() {
+  local job record
+  job="$(get job.lane)"
+  [ -n "$job" ] || return 1
+  record="$(bash "$bin_dir/job-record" "$job" 2>/dev/null)" || return 1
+  [ "$(jq -r '.status // .result.status // empty' "$record" 2>/dev/null || true)" = DONE ]
 }
 
 surveyor_sequence() {
@@ -242,7 +253,11 @@ while :; do
     gate-failed|gate-retry)
       tool=tkt-build; args=(--from gate) ;;
     pending)
-      tool=tkt-build ;;
+      tool=tkt-build
+      # A lane DONE before its pr/head were saved (a WAITING return) goes on at
+      # the gate: tkt-build refuses to replay that lane from the default step.
+      if { [ -z "$(get pr)" ] || [ -z "$(get head)" ]; } && lane_done; then args=(--from gate); fi
+      ;;
     ready|done)
       if [ -z "$reviewed" ]; then
         tool=tkt-build; args=(--from review)
@@ -282,13 +297,21 @@ while :; do
 
   t journal "tkt-drive step=$tool${args[*]:+ ${args[*]}} trigger=$trigger"
   output="$tmp/tool.out"; error="$tmp/tool.err"; rc=0
-  "$bin_dir/$tool" "$state" ${args[@]+"${args[@]}"} >"$output" 2>"$error" || rc=$?
+  wait_arg=(); [ "$tool" != tkt-build ] || wait_arg=(--no-wait)
+  "$bin_dir/$tool" "$state" ${wait_arg[@]+"${wait_arg[@]}"} ${args[@]+"${args[@]}"} >"$output" 2>"$error" || rc=$?
   verdict="$(awk -v tool="$tool" '$1 == "TKT" && $2 == tool { print $3; exit }' "$output")"
   [ -n "$verdict" ] || {
     code="$rc"; [ "$code" -ne 0 ] || code=3
     stop_with_tool "$tool" UNKNOWN "$code" "$output" "$error"
   }
 
+  if [ "$tool" = tkt-build ] && [ "$verdict" = WAITING ] && [ "$rc" -eq 6 ]; then
+    wait_ids="$(awk '$1 == "TKT" && $2 == "tkt-build" { for (i = 4; i <= NF; i++) if ($i ~ /^job=/) { print substr($i, 5); exit } }' "$output")"
+    [ -n "$wait_ids" ] || stop_with_tool "$tool" "$verdict" "$rc" "$output" "$error"
+    t journal "tkt-drive WAITING job=$wait_ids trigger=$trigger" 2>/dev/null || true
+    printf 'WAITING job=%s: delegate watch %s, then tkt-drive %s (a rerun carries on from the recorded state)\n' "$wait_ids" "${wait_ids//,/ }" "$state"
+    exit 6
+  fi
   case "$verdict" in
     SET|PLAN-OK|POSTED|LINES) ;;
     *) stop_with_tool "$tool" "$verdict" "$rc" "$output" "$error" ;;
