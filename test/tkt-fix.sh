@@ -4138,7 +4138,6 @@ head -n 1 <<<"$out" | grep -q 'TKT tkt-fix ROUND-LIMIT round=2' || fail "owned-t
 
 # #2634: an ungranted fix job that commits and gate-fails has its round findings
 # discarded; it must not leave fixopen set, or the next run refuses with DRIFT.
-if want gate-fail-closes-open-slot; then
 setup_case gate-fail-closes-open-slot
 printf 'gate-fail' >"$T/jobmode"
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
@@ -4154,8 +4153,25 @@ printf 'done' >"$T/jobmode"
 run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
 ! grep -q 'DRIFT' <<<"$out$(cat "$T/stderr")" || fail "gate-fail-closes-open-slot next run drifted: $out $(cat "$T/stderr")"
 [ "$run_rc" = 0 ] || fail "gate-fail-closes-open-slot next run exited $run_rc: $(head -n 1 <<<"$out") $(cat "$T/stderr")"
-fi
-
+# #2634: after a gate-failed round's findings are discarded, a collect and a
+# --resume of its job both get past the drift check with no role repair.
+setup_case gate-fail-collect-resume
+printf 'gate-fail' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify 2>"$T/stderr")" || run_rc=$?
+head -n 1 <<<"$out" | grep -q 'TKT tkt-fix GATE-FAIL' || fail "gate-fail-collect-resume: first run: $out"
+write_job_record j1 "$OLD" "$(git -C "$WT" rev-parse HEAD)" "" DONE
+oh_unpushed
+printf 'resume prompt\n' >"$CDIR/prompt.md"
+printf 'done' >"$T/jobmode"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --collect-fix j1 2>"$T/stderr")" || run_rc=$?
+# The collect cannot work without findings: it refuses with a RECOVER line that
+# names --resume, and that --resume then proceeds. No repair either way.
+[ "$run_rc" = 3 ] && head -n 1 <<<"$out" | grep -q 'TKT tkt-fix RECOVER' || fail "gate-fail-collect-resume: collect (rc=$run_rc): $out $(cat "$T/stderr")"
+grep -Fq -- "--resume j1 --prompt" <<<"$out" || fail "gate-fail-collect-resume: RECOVER does not name --resume: $out"
+! grep -q 'tkt-state --repair\|missing recorded round findings\|DRIFT' <<<"$out$(cat "$T/stderr")" || fail "gate-fail-collect-resume: collect asked for a repair: $out $(cat "$T/stderr")"
+run_rc=0; out="$(bash "$TKT" "$S" --verify --resume j1 --prompt "$CDIR/prompt.md" 2>"$T/stderr")" || run_rc=$?
+[ "$run_rc" = 0 ] && head -n 1 <<<"$out" | grep -q 'TKT tkt-fix FIX-OK' || fail "gate-fail-collect-resume: resume (rc=$run_rc): $out $(cat "$T/stderr")"
+! grep -q 'tkt-state --repair\|missing recorded round findings\|DRIFT' <<<"$out$(cat "$T/stderr")" || fail "gate-fail-collect-resume: resume asked for a repair: $out $(cat "$T/stderr")"
 # DECISION-2575-1: a granted round that fails its gate counts too. Two gate
 # failures stop at two; a grant for round 3 dispatches a third, which fails its
 # gate and spends the grant; the next run stops at three, not before.

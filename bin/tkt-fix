@@ -637,6 +637,13 @@ if [ -n "$collect_fix_job" ]; then
       fi
     fi
   fi
+  if [ -z "$findings" ] && fix_slot_findings_discarded "fix$knum"; then
+    # A gate-failed end discarded these findings (#2634): no collect can work.
+    printf 'TKT tkt-fix RECOVER log=-\njob=%s\nslot=fix%s\n%s\n%s\n' "$collect_fix_job" "$knum" \
+      "slot fix$knum is abandoned: its round findings were discarded, so --collect-fix cannot work" \
+      "resume it with: tkt-fix $(printf '%q' "$state") --verify --resume $(printf '%q' "$collect_fix_job") --prompt <file>"
+    exit 3
+  fi
   [ -n "$findings" ] || { echo "tkt-fix: missing recorded round findings: fix_round.$knum.findings" >&2; exit 2; }
   [ -r "$findings" ] || { echo "tkt-fix: cannot read recorded round findings: fix_round.$knum.findings=$findings" >&2; exit 2; }
 fi
@@ -2317,7 +2324,7 @@ if [ "$recover_unpushed" -eq 0 ]; then
         # The gate-failed job's findings were discarded above, so no collect
         # can work: close the slot as the exit-2 path does, granted or not.
         # Its unpushed commits are then accepted by the DECISION-2575-1 path.
-        t set fixopen "$fixopen_before"
+        t set fixopen 0
         t journal "fix slot fix$knum abandoned job=$(t get "job.fix$knum" 2>/dev/null || true)"
       elif [ "$grant_dispatch" -eq 1 ]; then
         case "$(head -n 1 "$tmp/job.out")" in
