@@ -53,9 +53,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "yard: config x: role r's table is in the config file: roles.d/r.toml" >&2
+shown=0
 while IFS= read -r line; do
   id=${line%%$'\t'*}
-  if [ "$id" -gt "$after" ]; then printf '%s\n' "$line"; fi
+  if [ "$id" = file ]; then
+    [ "$shown" = 1 ] && printf '%s\n' "$line"
+  elif [ "$id" -gt "$after" ]; then shown=1; printf '%s\n' "$line"
+  else shown=0; fi
 done <"$YW_DIR/posts"
 echo "seen: topic 99"
 sleep 0.3
@@ -64,6 +68,7 @@ EOS
 chmod +x "$T/yard"
 
 post() { printf '%s\t1\t%s\t%s\tpost\t-\t-\t%s\n' "$1" "$2" "$3" "$4" >>"$T/posts"; }
+fileline() { printf 'file\t%s\tdoc\t%s\t%s\n' "$1" "$2" "$3" >>"$T/posts"; }
 
 export YW_DIR="$T" YARD_BIN="$T/yard" XDG_CACHE_HOME="$T/cache" ROLE_INBOX_STOP="$T/stop" \
   YARD_WATCH_RETRY_S=1 YARD_CONFIG="$T/yard.toml"
@@ -124,6 +129,23 @@ stopit
 start switchyard --after 10
 rounds 2 || fail "no round with --after"
 has "$T/out" "INBOX yard:switchyard/11" || fail "--after 10 did not replay post 11"
+stopit
+
+# --- file lines ride with a delivered post ---
+start switchyard
+rounds 2 || fail "no round before file posts"
+post 18 design switchyard "post with files"
+fileline 5 120 a.txt
+fileline 6 30 b.md
+post 19 design flywheel "post to someone else with files"
+fileline 7 40 hidden.txt
+post 20 design switchyard "post without files"
+rounds 3 || fail "no round after file posts"
+has "$T/out" "file 5 a.txt (120 bytes): yard file get 5 --out <path>" || fail "first file line missing"
+has "$T/out" "file 6 b.md (30 bytes): yard file get 6 --out <path>" || fail "second file line missing"
+has "$T/out" "hidden.txt" && fail "undelivered post file line printed"
+has "$T/out" "INBOX yard:switchyard/20" || fail "post without files not printed"
+[ "$(count "$T/out" "file ")" = 2 ] || fail "unexpected file lines"
 stopit
 
 # --- a failing yard: one lost line, one restored line ---
