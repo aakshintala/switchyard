@@ -62,6 +62,10 @@ verdict_lib="$script_dir/lib/plan-verdict.sh"
 if [ ! -r "$verdict_lib" ]; then echo "tkt-build: cannot read shared lib: $verdict_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
 . "$verdict_lib"
+job_slot_lib="$script_dir/lib/job-slot.sh"
+if [ ! -r "$job_slot_lib" ]; then echo "tkt-build: cannot read shared lib: $job_slot_lib" >&2; exit 2; fi
+# shellcheck disable=SC1090
+. "$job_slot_lib"
 claim_lib="$script_dir/lib/tkt-claims.sh"
 if [ ! -r "$claim_lib" ]; then echo "tkt-build: cannot read shared lib: $claim_lib" >&2; exit 2; fi
 # shellcheck disable=SC1090
@@ -772,10 +776,7 @@ if [ "$no_wait" -eq 1 ]; then
   for id in $rids; do
     review_record="$(bash "$bin_dir/job-record" "$id" 2>/dev/null || true)"
     rstatus=""; [ -z "$review_record" ] || rstatus="$(jq -r '.status // empty' "$review_record" 2>/dev/null || true)"
-    case "$rstatus" in
-      DONE|DONE_WITH_CONCERNS|BLOCKED|NEEDS_CONTEXT|ERROR|STALLED|CANCELLED) ;;
-      *) running="${running:+$running,}$id" ;;
-    esac
+    job_status_terminal "$rstatus" || running="${running:+$running,}$id"
   done
   [ -z "$running" ] || emit "WAITING job=$running step=review" 6
 fi

@@ -803,13 +803,10 @@ if [ "$no_wait" -eq 1 ]; then
   wait_record="$(rec_of "$jobid")"
   wait_status=""
   [ -z "$wait_record" ] || wait_status="$(jq -r '.status // empty' "$wait_record" 2>/dev/null || true)"
-  case "$wait_status" in
-    DONE|DONE_WITH_CONCERNS|BLOCKED|NEEDS_CONTEXT|ERROR|STALLED|CANCELLED) ;;
-    *)
-      printf 'TKT tkt-job WAITING job=%s slot=%s\n' "$jobid" "$slot"
-      exit 6
-      ;;
-  esac
+  if ! job_status_terminal "$wait_status"; then
+    printf 'TKT tkt-job WAITING job=%s slot=%s\n' "$jobid" "$slot"
+    exit 6
+  fi
 fi
 watch_rc=0
 "$delegate" watch "$jobid" >&2 || watch_rc=$?

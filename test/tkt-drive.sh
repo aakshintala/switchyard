@@ -73,8 +73,8 @@ state="$1"
 verdict="$(cat "$TEST_BUILD_VERDICT")"
 case "$verdict" in
   WAITING*)
-    # A slow dispatch: without --no-wait this stub watches its job for 60 s.
-    case " $* " in *" --no-wait "*) ;; *) sleep 60 ;; esac
+    # A slow dispatch must be asked not to wait: without --no-wait this stub fails.
+    case " $* " in *" --no-wait "*) ;; *) printf 'stub tkt-build: WAITING without --no-wait would block\n' >&2; exit 9 ;; esac
     state_journal "$state" "tkt-build $verdict"
     printf 'TKT tkt-build %s log=/dev/null\nquota: provider=claude status=ok\n' "$verdict"
     exit 6 ;;
@@ -503,9 +503,7 @@ reset_case waiting-lane
 state_set "$STATE" plan_verdict ok
 state_journal "$STATE" 'tkt-plan POSTED'
 printf 'WAITING job=job-6284 step=lane\n' >"$TEST_BUILD_VERDICT"
-started=$SECONDS
 run_drive
-[ $((SECONDS - started)) -lt 30 ] || fail "WAITING blocked on the stubbed slow dispatch ($((SECONDS - started)) s)"
 [ "$RC" -eq 6 ] || fail "WAITING should exit 6 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
 printf 'WAITING job=job-6284: delegate watch job-6284, then tkt-drive %s (a rerun carries on from the recorded state)\n' "$STATE" >"$CASE_DIR/expected.out"
 cmp -s "$CASE_DIR/expected.out" "$OUT" || fail "WAITING line mismatch: $(cat "$OUT")"
