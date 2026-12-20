@@ -159,6 +159,7 @@ STATUS: DONE"
         concerns='null'
       fi
     fi
+    if [ "\$mode" = "running-lane" ] && [ "\$slot" = "lane" ]; then status="RUNNING"; fi
     if [ "\$mode" = "concerns-lane" ] && [ "\$slot" = "lane" ]; then
       status="DONE_WITH_CONCERNS"
       concerns='"lane is unsure about X"'
@@ -2508,4 +2509,34 @@ bash "$REAL_BIN/tkt-state" "$S" set fix_round.1.head "$BUILD_HEAD" 2>"$CDIR/dire
 grep -Fq 'stop: report this refusal to flywheel' "$CDIR/direct.stderr" || fail "provenance-full-round direct set did not print the stop line: $(cat "$CDIR/direct.stderr")"
 cmp -s "$S" "$CDIR/state.before" || fail "provenance-full-round direct set changed the state"
 cmp -s "${S%.state}.journal" "$CDIR/journal.before" || fail "provenance-full-round direct set changed the journal"
+# --- --no-wait (tkt-drive, #2636): a running job returns WAITING, unwatched ---
+setup_case no-wait-lane
+printf 'running-lane' >"$T/delegate-mode"
+run_build --no-wait
+printf 'done' >"$T/delegate-mode"
+[ "$RC" -eq 6 ] || fail "no-wait-lane exits 6 (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-build WAITING job=stub-1 step=lane log=*" "no-wait-lane"
+! grep -q '^watch|' "$T/calls.log" || fail "no-wait-lane watches no job"
+! grep -q '^gate|' "$T/calls.log" || fail "no-wait-lane runs no gate"
+expect_state job.lane stub-1 no-wait-lane
+
+# A finished lane goes on through the gate; running reviews return WAITING,
+# and the rerun on the same head reuses their ids and collects.
+setup_case no-wait-review
+run_build --no-wait
+[ "$RC" -eq 6 ] || fail "no-wait-review exits 6 (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-build WAITING job=r1,r2,r3 step=review log=*" "no-wait-review"
+grep -q '^gate|' "$T/calls.log" || fail "no-wait-review gates the finished lane"
+! grep -q '^watch|r1' "$T/calls.log" || fail "no-wait-review watches no review"
+! grep -q '^review-collect|' "$T/calls.log" || fail "no-wait-review collects nothing yet"
+expect_state review_status ready no-wait-review
+jobs_dir="$TMPDIR/delegate-jobs"; mkdir -p "$jobs_dir"
+for rid in r1 r2 r3; do printf '{"status":"DONE"}\n' >"$jobs_dir/$rid.json"; done
+: >"$T/calls.log"
+run_build --from review --no-wait
+rm -f "$jobs_dir/r1.json" "$jobs_dir/r2.json" "$jobs_dir/r3.json"
+[ "$RC" -eq 0 ] || fail "no-wait-review rerun exits 0 (rc=$RC): $(first_line) $(cat "$CDIR/stderr.txt")"
+expect_verdict "TKT tkt-build APPROVE pr=7 head=$H findings=* log=*" "no-wait-review rerun"
+! grep -q '^review-start|' "$T/calls.log" || fail "no-wait-review rerun reuses the review ids"
+
 echo "tkt-build: all cases passed"

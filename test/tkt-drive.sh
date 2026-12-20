@@ -71,6 +71,14 @@ set -uo pipefail
 printf 'tkt-build|%s\n' "$*" >>"$TEST_CALLS"
 state="$1"
 verdict="$(cat "$TEST_BUILD_VERDICT")"
+case "$verdict" in
+  WAITING*)
+    # A slow dispatch: without --no-wait this stub watches its job for 60 s.
+    case " $* " in *" --no-wait "*) ;; *) sleep 60 ;; esac
+    state_journal "$state" "tkt-build $verdict"
+    printf 'TKT tkt-build %s log=/dev/null\nquota: provider=claude status=ok\n' "$verdict"
+    exit 6 ;;
+esac
 state_journal "$state" "tkt-build $verdict"
 printf 'TKT tkt-build %s payload=unchanged\nbuild detail stays here\n' "$verdict"
 case "$verdict" in SET|PLAN-OK|POSTED|MERGED) exit 0 ;; *) exit 1 ;; esac
@@ -488,5 +496,54 @@ for status in missing pending gate-failed gate-retry ready done skipped other; d
   esac
   assert_no_merge
 done
+
+# A dispatched lane job returns WAITING at once (#2636): one line naming the
+# ids and the follow-up, exit 6, and no wait on the job.
+reset_case waiting-lane
+state_set "$STATE" plan_verdict ok
+state_journal "$STATE" 'tkt-plan POSTED'
+printf 'WAITING job=job-6284 step=lane\n' >"$TEST_BUILD_VERDICT"
+started=$SECONDS
+run_drive
+[ $((SECONDS - started)) -lt 30 ] || fail "WAITING blocked on the stubbed slow dispatch ($((SECONDS - started)) s)"
+[ "$RC" -eq 6 ] || fail "WAITING should exit 6 (rc=$RC; out=$(cat "$OUT"); err=$(cat "$ERR"))"
+printf 'WAITING job=job-6284: delegate watch job-6284, then tkt-drive %s (a rerun carries on from the recorded state)\n' "$STATE" >"$CASE_DIR/expected.out"
+cmp -s "$CASE_DIR/expected.out" "$OUT" || fail "WAITING line mismatch: $(cat "$OUT")"
+grep -Fq "tkt-build|$STATE --no-wait" "$TEST_CALLS" || fail "tkt-drive did not pass --no-wait to tkt-build: $(cat "$TEST_CALLS")"
+grep -q 'tkt-drive WAITING job=job-6284 trigger=' "${STATE%.state}.journal" || fail 'WAITING is not journaled'
+[ "$(find "$T/inbox" -type f | wc -l | tr -d ' ')" -eq 0 ] || fail 'WAITING sent a stop report'
+assert_no_merge
+
+# A review WAITING names every running id; delegate watch takes them all.
+reset_case waiting-review
+state_set "$STATE" review_status ready
+printf 'WAITING job=rv-1,rv-2 step=review\n' >"$TEST_BUILD_VERDICT"
+run_drive
+[ "$RC" -eq 6 ] || fail "review WAITING should exit 6 (rc=$RC; out=$(cat "$OUT"))"
+[ "$(cat "$OUT")" = "WAITING job=rv-1,rv-2: delegate watch rv-1 rv-2, then tkt-drive $STATE (a rerun carries on from the recorded state)" ] || fail "review WAITING line mismatch: $(cat "$OUT")"
+grep -Fq "tkt-build|$STATE --no-wait --from review" "$TEST_CALLS" || fail "review step lost its --from review: $(cat "$TEST_CALLS")"
+
+# The rerun after a WAITING lane finishes DONE, with pr/head not yet saved,
+# goes on at the gate: tkt-build would refuse to replay that lane.
+cat >"$T/bin/job-record" <<'EOF'
+#!/usr/bin/env bash
+[ -f "$CASE_DIR/$1.json" ] || exit 1
+printf '%s\n' "$CASE_DIR/$1.json"
+EOF
+chmod +x "$T/bin/job-record"
+for lane_status in DONE RUNNING BLOCKED; do
+  reset_case "waiting-rerun-$lane_status"
+  state_set "$STATE" plan_verdict ok
+  state_set "$STATE" review_status pending
+  state_set "$STATE" job.lane job-6284
+  state_journal "$STATE" 'tkt-build WAITING job=job-6284 step=lane'
+  printf '{"status":"%s"}\n' "$lane_status" >"$CASE_DIR/job-6284.json"
+  run_drive
+  case "$lane_status" in
+    DONE) grep -Fxq "tkt-build|$STATE --no-wait --from gate" "$TEST_CALLS" || fail "DONE lane rerun did not continue at the gate: $(cat "$TEST_CALLS")" ;;
+    *) grep -Fxq "tkt-build|$STATE --no-wait" "$TEST_CALLS" || fail "$lane_status lane rerun did not rerun the lane step: $(cat "$TEST_CALLS")" ;;
+  esac
+done
+rm -f "$T/bin/job-record"
 
 echo 'tkt-drive: all tests passed'
