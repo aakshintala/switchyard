@@ -11,6 +11,8 @@
 #   post <id> from <from> to <to>
 #   <the text, first 1500 bytes>
 #   [truncated: read the post]      (only when longer)
+#   file <id> <name> (<n> bytes): yard file get <id> --out <path>
+#                                   (one per file attached to the post)
 # The last id seen is kept in ${XDG_CACHE_HOME:-~/.cache}/agents/yard-watch/<role>.last.
 # --after <id> overrides it; with neither, it starts at the newest post.
 #
@@ -111,8 +113,15 @@ EOF2
   fi
   if [ -n "$out" ] && [ -n "$last" ]; then
     max=$last
-    while IFS=$tab read -r id _ from to _ _ _ text; do
+    fdel=0
+    while IFS=$tab read -r id f2 from to f5 _ _ text; do
+      # A `file` line belongs to the post above it: deliver it with that post.
+      if [ "$id" = file ]; then
+        [ "$fdel" -eq 1 ] && echo "file $f2 $f5 ($to bytes): yard file get $f2 --out <path>"
+        continue
+      fi
       case $id in "" | *[!0-9]*) continue ;; esac
+      fdel=0
       [ "$id" -le "$last" ] && continue
       [ "$id" -gt "$max" ] && max=$id
       [ "$from" = "$role" ] && continue
@@ -124,6 +133,7 @@ EOF2
         case $lc in *"$rolelc"*) deliver=1 ;; esac
       fi
       [ "$deliver" -eq 1 ] || continue
+      fdel=1
       body="post $id from $from to $to$nl${text//\\n/$nl}"
       size=$(printf '%s' "$body" | wc -c | tr -d ' ')
       printf 'INBOX %s/%s (%s bytes)\n' "$label" "$id" "$size"
