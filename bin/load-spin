@@ -54,8 +54,9 @@ for _ in $(seq "$cpus"); do
 done
 echo "load-spin: $cpus spinners at nice 19 on $ncpu CPUs, stop after at most ${max}s" >&2
 # One-second sleeps, so the watchdog ends within a second of this script (a long sleep
-# left behind would hold the caller's output pipe open).
-( for _ in $(seq "$max"); do sleep 1; kill -0 $$ 2>/dev/null || exit 0; done
+# left behind would hold the caller's output pipe open). If this script is gone without
+# running its trap (SIGKILL), the watchdog stops the spinners at once.
+( for _ in $(seq "$max"); do sleep 1; kill -0 $$ 2>/dev/null || break; done
   kill "${pids[@]}" 2>/dev/null ) >/dev/null 2>&1 &
 watchdog=$!
 
