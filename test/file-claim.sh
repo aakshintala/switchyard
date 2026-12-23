@@ -1565,4 +1565,19 @@ grep -qF 'REAP claim zero-b.txt by fiber-6031' <<<"$out" || fail "closed ticket 
 grep -qF 'REAP claim zero-c.txt by fiber-6032' <<<"$out" || fail "merged PR beside PR 0 reaped: $out"
 [ -z "$(claims_blob "$R")" ] || fail "every PR-0 batch claim reaped: $(claims_blob "$R")"
 
+# --- cleanup: no background git maintenance, and a failed rm is a warning ----
+GIT_TRACE="$T/maint-trace" FILE_CLAIM_REMOTE="$R" bash "$FC" list --repo test/repo >/dev/null 2>"$T/e-maint" || fail "list with a git trace exits 0: $(cat "$T/e-maint")"
+grep -q 'fetch' "$T/maint-trace" || fail "the maintenance trace saw no fetch"
+! grep -q 'maintenance run' "$T/maint-trace" || fail "a fetch started git maintenance in the temp dir: $(grep 'maintenance run' "$T/maint-trace")"
+
+mkdir -p "$T/rmfail"
+cat >"$T/rmfail/rm" <<'STUB_EOF'
+#!/usr/bin/env bash
+case "$*" in *"/file-claim."*) echo "rm: Directory not empty" >&2; exit 1;; esac
+exec /bin/rm "$@"
+STUB_EOF
+chmod +x "$T/rmfail/rm"
+FILE_CLAIM_REMOTE="$R" PATH="$T/rmfail:$PATH" bash "$FC" list --repo test/repo >/dev/null 2>"$T/e-rmfail" || fail "a failed cleanup must not fail the command: $(cat "$T/e-rmfail")"
+grep -qF 'file-claim: could not remove' "$T/e-rmfail" || fail "a failed cleanup is reported: $(cat "$T/e-rmfail")"
+
 echo "file-claim tests passed"
